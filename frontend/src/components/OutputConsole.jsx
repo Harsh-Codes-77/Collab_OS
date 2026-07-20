@@ -1,17 +1,36 @@
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect, useRef } from 'react'
 import { useRoom } from '../context/RoomContext'
 import { Play, Terminal, X, Clock, Loader2 } from 'lucide-react'
+import gsap from 'gsap'
 
 const SUPPORTED_LANGUAGES = ['javascript', 'typescript', 'python']
 
 export default function OutputConsole({ isOpen, onClose, onToggle }) {
-  const { mainSocket, activeFileId, files, getFileContent } = useRoom()
+  const { mainSocket, activeFileId, files, getFileContent, connected } = useRoom()
   const [output, setOutput] = useState(null)
   const [running, setRunning] = useState(false)
+  const [cursorPos, setCursorPos] = useState({ line: 1, column: 1 })
+  const consoleRef = useRef(null)
 
   const activeFile = files.find(f => f.id === activeFileId)
   const language = activeFile?.language || 'plaintext'
   const canRun = SUPPORTED_LANGUAGES.includes(language)
+
+  useEffect(() => {
+    const handler = (e) => setCursorPos(e.detail)
+    window.addEventListener('collabos-cursor', handler)
+    return () => window.removeEventListener('collabos-cursor', handler)
+  }, [])
+
+  useEffect(() => {
+    if (consoleRef.current) {
+      if (isOpen) {
+        gsap.to(consoleRef.current, { height: 200, duration: 0.25, ease: 'back.out(1.2)' })
+      } else {
+        gsap.to(consoleRef.current, { height: 0, duration: 0.2, ease: 'power2.in' })
+      }
+    }
+  }, [isOpen])
 
   const handleRun = useCallback(async () => {
     if (!activeFileId || !canRun || running) return
@@ -55,7 +74,7 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
 
   return (
     <>
-      {/* Run toolbar */}
+      {/* Run toolbar / Status Bar */}
       <div
         className="flex items-center gap-2 px-3 py-1.5 shrink-0"
         style={{
@@ -67,7 +86,7 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
         <button
           onClick={handleRun}
           disabled={!canRun || running}
-          className="flex items-center gap-1.5 px-2.5 py-1 rounded-md cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded-md cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed transition-transform active:scale-95"
           style={{
             background: canRun && !running ? 'var(--color-teal-muted)' : 'var(--color-surface)',
             border: `1px solid ${canRun && !running ? 'var(--color-teal-border)' : 'var(--color-border)'}`,
@@ -81,20 +100,37 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
           {running ? 'Running...' : 'Run'}
         </button>
 
-        {!canRun && activeFile && (
-          <span style={{ fontSize: '11px', color: 'var(--color-text-3)' }}>
-            Not available for {activeFile.language}
-          </span>
-        )}
+        <div className="w-px h-4 mx-1" style={{ background: 'var(--color-border)' }} />
 
-        <div className="ml-auto flex items-center gap-2">
+        {/* Connection Status */}
+        <div className="flex items-center gap-1.5">
+          <span 
+            className="w-1.5 h-1.5 rounded-full" 
+            style={{ 
+              background: connected ? 'var(--color-success)' : 'var(--color-danger)',
+              boxShadow: connected ? '0 0 4px var(--color-success)' : 'none'
+            }} 
+          />
+          <span style={{ fontSize: '11px', color: connected ? 'var(--color-text-5)' : 'var(--color-text-4)' }}>
+            {connected ? 'Synced' : 'Offline'}
+          </span>
+        </div>
+
+        <div className="ml-auto flex items-center gap-3" style={{ fontSize: '11px', color: 'var(--color-text-3)' }}>
+          {activeFile && (
+            <span className="uppercase tracking-wider">{activeFile.language}</span>
+          )}
+          
+          <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+            Ln {cursorPos.line}, Col {cursorPos.column}
+          </span>
+
           <button
             onClick={onToggle}
-            className="flex items-center gap-1.5 px-2 py-1 rounded-md cursor-pointer"
+            className="flex items-center gap-1.5 px-2 py-1 rounded-md cursor-pointer transition-colors hover:bg-white/5 active:scale-95"
             style={{
-              color: isOpen ? 'var(--color-text-4)' : 'var(--color-text-3)',
-              fontSize: '11px',
-              background: 'none',
+              color: isOpen ? 'var(--color-text)' : 'var(--color-text-3)',
+              background: isOpen ? 'var(--color-surface)' : 'transparent',
               border: 'none',
             }}
             aria-label="Toggle output console"
@@ -105,16 +141,16 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
         </div>
       </div>
 
-      {/* Output panel — terminal style */}
-      {isOpen && (
-        <div
-          className="flex flex-col"
-          style={{
-            height: 200,
-            background: 'var(--color-bg)',
-            borderTop: '1px solid var(--color-border)',
-          }}
-        >
+      {/* Output panel — terminal style drawer */}
+      <div
+        ref={consoleRef}
+        className="flex flex-col overflow-hidden"
+        style={{
+          height: isOpen ? 200 : 0,
+          background: 'var(--color-bg)',
+          borderTop: isOpen ? '1px solid var(--color-border)' : 'none',
+        }}
+      >
           {/* Console header with traffic lights */}
           <div className="flex items-center gap-2.5 px-3 py-1.5 shrink-0" style={{ borderBottom: '1px solid var(--color-border)' }}>
             <div className="terminal-dots">
@@ -192,7 +228,6 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
             )}
           </div>
         </div>
-      )}
     </>
   )
 }

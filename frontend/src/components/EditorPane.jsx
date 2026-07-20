@@ -15,6 +15,7 @@ export default function EditorPane() {
   const editorRef = useRef(null)
   const bindingRef = useRef(null)
   const [editorReady, setEditorReady] = useState(false)
+  const [isEmpty, setIsEmpty] = useState(true)
 
   const activeFile = files.find(f => f.id === activeFileId)
   const language = activeFile?.language || 'plaintext'
@@ -22,9 +23,17 @@ export default function EditorPane() {
   const handleMount = useCallback((editor) => {
     editorRef.current = editor
     setEditorReady(true)
+    setIsEmpty(editor.getModel()?.getValue() === '')
+
+    editor.onDidChangeCursorPosition((e) => {
+      window.dispatchEvent(new CustomEvent('collabos-cursor', {
+        detail: { line: e.position.lineNumber, column: e.position.column }
+      }))
+    })
 
     let typingTimeout
     editor.onDidChangeModelContent(() => {
+      setIsEmpty(editor.getModel()?.getValue() === '')
       if (provider && provider.awareness) {
         const currentState = provider.awareness.getLocalState()
         if (!currentState?.user?.typing) {
@@ -189,6 +198,7 @@ export default function EditorPane() {
           border-bottom: 2px solid ${state.user.color};
           height: 100%;
           box-sizing: border-box;
+          transition: left 0.1s linear, top 0.1s linear;
         }
         .yRemoteSelectionHead-${clientId}::after {
           position: absolute;
@@ -207,18 +217,30 @@ export default function EditorPane() {
           white-space: nowrap;
           pointer-events: none;
           z-index: 10;
-          opacity: 1;
-          transition: opacity 0.5s ease-in-out;
-          transition-delay: 1s;
+          opacity: 0;
+          transition: opacity 0.3s ease-in-out;
+          transition-delay: 1.5s;
         }
-        /* Fade out nametag when not active (hover to see) */
-        .yRemoteSelectionHead-${clientId}:hover::after {
+        /* Fade out nametag when not active (hover to see or while moving) */
+        .yRemoteSelectionHead-${clientId}:hover::after,
+        .yRemoteSelectionHead-${clientId}.moving::after {
           opacity: 1;
           transition-delay: 0s;
         }
       `
     })
     .join('\n')
+
+  const globalCss = `
+    .editor-wrapper-bg {
+      background-image: radial-gradient(color-mix(in srgb, var(--color-border) 40%, transparent) 1px, transparent 1px);
+      background-size: 24px 24px;
+      background-position: -12px -12px;
+    }
+    .monaco-editor .current-line-margin {
+      background-color: color-mix(in srgb, var(--color-text-7) 15%, transparent);
+    }
+  `
 
   if (!activeFileId) {
     return (
@@ -244,8 +266,19 @@ export default function EditorPane() {
   }
 
   return (
-    <div className="flex-1 relative">
+    <div className="flex-1 relative editor-wrapper-bg">
       <style>{cursorCss}</style>
+      <style>{globalCss}</style>
+      
+      {isEmpty && (
+        <div 
+          className="absolute top-[20px] left-[65px] pointer-events-none z-10 italic"
+          style={{ color: 'var(--color-text-4)', fontFamily: "'JetBrains Mono', 'Fira Code', monospace", fontSize: '15px' }}
+        >
+          // start typing, or invite someone to join you
+        </div>
+      )}
+
       <Editor
         height="100%"
         language={language}
@@ -256,8 +289,9 @@ export default function EditorPane() {
             inherit: true,
             rules: [],
             colors: {
-              'editor.background': '#0a0a0a',
-              'editor.lineHighlightBackground': '#141414',
+              'editor.background': '#00000000', /* transparent to show background grid */
+              'editor.lineHighlightBackground': '#14141400', /* make line highlight subtle/transparent if needed */
+              'editorLineNumber.activeForeground': '#ffffff',
             }
           })
         }}

@@ -104,3 +104,9 @@
 - [x] PM2 ecosystem file (`ecosystem.config.cjs`)
 - [x] Systemd/VPS deployment preparation
   - *chore(deploy): created ecosystem.config.cjs for process management of frontend preview server and backend API*
+
+## M15 — Editor Page Redesign
+- [x] Editor canvas background treatment, ghost text for empty files, cursor tweaks
+- [x] Tab bar overhaul (icons, unsaved indicator, animated borders, crossfading)
+- [x] Sidebar animation on load, active file highlight sliding, micro-interactions
+- [x] Bottom bar status row and slide-up console drawer
