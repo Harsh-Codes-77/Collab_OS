@@ -3,31 +3,39 @@ import { useNavigate } from 'react-router-dom'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import Lenis from 'lenis'
-import { ArrowRight, Code2, Users, MessageSquare, Play, History, FolderTree, Zap, Shield } from 'lucide-react'
-import MagneticButton from '../components/MagneticButton'
+import { ArrowRight, Code2, Users, MessageSquare, Play, History, FolderTree, Shield, Terminal, ChevronRight, File, Folder } from 'lucide-react'
+
+const Github = ({ size = 24, className = '', style = {} }) => (
+  <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} style={style}>
+    <path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/>
+    <path d="M9 18c-4.51 2-5-2-7-2"/>
+  </svg>
+)
 
 gsap.registerPlugin(ScrollTrigger)
 
 const FEATURES = [
   { icon: FolderTree, title: 'Multi-File Workspace', desc: 'Create files and folders, edit multiple files in tabs — all synced in real-time across every connected session.' },
-  { icon: Users, title: 'Live Cursors & Presence', desc: 'See who\'s editing what with color-coded cursors and name tags that smoothly interpolate across the document.' },
-  { icon: MessageSquare, title: 'Built-in Chat & Comments', desc: 'Persistent chat panel and inline threaded comments anchored to specific lines — async collaboration without leaving the editor.' },
-  { icon: Play, title: 'Code Execution', desc: 'Run JavaScript, TypeScript, or Python directly in the browser. Output console shows stdout, stderr, and timing.' },
-  { icon: History, title: 'Version History', desc: 'Auto-checkpoints every 5 minutes. Create manual save points and restore any previous state with one click.' },
-  { icon: Shield, title: 'Room Controls', desc: 'Password-protected rooms, host controls, read-only participants, and automatic 30-day expiry for inactive rooms.' },
+  { icon: Users, title: 'Live Cursors & Presence', desc: 'See who\'s editing what with color-coded cursors and name tags that smoothly track across the document.' },
+  { icon: MessageSquare, title: 'Built-in Chat', desc: 'Persistent chat panel — async collaboration without leaving the editor. Inline markdown, code blocks.' },
+  { icon: Play, title: 'Code Execution', desc: 'Run JavaScript, TypeScript, or Python directly. Output console shows stdout, stderr, and timing.' },
+  { icon: History, title: 'Version History', desc: 'Auto-checkpoints every 5 minutes. Create manual save points and restore any previous state.' },
+  { icon: Shield, title: 'Room Controls', desc: 'Password-protected rooms, host controls, read-only participants, and automatic 30-day expiry.' },
+]
+
+const NAV_LINKS = [
+  { label: 'Features', href: '#features' },
+  { label: 'Preview', href: '#preview' },
 ]
 
 export default function LandingPage() {
   const navigate = useNavigate()
   const containerRef = useRef(null)
-  const badgeRef = useRef(null)
-  const formRef = useRef(null)
-
   const [roomIdFromUrl] = useState(() => new URLSearchParams(window.location.search).get('room') || '')
 
   // Lenis smooth scroll
   useEffect(() => {
-    const lenis = new Lenis({ duration: 1.2, easing: (t) => Math.min(1, 1.001 - Math.pow(2, -10 * t)), smoothWheel: true })
+    const lenis = new Lenis({ duration: 1.0, easing: (t) => Math.min(1, 1.001 - Math.pow(2, -10 * t)), smoothWheel: true })
     function raf(time) { lenis.raf(time); requestAnimationFrame(raf) }
     requestAnimationFrame(raf)
     lenis.on('scroll', ScrollTrigger.update)
@@ -35,25 +43,28 @@ export default function LandingPage() {
     return () => { lenis.destroy(); gsap.ticker.remove(lenis.raf) }
   }, [])
 
-  // GSAP animations — varied per element
+  // GSAP animations — snappy, small translations
   useEffect(() => {
     const ctx = gsap.context(() => {
-      gsap.fromTo(badgeRef.current, { y: -30, opacity: 0 }, { y: 0, opacity: 1, duration: 0.8, delay: 0.1, ease: 'power3.out' })
-      gsap.fromTo('.hero-line-1', { x: -60, opacity: 0 }, { x: 0, opacity: 1, duration: 1.1, delay: 0.2, ease: 'expo.out' })
-      gsap.fromTo('.hero-line-2', { x: 60, opacity: 0 }, { x: 0, opacity: 1, duration: 1.1, delay: 0.35, ease: 'expo.out' })
-      gsap.fromTo('.hero-subtitle', { y: 25, opacity: 0 }, { y: 0, opacity: 1, duration: 0.9, delay: 0.55, ease: 'power2.out' })
-      gsap.fromTo(formRef.current, { y: 50, opacity: 0, scale: 0.97 }, { y: 0, opacity: 1, scale: 1, duration: 1, delay: 0.7, ease: 'power3.out' })
-      gsap.fromTo('.deco-line', { scaleX: 0 }, { scaleX: 1, duration: 1.5, delay: 0.4, ease: 'expo.out', stagger: 0.15 })
+      gsap.fromTo('.hero-badge', { y: -12, opacity: 0 }, { y: 0, opacity: 1, duration: 0.35, delay: 0.05, ease: 'power2.out' })
+      gsap.fromTo('.hero-line-1', { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.4, delay: 0.1, ease: 'power2.out' })
+      gsap.fromTo('.hero-line-2', { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.4, delay: 0.2, ease: 'power2.out' })
+      gsap.fromTo('.hero-subtitle', { y: 12, opacity: 0 }, { y: 0, opacity: 1, duration: 0.35, delay: 0.35, ease: 'power2.out' })
+      gsap.fromTo('.hero-ctas', { y: 15, opacity: 0 }, { y: 0, opacity: 1, duration: 0.35, delay: 0.45, ease: 'power2.out' })
+      gsap.fromTo('.hero-form', { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.4, delay: 0.5, ease: 'power2.out' })
 
-      // Feature cards — scroll-triggered, staggered from alternating sides
+      // Feature cards
       gsap.utils.toArray('.feature-card').forEach((card, i) => {
-        gsap.fromTo(card, { y: 40, opacity: 0, x: i % 2 === 0 ? -20 : 20 }, { y: 0, opacity: 1, x: 0, duration: 0.8, ease: 'power3.out', scrollTrigger: { trigger: card, start: 'top 85%', toggleActions: 'play none none none' } })
+        gsap.fromTo(card, { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.35, ease: 'power2.out', scrollTrigger: { trigger: card, start: 'top 88%', toggleActions: 'play none none none' } })
       })
 
-      // Section headings
+      // Sections
       gsap.utils.toArray('.section-heading').forEach(h => {
-        gsap.fromTo(h, { y: 30, opacity: 0 }, { y: 0, opacity: 1, duration: 0.7, ease: 'power2.out', scrollTrigger: { trigger: h, start: 'top 90%' } })
+        gsap.fromTo(h, { y: 15, opacity: 0 }, { y: 0, opacity: 1, duration: 0.35, ease: 'power2.out', scrollTrigger: { trigger: h, start: 'top 90%' } })
       })
+
+      // Preview panel
+      gsap.fromTo('.preview-panel', { y: 25, opacity: 0 }, { y: 0, opacity: 1, duration: 0.45, ease: 'power2.out', scrollTrigger: { trigger: '.preview-panel', start: 'top 85%' } })
     }, containerRef)
     return () => ctx.revert()
   }, [])
@@ -69,123 +80,254 @@ export default function LandingPage() {
     navigate(`/room/${encodeURIComponent(room)}?username=${encodeURIComponent(username)}`)
   }
 
+  const scrollTo = (id) => {
+    document.querySelector(id)?.scrollIntoView({ behavior: 'smooth' })
+  }
+
   return (
-    <div ref={containerRef} className="min-h-screen bg-base text-text-primary overflow-hidden relative">
-      {/* Ambient glow */}
-      <div className="fixed top-0 left-1/2 -translate-x-1/2 -translate-y-1/2 pointer-events-none" style={{ width: 900, height: 500, background: 'radial-gradient(ellipse, rgba(232,179,57,0.06) 0%, transparent 70%)', filter: 'blur(80px)' }} />
+    <div ref={containerRef} className="min-h-screen overflow-hidden relative" style={{ background: 'var(--color-bg)', color: 'var(--color-text)' }}>
 
-      <div className="relative z-10">
-        {/* Nav */}
-        <nav className="flex items-center justify-between px-6 md:px-12 py-6">
-          <div className="flex items-center gap-3">
-            <div className="p-2 rounded-lg border" style={{ background: 'var(--color-accent-muted)', borderColor: 'var(--color-accent-border)' }}>
-              <Code2 size={18} style={{ color: 'var(--color-accent)' }} />
-            </div>
-            <span className="text-lg font-semibold" style={{ fontFamily: 'var(--font-ui)' }}>CollabOS</span>
+      {/* ── Sticky Nav ── */}
+      <nav className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between px-5 md:px-8 py-3" style={{ background: 'rgba(10,10,10,0.7)', backdropFilter: 'blur(24px)', borderBottom: '1px solid var(--color-border)' }}>
+        <div className="flex items-center gap-2.5">
+          <div className="flex items-center justify-center w-7 h-7 rounded-md" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)' }}>
+            <Code2 size={14} style={{ color: 'var(--color-accent)' }} />
           </div>
-        </nav>
+          <span style={{ fontFamily: 'var(--font-display)', fontWeight: 600, fontSize: '15px', color: 'var(--color-text-6)' }}>CollabOS</span>
+        </div>
+        <div className="flex items-center gap-5">
+          {NAV_LINKS.map(l => (
+            <button key={l.label} onClick={() => scrollTo(l.href)} className="cursor-pointer bg-transparent border-none" style={{ fontSize: '13px', color: 'var(--color-text-4)', fontFamily: 'var(--font-ui)' }}>
+              {l.label}
+            </button>
+          ))}
+          <a href="https://github.com/Harsh-Codes-77/Collab_OS" target="_blank" rel="noopener noreferrer" className="flex items-center justify-center w-8 h-8 rounded-md" style={{ border: '1px solid var(--color-border)', color: 'var(--color-text-4)' }}>
+            <Github size={15} />
+          </a>
+        </div>
+      </nav>
 
-        {/* Hero + Form */}
-        <section className="px-6 md:px-12 lg:px-20 pt-12 pb-24 md:pb-32">
-          <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-12 gap-12 lg:gap-20 items-center">
-            <div className="lg:col-span-7 space-y-8">
-              <div ref={badgeRef} className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full border opacity-0" style={{ background: 'var(--color-surface)', borderColor: 'var(--color-border)', fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)' }}>
-                <span className="w-2 h-2 rounded-full bg-teal animate-pulse" />
-                Real-time collaborative editing
+      {/* ── Hero ── */}
+      <section className="pt-28 pb-16 md:pb-24 px-5 md:px-8">
+        <div className="max-w-5xl mx-auto">
+          {/* Badge */}
+          <div className="hero-badge mb-5 opacity-0">
+            <span className="pill pill--success" style={{ fontSize: '12px' }}>
+              <span className="status-dot status-dot--online" />
+              Open Source — No sign-up required
+            </span>
+          </div>
+
+          {/* Headline */}
+          <h1 style={{ fontFamily: 'var(--font-display)', fontWeight: 700, lineHeight: 1.08, letterSpacing: '-0.03em' }}>
+            <span className="hero-line-1 block opacity-0" style={{ fontSize: 'clamp(2.2rem, 5vw + 0.5rem, 4.5rem)', color: 'var(--color-text-6)' }}>
+              Start shipping
+            </span>
+            <span className="hero-line-2 block opacity-0 mt-0.5" style={{ fontSize: 'clamp(2.2rem, 5vw + 0.5rem, 4.5rem)' }}>
+              <span style={{ fontFamily: 'var(--font-serif-accent, "Instrument Serif")', fontStyle: 'italic', color: 'var(--color-accent)', fontWeight: 400 }}>real code</span>
+              <span style={{ color: 'var(--color-text-6)' }}> together.</span>
+            </span>
+          </h1>
+
+          {/* Subtitle */}
+          <p className="hero-subtitle opacity-0 mt-5 max-w-lg" style={{ fontSize: '15px', color: 'var(--color-text-3)', lineHeight: 1.65 }}>
+            A real-time collaborative editor with live cursors, inline chat, and instant code execution. Create a room, share the link, and start building.
+          </p>
+
+          {/* CTAs */}
+          <div className="hero-ctas flex items-center gap-3 mt-6 opacity-0">
+            <button onClick={() => document.getElementById('username-input')?.focus()} className="flex items-center gap-2 px-5 py-2.5 rounded-md cursor-pointer" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px', fontWeight: 600, fontFamily: 'var(--font-ui)', border: 'none' }}>
+              Get Started <ArrowRight size={14} />
+            </button>
+            <a href="https://github.com/Harsh-Codes-77/Collab_OS" target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 px-5 py-2.5 rounded-md cursor-pointer" style={{ border: '1px solid var(--color-border-hover)', color: 'var(--color-text-4)', fontSize: '13px', fontWeight: 500, fontFamily: 'var(--font-ui)', background: 'transparent', textDecoration: 'none' }}>
+              <Github size={14} /> View on GitHub
+            </a>
+          </div>
+        </div>
+      </section>
+
+      {/* ── Join Form — terminal panel style ── */}
+      <section className="px-5 md:px-8 pb-16 md:pb-24">
+        <div className="max-w-md mx-auto hero-form opacity-0">
+          <div className="rounded-lg overflow-hidden" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+            {/* Terminal bar */}
+            <div className="flex items-center gap-3 px-4 py-2.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
+              <div className="terminal-dots">
+                <span className="dot-red" />
+                <span className="dot-yellow" />
+                <span className="dot-green" />
               </div>
-              <div>
-                <h1 style={{ fontFamily: 'var(--font-display)', lineHeight: 1.05, letterSpacing: '-0.02em' }}>
-                  <span className="hero-line-1 block opacity-0" style={{ fontSize: 'clamp(2.5rem, 5.5vw + 0.5rem, 5rem)' }}>Code Together.</span>
-                  <span className="hero-line-2 block opacity-0 mt-1" style={{ fontSize: 'clamp(2.5rem, 5.5vw + 0.5rem, 5rem)', color: 'var(--color-accent)' }}>Ship Faster.</span>
-                </h1>
+              <span style={{ fontSize: '12px', color: 'var(--color-text-2)', fontFamily: 'var(--font-ui)' }}>Join Workspace</span>
+            </div>
+            {/* Form body */}
+            <form onSubmit={handleJoin} className="p-5 space-y-4" style={{ fontFamily: 'var(--font-ui)' }}>
+              <div className="space-y-1.5">
+                <label htmlFor="username-input" className="eyebrow" style={{ fontSize: '11px' }}>Your Name</label>
+                <input id="username-input" type="text" name="username" defaultValue={localStorage.getItem('collabos-username') || ''} required autoComplete="off" placeholder="e.g. Ada Lovelace" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }} onFocus={e => e.target.style.borderColor = 'var(--color-accent-border)'} onBlur={e => e.target.style.borderColor = 'rgba(255,255,255,0.08)'} />
               </div>
-              <p className="hero-subtitle opacity-0 max-w-lg" style={{ fontSize: 'var(--text-lg)', color: 'var(--color-text-muted)', lineHeight: 1.7, fontFamily: 'var(--font-ui)' }}>
-                A real-time collaborative editor with live cursors, inline comments, and instant code execution. No sign-up required.
-              </p>
-              <div className="flex gap-2 pt-2">
-                <div className="deco-line h-px w-16 origin-left" style={{ background: 'var(--color-accent)', opacity: 0.5 }} />
-                <div className="deco-line h-px w-10 origin-left" style={{ background: 'var(--color-border)' }} />
-                <div className="deco-line h-px w-6 origin-left" style={{ background: 'var(--color-border)' }} />
+              <div className="space-y-1.5">
+                <label htmlFor="room-input" className="eyebrow" style={{ fontSize: '11px' }}>Room ID <span style={{ color: 'var(--color-text-3)', fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>— optional</span></label>
+                <input id="room-input" type="text" name="room" defaultValue={roomIdFromUrl} autoComplete="off" placeholder="Leave empty for a new room" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }} onFocus={e => e.target.style.borderColor = 'var(--color-accent-border)'} onBlur={e => e.target.style.borderColor = 'rgba(255,255,255,0.08)'} />
+              </div>
+              <button type="submit" className="w-full py-2.5 rounded-md font-semibold flex items-center justify-center gap-2 cursor-pointer" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px', fontFamily: 'var(--font-ui)', border: 'none' }} onMouseDown={e => { e.currentTarget.style.transform = 'scale(0.97)' }} onMouseUp={e => { e.currentTarget.style.transform = 'scale(1)' }} onMouseLeave={e => { e.currentTarget.style.transform = 'scale(1)' }}>
+                Enter Workspace <ArrowRight size={14} />
+              </button>
+            </form>
+          </div>
+        </div>
+      </section>
+
+      {/* ── Live Editor Preview ── */}
+      <section id="preview" className="px-5 md:px-8 pb-16 md:pb-24">
+        <div className="max-w-5xl mx-auto">
+          <div className="section-heading mb-6">
+            <div className="flex items-center gap-3 mb-3">
+              <span className="eyebrow" style={{ color: 'var(--color-text-2)' }}>Live Editor Preview</span>
+              <div className="flex-1 h-px" style={{ background: 'var(--color-border)' }} />
+            </div>
+          </div>
+
+          <div className="preview-panel rounded-lg overflow-hidden opacity-0" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+            {/* Terminal bar */}
+            <div className="flex items-center gap-3 px-4 py-2.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
+              <div className="terminal-dots">
+                <span className="dot-red" />
+                <span className="dot-yellow" />
+                <span className="dot-green" />
+              </div>
+              <span style={{ fontSize: '12px', color: 'var(--color-text-2)' }}>collabos — workspace</span>
+              <div className="ml-auto flex items-center gap-2">
+                <span className="pill pill--success" style={{ fontSize: '10px' }}>
+                  <span className="status-dot status-dot--online" /> 3 online
+                </span>
               </div>
             </div>
-            <div className="lg:col-span-5" ref={formRef} style={{ opacity: 0 }}>
-              <form onSubmit={handleJoin} className="rounded-2xl border overflow-hidden" style={{ background: 'var(--color-surface)', borderColor: 'var(--color-border)', boxShadow: 'var(--shadow-xl)' }}>
-                <div className="h-1" style={{ background: 'linear-gradient(90deg, var(--color-accent), var(--color-teal))' }} />
-                <div className="p-8 space-y-6">
-                  <div className="space-y-1">
-                    <h2 className="text-xl font-semibold" style={{ fontFamily: 'var(--font-ui)' }}>Join a workspace</h2>
-                    <p style={{ color: 'var(--color-text-muted)', fontSize: 'var(--text-sm)' }}>Enter your name to start collaborating</p>
-                  </div>
-                  <div className="space-y-4">
-                    <div className="space-y-2">
-                      <label htmlFor="username-input" className="block text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--color-text-muted)' }}>Your Name</label>
-                      <input id="username-input" type="text" name="username" defaultValue={localStorage.getItem('collabos-username') || ''} required autoComplete="off" placeholder="e.g. Ada Lovelace" className="w-full rounded-xl p-4 outline-none transition-colors focus-ring" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)', color: 'var(--color-text-primary)', fontFamily: 'var(--font-ui)', fontSize: 'var(--text-base)' }} onFocus={e => e.target.style.borderColor = 'var(--color-accent-border)'} onBlur={e => e.target.style.borderColor = 'var(--color-border)'} />
-                    </div>
-                    <div className="space-y-2">
-                      <label htmlFor="room-input" className="block text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--color-text-muted)' }}>Room ID <span className="ml-2 font-normal normal-case tracking-normal" style={{ color: 'var(--color-text-faint)' }}>optional</span></label>
-                      <input id="room-input" type="text" name="room" defaultValue={roomIdFromUrl} autoComplete="off" placeholder="Leave empty for a new room" className="w-full rounded-xl p-4 outline-none transition-colors focus-ring" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)', color: 'var(--color-text-primary)', fontFamily: 'var(--font-ui)', fontSize: 'var(--text-base)' }} onFocus={e => e.target.style.borderColor = 'var(--color-accent-border)'} onBlur={e => e.target.style.borderColor = 'var(--color-border)'} />
-                    </div>
-                  </div>
-                  <MagneticButton type="submit" strength={0.2} className="w-full py-4 rounded-xl font-semibold flex items-center justify-center gap-2 cursor-pointer group" style={{ background: 'var(--color-accent)', color: 'var(--color-base)', fontSize: 'var(--text-md)', fontFamily: 'var(--font-ui)' }} onMouseEnter={e => e.currentTarget.style.background = 'var(--color-accent-hover)'} onMouseLeave={e => e.currentTarget.style.background = 'var(--color-accent)'}>
-                    Enter Workspace <ArrowRight size={18} className="group-hover:translate-x-1 transition-transform" />
-                  </MagneticButton>
+
+            {/* Preview content */}
+            <div className="flex" style={{ minHeight: 320 }}>
+              {/* File sidebar */}
+              <div className="hidden md:flex flex-col shrink-0" style={{ width: 200, borderRight: '1px solid var(--color-border)' }}>
+                <div className="flex items-center justify-between px-3 py-2">
+                  <span className="eyebrow" style={{ fontSize: '10px' }}>Files</span>
+                  <span className="pill" style={{ fontSize: '9px', padding: '1px 6px' }}>4</span>
                 </div>
-              </form>
-            </div>
-          </div>
-        </section>
-
-        {/* Features */}
-        <section className="px-6 md:px-12 lg:px-20 pb-24 md:pb-32">
-          <div className="max-w-5xl mx-auto">
-            <div className="section-heading mb-12 md:mb-16">
-              <div className="flex items-center gap-3 mb-4">
-                <div className="h-px flex-1 max-w-16" style={{ background: 'var(--color-accent)', opacity: 0.5 }} />
-                <span className="text-xs font-bold uppercase tracking-widest" style={{ color: 'var(--color-accent)' }}>Features</span>
-              </div>
-              <h2 style={{ fontFamily: 'var(--font-display)', fontSize: 'clamp(1.75rem, 3vw + 0.5rem, 2.75rem)', lineHeight: 1.15 }}>
-                Everything you need to <br />
-                <span style={{ color: 'var(--color-accent)' }}>collaborate on code.</span>
-              </h2>
-            </div>
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {FEATURES.map((f, i) => (
-                <div key={i} className="feature-card p-6 rounded-xl transition-colors group" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border-subtle)' }} onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--color-accent-border)'} onMouseLeave={e => e.currentTarget.style.borderColor = 'var(--color-border-subtle)'}>
-                  <div className="p-2.5 rounded-lg inline-block mb-4" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)' }}>
-                    <f.icon size={20} style={{ color: 'var(--color-accent)' }} />
+                {/* Mock file tree */}
+                {[
+                  { name: 'src/', isFolder: true, active: false },
+                  { name: '  index.ts', isFolder: false, active: true },
+                  { name: '  utils.ts', isFolder: false, active: false },
+                  { name: 'package.json', isFolder: false, active: false },
+                ].map((f, i) => (
+                  <div key={i} className="flex items-center gap-2 px-3 py-1.5" style={{ background: f.active ? 'var(--color-accent-muted)' : 'transparent', color: f.active ? 'var(--color-accent)' : 'var(--color-text-4)', fontSize: '12px' }}>
+                    {f.isFolder ? <Folder size={12} style={{ color: 'var(--color-accent)' }} /> : <File size={12} />}
+                    <span>{f.name.trim()}</span>
                   </div>
-                  <h3 className="font-semibold mb-2" style={{ fontSize: 'var(--text-md)', fontFamily: 'var(--font-ui)' }}>{f.title}</h3>
-                  <p style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-muted)', lineHeight: 1.6 }}>{f.desc}</p>
+                ))}
+                {/* Mock users */}
+                <div className="mt-auto px-3 py-2" style={{ borderTop: '1px solid var(--color-border)' }}>
+                  <span className="eyebrow" style={{ fontSize: '10px' }}>Users</span>
+                  {['Ada', 'Linus', 'Grace'].map((name, i) => (
+                    <div key={i} className="flex items-center gap-2 py-1" style={{ fontSize: '12px', color: 'var(--color-text-4)' }}>
+                      <span className="status-dot status-dot--online" />
+                      {name}
+                    </div>
+                  ))}
                 </div>
-              ))}
+              </div>
+
+              {/* Code area */}
+              <div className="flex-1 flex flex-col">
+                {/* Tab bar */}
+                <div className="flex items-center" style={{ borderBottom: '1px solid var(--color-border)', minHeight: 32 }}>
+                  <div className="flex items-center gap-2 px-3 py-1.5" style={{ background: 'var(--color-surface-raised)', borderRight: '1px solid var(--color-border)', fontSize: '12px', color: 'var(--color-text)' }}>
+                    <File size={11} style={{ color: 'var(--color-accent)' }} />
+                    index.ts
+                  </div>
+                  <div className="flex items-center gap-2 px-3 py-1.5" style={{ fontSize: '12px', color: 'var(--color-text-3)' }}>
+                    <File size={11} />
+                    utils.ts
+                  </div>
+                </div>
+                {/* Mock code */}
+                <div className="flex-1 p-4 overflow-hidden" style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', lineHeight: 1.7 }}>
+                  <div><span style={{ color: '#c792ea' }}>import</span> <span style={{ color: '#82aaff' }}>{'{ createRoom }'}</span> <span style={{ color: '#c792ea' }}>from</span> <span style={{ color: '#c3e88d' }}>'./server'</span></div>
+                  <div><span style={{ color: '#c792ea' }}>import</span> <span style={{ color: '#82aaff' }}>{'{ broadcast }'}</span> <span style={{ color: '#c792ea' }}>from</span> <span style={{ color: '#c3e88d' }}>'./ws'</span></div>
+                  <div style={{ height: 8 }} />
+                  <div><span style={{ color: '#c792ea' }}>const</span> <span style={{ color: '#82aaff' }}>room</span> = <span style={{ color: '#82aaff' }}>createRoom</span>(<span style={{ color: '#c3e88d' }}>'demo-session'</span>)</div>
+                  <div><span style={{ color: '#82aaff' }}>room</span>.<span style={{ color: '#82aaff' }}>onJoin</span>((<span style={{ color: '#f78c6c' }}>user</span>) {'=> {'}</div>
+                  <div>  <span style={{ color: '#82aaff' }}>broadcast</span>(<span style={{ color: '#c3e88d' }}>`${'{'}<span style={{ color: '#f78c6c' }}>user.name</span>{'}'} joined`</span>)</div>
+                  <div>{'})'}</div>
+                </div>
+
+                {/* Terminal output */}
+                <div style={{ borderTop: '1px solid var(--color-border)' }}>
+                  <div className="flex items-center gap-3 px-3 py-1.5" style={{ borderBottom: '1px solid var(--color-border-subtle)' }}>
+                    <Terminal size={11} style={{ color: 'var(--color-text-3)' }} />
+                    <span style={{ fontSize: '11px', color: 'var(--color-text-2)' }}>Terminal</span>
+                    <span className="pill pill--success" style={{ fontSize: '9px', padding: '1px 5px', marginLeft: 'auto' }}>exit: 0</span>
+                  </div>
+                  <div className="px-3 py-2" style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', lineHeight: 1.6, color: 'var(--color-text-3)' }}>
+                    <div style={{ color: 'var(--color-accent)' }}>$ npx ts-node index.ts</div>
+                    <div style={{ color: 'var(--color-teal)' }}>✓ Room 'demo-session' created</div>
+                    <div style={{ color: 'var(--color-teal)' }}>✓ Ada joined</div>
+                    <div style={{ color: 'var(--color-text-3)' }}>Listening on ws://localhost:5000</div>
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
-        </section>
+        </div>
+      </section>
 
-        {/* CTA */}
-        <section className="px-6 md:px-12 lg:px-20 pb-24">
-          <div className="max-w-3xl mx-auto text-center space-y-6">
-            <div className="section-heading">
-              <h2 style={{ fontFamily: 'var(--font-display)', fontSize: 'clamp(1.5rem, 3vw + 0.5rem, 2.5rem)', lineHeight: 1.2 }}>Ready to start coding together?</h2>
-              <p className="mt-3" style={{ color: 'var(--color-text-muted)', fontSize: 'var(--text-md)' }}>No sign-up. No install. Just create a room and share the link.</p>
+      {/* ── Features ── */}
+      <section id="features" className="px-5 md:px-8 pb-16 md:pb-24">
+        <div className="max-w-5xl mx-auto">
+          <div className="section-heading mb-8">
+            <div className="flex items-center gap-3 mb-3">
+              <span className="eyebrow" style={{ color: 'var(--color-text-2)' }}>Features</span>
+              <div className="flex-1 h-px" style={{ background: 'var(--color-border)' }} />
             </div>
-            <MagneticButton onClick={() => document.getElementById('username-input')?.focus()} className="px-8 py-4 rounded-xl font-semibold cursor-pointer inline-flex items-center gap-2 group" style={{ background: 'var(--color-accent)', color: 'var(--color-base)', fontSize: 'var(--text-md)' }}>
-              <Zap size={18} /> Get Started <ArrowRight size={18} className="group-hover:translate-x-1 transition-transform" />
-            </MagneticButton>
+            <h2 style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 'clamp(1.5rem, 3vw + 0.5rem, 2.5rem)', lineHeight: 1.15, color: 'var(--color-text-6)', letterSpacing: '-0.02em' }}>
+              Everything you need to <br />
+              <span style={{ fontFamily: 'var(--font-serif-accent)', fontStyle: 'italic', color: 'var(--color-accent)', fontWeight: 400 }}>collaborate</span> on code.
+            </h2>
           </div>
-        </section>
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+            {FEATURES.map((f, i) => (
+              <div key={i} className="feature-card p-4 rounded-lg transition-colors group opacity-0" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }} onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--color-border-hover)'} onMouseLeave={e => e.currentTarget.style.borderColor = 'rgba(255,255,255,0.08)'}>
+                <div className="flex items-center gap-2.5 mb-3">
+                  <div className="flex items-center justify-center w-7 h-7 rounded-md" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)' }}>
+                    <f.icon size={14} style={{ color: 'var(--color-accent)' }} />
+                  </div>
+                  <h3 style={{ fontSize: '13px', fontWeight: 600, color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>{f.title}</h3>
+                </div>
+                <p style={{ fontSize: '12px', color: 'var(--color-text-3)', lineHeight: 1.55 }}>{f.desc}</p>
+              </div>
+            ))}
+          </div>
+        </div>
+      </section>
 
-        {/* Footer */}
-        <footer className="px-6 md:px-12 py-8" style={{ borderTop: '1px solid var(--color-border)' }}>
-          <div className="max-w-6xl mx-auto flex items-center justify-between">
+      {/* ── Footer ── */}
+      <footer className="px-5 md:px-8 py-8" style={{ borderTop: '1px solid var(--color-border)' }}>
+        <div className="max-w-5xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4">
+          <div className="flex items-center gap-5">
             <div className="flex items-center gap-2">
-              <Code2 size={16} style={{ color: 'var(--color-accent)' }} />
-              <span className="font-semibold" style={{ fontSize: 'var(--text-sm)' }}>CollabOS</span>
+              <Code2 size={14} style={{ color: 'var(--color-accent)' }} />
+              <span style={{ fontSize: '13px', fontWeight: 600, fontFamily: 'var(--font-display)', color: 'var(--color-text-6)' }}>CollabOS</span>
             </div>
-            <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-faint)' }}>Real-time collaborative code editor</span>
+            <div className="h-3 w-px" style={{ background: 'var(--color-border)' }} />
+            <span style={{ fontSize: '12px', color: 'var(--color-text-3)' }}>Runs on your machine.</span>
           </div>
-        </footer>
-      </div>
+          <div className="flex items-center gap-4" style={{ fontSize: '12px', color: 'var(--color-text-3)' }}>
+            <a href="https://github.com/Harsh-Codes-77/Collab_OS" target="_blank" rel="noopener noreferrer" className="flex items-center gap-1.5 hover:text-white transition-colors" style={{ color: 'var(--color-text-4)', textDecoration: 'none' }}>
+              <Github size={13} /> GitHub
+            </a>
+            <span style={{ color: 'var(--color-text-2)' }}>·</span>
+            <span>MIT Licensed</span>
+          </div>
+        </div>
+      </footer>
     </div>
   )
 }

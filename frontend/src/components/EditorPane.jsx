@@ -225,18 +225,17 @@ export default function EditorPane() {
       <div
         className="flex-1 flex items-center justify-center"
         style={{
-          background: '#1a1a1e',
+          background: 'var(--color-bg)',
           fontFamily: 'var(--font-ui)',
         }}
       >
-        <div className="text-center space-y-3">
+        <div className="text-center space-y-2">
           <div
-            className="text-4xl"
-            style={{ fontFamily: 'var(--font-display)', color: 'var(--color-text-faint)' }}
+            style={{ fontFamily: 'var(--font-display)', fontSize: '28px', fontWeight: 700, color: 'var(--color-text-3)', letterSpacing: '-0.02em' }}
           >
             CollabOS
           </div>
-          <p style={{ color: 'var(--color-text-faint)', fontSize: 'var(--text-sm)' }}>
+          <p style={{ color: 'var(--color-text-3)', fontSize: '12px' }}>
             Select a file to start editing
           </p>
         </div>
@@ -250,7 +249,18 @@ export default function EditorPane() {
       <Editor
         height="100%"
         language={language}
-        theme="vs-dark"
+        theme="collabos-dark"
+        beforeMount={(monaco) => {
+          monaco.editor.defineTheme('collabos-dark', {
+            base: 'vs-dark',
+            inherit: true,
+            rules: [],
+            colors: {
+              'editor.background': '#0a0a0a',
+              'editor.lineHighlightBackground': '#141414',
+            }
+          })
+        }}
         onMount={handleMount}
         options={{
           minimap: { enabled: false },

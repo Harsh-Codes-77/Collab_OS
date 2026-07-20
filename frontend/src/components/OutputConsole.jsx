@@ -1,6 +1,6 @@
 import { useState, useCallback } from 'react'
 import { useRoom } from '../context/RoomContext'
-import { Play, Square, Terminal, X, Clock, Loader2 } from 'lucide-react'
+import { Play, Terminal, X, Clock, Loader2 } from 'lucide-react'
 
 const SUPPORTED_LANGUAGES = ['javascript', 'typescript', 'python']
 
@@ -46,7 +46,6 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
 
     mainSocket.on('execution-result', handleResult)
 
-    // Timeout after 30s
     setTimeout(() => {
       mainSocket.off('execution-result', handleResult)
       setRunning(false)
@@ -56,11 +55,11 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
 
   return (
     <>
-      {/* Run button — always visible in toolbar area */}
+      {/* Run toolbar */}
       <div
         className="flex items-center gap-2 px-3 py-1.5 shrink-0"
         style={{
-          background: 'var(--color-base)',
+          background: 'var(--color-bg)',
           borderTop: '1px solid var(--color-border)',
           fontFamily: 'var(--font-ui)',
         }}
@@ -68,129 +67,116 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
         <button
           onClick={handleRun}
           disabled={!canRun || running}
-          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+          className="flex items-center gap-1.5 px-2.5 py-1 rounded-md cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed"
           style={{
             background: canRun && !running ? 'var(--color-teal-muted)' : 'var(--color-surface)',
-            border: `1px solid ${canRun && !running ? 'var(--color-teal-border)' : 'var(--color-border-subtle)'}`,
-            color: canRun && !running ? 'var(--color-teal)' : 'var(--color-text-faint)',
-            fontSize: 'var(--text-xs)',
-            fontWeight: 600,
+            border: `1px solid ${canRun && !running ? 'var(--color-teal-border)' : 'var(--color-border)'}`,
+            color: canRun && !running ? 'var(--color-teal)' : 'var(--color-text-3)',
+            fontSize: '12px',
+            fontWeight: 500,
           }}
           aria-label="Run code"
         >
-          {running ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}
+          {running ? <Loader2 size={12} className="animate-spin" /> : <Play size={12} />}
           {running ? 'Running...' : 'Run'}
         </button>
 
         {!canRun && activeFile && (
-          <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-faint)' }}>
-            Execution not available for {activeFile.language}
+          <span style={{ fontSize: '11px', color: 'var(--color-text-3)' }}>
+            Not available for {activeFile.language}
           </span>
         )}
 
         <div className="ml-auto flex items-center gap-2">
           <button
             onClick={onToggle}
-            className="flex items-center gap-1.5 px-2 py-1 rounded-md transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 px-2 py-1 rounded-md cursor-pointer"
             style={{
-              color: isOpen ? 'var(--color-text-secondary)' : 'var(--color-text-faint)',
-              fontSize: 'var(--text-xs)',
+              color: isOpen ? 'var(--color-text-4)' : 'var(--color-text-3)',
+              fontSize: '11px',
+              background: 'none',
+              border: 'none',
             }}
             aria-label="Toggle output console"
           >
-            <Terminal size={13} />
+            <Terminal size={12} />
             Console
           </button>
         </div>
       </div>
 
-      {/* Output panel */}
+      {/* Output panel — terminal style */}
       {isOpen && (
         <div
           className="flex flex-col"
           style={{
             height: 200,
-            background: 'var(--color-base)',
+            background: 'var(--color-bg)',
             borderTop: '1px solid var(--color-border)',
           }}
         >
-          {/* Console header */}
-          <div
-            className="flex items-center justify-between px-3 py-1.5 shrink-0"
-            style={{ borderBottom: '1px solid var(--color-border-subtle)' }}
-          >
-            <div className="flex items-center gap-2">
-              <Terminal size={13} style={{ color: 'var(--color-text-faint)' }} />
-              <span style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-muted)', fontWeight: 600 }}>Output</span>
-              {output && (
-                <span
-                  className="flex items-center gap-1 px-1.5 py-0.5 rounded"
-                  style={{
-                    fontSize: '10px',
-                    background: output.exitCode === 0 ? 'var(--color-teal-muted)' : 'var(--color-error-muted)',
-                    color: output.exitCode === 0 ? 'var(--color-teal)' : 'var(--color-error)',
-                    border: `1px solid ${output.exitCode === 0 ? 'var(--color-teal-border)' : 'var(--color-error-border)'}`,
-                  }}
-                >
-                  exit: {output.exitCode}
-                </span>
-              )}
-              {output?.executionTime != null && (
-                <span className="flex items-center gap-1" style={{ fontSize: '10px', color: 'var(--color-text-faint)' }}>
-                  <Clock size={10} />
-                  {output.executionTime}ms
-                </span>
-              )}
+          {/* Console header with traffic lights */}
+          <div className="flex items-center gap-2.5 px-3 py-1.5 shrink-0" style={{ borderBottom: '1px solid var(--color-border)' }}>
+            <div className="terminal-dots">
+              <span className="dot-red" style={{ width: 8, height: 8 }} />
+              <span className="dot-yellow" style={{ width: 8, height: 8 }} />
+              <span className="dot-green" style={{ width: 8, height: 8 }} />
             </div>
-            <div className="flex items-center gap-1">
-              <button
-                onClick={() => setOutput(null)}
-                className="px-2 py-0.5 rounded transition-colors cursor-pointer"
-                style={{ fontSize: '10px', color: 'var(--color-text-faint)' }}
-                aria-label="Clear output"
+            <span style={{ fontSize: '11px', color: 'var(--color-text-2)', fontWeight: 500 }}>Output</span>
+            {output && (
+              <span
+                className={`pill ${output.exitCode === 0 ? 'pill--success' : 'pill--danger'}`}
+                style={{ fontSize: '9px', padding: '1px 5px' }}
               >
-                Clear
-              </button>
-              <button
-                onClick={onClose}
-                className="p-0.5 rounded transition-colors cursor-pointer"
-                style={{ color: 'var(--color-text-faint)' }}
-                aria-label="Close console"
-              >
-                <X size={14} />
+                exit: {output.exitCode}
+              </span>
+            )}
+            {output?.executionTime != null && (
+              <span className="flex items-center gap-1" style={{ fontSize: '10px', color: 'var(--color-text-3)' }}>
+                <Clock size={9} /> {output.executionTime}ms
+              </span>
+            )}
+            <div className="flex items-center gap-1 ml-auto">
+              <button onClick={() => setOutput(null)} className="px-1.5 py-0.5 rounded cursor-pointer" style={{ fontSize: '10px', color: 'var(--color-text-3)', background: 'none', border: 'none' }} aria-label="Clear output">Clear</button>
+              <button onClick={onClose} className="p-0.5 rounded cursor-pointer" style={{ color: 'var(--color-text-3)', background: 'none', border: 'none' }} aria-label="Close console">
+                <X size={13} />
               </button>
             </div>
           </div>
 
-          {/* Output content */}
+          {/* Output content — color-coded terminal */}
           <div
-            className="flex-1 overflow-auto p-3"
+            className="flex-1 overflow-auto px-3 py-2"
             style={{
               fontFamily: 'var(--font-mono)',
-              fontSize: 'var(--text-sm)',
+              fontSize: '12px',
               lineHeight: 1.6,
             }}
           >
             {running && (
-              <div className="flex items-center gap-2" style={{ color: 'var(--color-text-muted)' }}>
-                <Loader2 size={14} className="animate-spin" />
+              <div className="flex items-center gap-2" style={{ color: 'var(--color-text-3)' }}>
+                <Loader2 size={13} className="animate-spin" />
                 Executing...
               </div>
             )}
             {!running && !output && (
-              <span style={{ color: 'var(--color-text-faint)' }}>
+              <span style={{ color: 'var(--color-text-3)' }}>
                 Run code to see output here.
               </span>
             )}
             {output && (
               <>
+                {/* Echo the command in blue */}
+                <div style={{ color: 'var(--color-accent)' }}>
+                  $ {language === 'python' ? 'python3' : 'node'} {activeFile?.name || 'script'}
+                </div>
                 {output.stdout && (
-                  <pre style={{ color: 'var(--color-text-primary)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
+                  <pre style={{ color: 'var(--color-teal)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                     {output.stdout}
                   </pre>
                 )}
                 {output.stderr && (
-                  <pre style={{ color: 'var(--color-error)', whiteSpace: 'pre-wrap', wordBreak: 'break-word', marginTop: output.stdout ? 8 : 0 }}>
+                  <pre style={{ color: 'var(--color-error)', whiteSpace: 'pre-wrap', wordBreak: 'break-word', marginTop: output.stdout ? 4 : 0 }}>
                     {output.stderr}
                   </pre>
                 )}
@@ -198,6 +184,9 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
                   <pre style={{ color: 'var(--color-error)', whiteSpace: 'pre-wrap' }}>
                     {output.error}
                   </pre>
+                )}
+                {output.exitCode === 0 && (
+                  <div style={{ color: 'var(--color-teal)', marginTop: 4 }}>✓ Process exited successfully</div>
                 )}
               </>
             )}

@@ -17,7 +17,7 @@ export default function CommandPalette({ isOpen, onClose, onAction }) {
       { id: 'chat', label: 'Toggle Chat', category: 'Actions', icon: 'chat', action: () => { onAction('chat'); onClose() } },
       { id: 'history', label: 'Version History', category: 'Actions', icon: 'history', action: () => { onAction('history'); onClose() } },
       { id: 'console', label: 'Toggle Console', category: 'Actions', icon: 'terminal', action: () => { onAction('console'); onClose() } },
-      { id: 'copy-link', label: 'Copy Invite Link', category: 'Actions', icon: 'link', action: () => { const inviteUrl = `${window.location.origin}/?room=${encodeURIComponent(roomId)}`; navigator.clipboard.writeText(inviteUrl); onAction('copied'); onClose() } },
+      { id: 'copy-link', label: 'Copy Invite Link', category: 'Actions', icon: 'link', action: () => { navigator.clipboard.writeText(roomId); onAction('copied'); onClose() } },
       { id: 'download', label: 'Download Current File', category: 'Actions', icon: 'download', action: () => { onAction('download'); onClose() } },
     ]
     if (!query.trim()) return cmds
@@ -38,22 +38,22 @@ export default function CommandPalette({ isOpen, onClose, onAction }) {
   if (!isOpen) return null
 
   return (
-    <div className="fixed inset-0 flex items-start justify-center pt-[20vh]" style={{ zIndex: 50, background: 'rgba(0,0,0,0.5)', backdropFilter: 'blur(4px)' }} onClick={onClose}>
-      <div className="w-full max-w-lg rounded-xl overflow-hidden" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', boxShadow: 'var(--shadow-xl)', fontFamily: 'var(--font-ui)' }} onClick={e => e.stopPropagation()}>
-        <div className="flex items-center gap-3 px-4 py-3" style={{ borderBottom: '1px solid var(--color-border)' }}>
-          <Search size={16} style={{ color: 'var(--color-text-faint)' }} />
-          <input ref={inputRef} type="text" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={handleKeyDown} placeholder="Search files and actions..." className="flex-1 bg-transparent outline-none" style={{ color: 'var(--color-text-primary)', fontSize: 'var(--text-base)' }} />
-          <kbd className="px-1.5 py-0.5 rounded text-xs" style={{ background: 'var(--color-surface-raised)', color: 'var(--color-text-faint)', border: '1px solid var(--color-border)' }}>Esc</kbd>
+    <div className="fixed inset-0 flex items-start justify-center pt-[20vh]" style={{ zIndex: 50, background: 'rgba(0,0,0,0.5)' }} onClick={onClose}>
+      <div className="w-full max-w-md rounded-lg overflow-hidden" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', fontFamily: 'var(--font-ui)' }} onClick={e => e.stopPropagation()}>
+        <div className="flex items-center gap-2.5 px-3 py-2.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
+          <Search size={14} style={{ color: 'var(--color-text-3)' }} />
+          <input ref={inputRef} type="text" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={handleKeyDown} placeholder="Search files and actions..." className="flex-1 bg-transparent outline-none" style={{ color: 'var(--color-text)', fontSize: '13px' }} />
+          <kbd className="px-1.5 py-0.5 rounded text-[10px]" style={{ background: 'var(--color-surface-raised)', color: 'var(--color-text-3)', border: '1px solid var(--color-border)' }}>Esc</kbd>
         </div>
-        <div className="max-h-[300px] overflow-y-auto py-2">
-          {commands.length === 0 && <div className="px-4 py-6 text-center" style={{ color: 'var(--color-text-faint)', fontSize: 'var(--text-sm)' }}>No results</div>}
+        <div className="max-h-[280px] overflow-y-auto py-1">
+          {commands.length === 0 && <div className="px-3 py-6 text-center" style={{ color: 'var(--color-text-3)', fontSize: '12px' }}>No results</div>}
           {commands.map((cmd, i) => {
             const Icon = ICONS[cmd.icon] || Command
             return (
-              <button key={cmd.id} onClick={cmd.action} className="w-full flex items-center gap-3 px-4 py-2.5 text-left cursor-pointer transition-colors" style={{ background: i === selectedIndex ? 'var(--color-surface-raised)' : 'transparent', color: 'var(--color-text-primary)', fontSize: 'var(--text-sm)' }} onMouseEnter={() => setSelectedIndex(i)}>
-                <Icon size={15} style={{ color: i === selectedIndex ? 'var(--color-accent)' : 'var(--color-text-faint)', flexShrink: 0 }} />
+              <button key={cmd.id} onClick={cmd.action} className="w-full flex items-center gap-2.5 px-3 py-2 text-left cursor-pointer transition-colors" style={{ background: i === selectedIndex ? 'var(--color-surface-raised)' : 'transparent', color: 'var(--color-text)', fontSize: '12px', border: 'none' }} onMouseEnter={() => setSelectedIndex(i)}>
+                <Icon size={13} style={{ color: i === selectedIndex ? 'var(--color-accent)' : 'var(--color-text-3)', flexShrink: 0 }} />
                 <span className="flex-1 truncate">{cmd.label}</span>
-                <span style={{ fontSize: '10px', color: 'var(--color-text-faint)' }}>{cmd.category}</span>
+                <span className="pill" style={{ fontSize: '9px', padding: '0px 5px' }}>{cmd.category}</span>
               </button>
             )
           })}

@@ -16,6 +16,8 @@ export default function MagneticButton({
   className = '',
   strength = 0.3,
   as: Component = 'button',
+  onMouseMove,
+  onMouseLeave,
   ...props
 }) {
   const ref = useRef(null)
@@ -34,9 +36,13 @@ export default function MagneticButton({
       duration: 0.3,
       ease: 'power2.out',
     })
-  }, [strength])
 
-  const handleMouseLeave = useCallback(() => {
+    if (onMouseMove) {
+      onMouseMove(e)
+    }
+  }, [strength, onMouseMove])
+
+  const handleMouseLeave = useCallback((e) => {
     const el = ref.current
     if (!el) return
 
@@ -46,12 +52,16 @@ export default function MagneticButton({
       duration: 0.5,
       ease: 'elastic.out(1, 0.4)',
     })
-  }, [])
+
+    if (onMouseLeave) {
+      onMouseLeave(e)
+    }
+  }, [onMouseLeave])
 
   return (
     <Component
       ref={ref}
-      className={`inline-block ${className}`}
+      className={className || 'inline-block'}
       onMouseMove={handleMouseMove}
       onMouseLeave={handleMouseLeave}
       {...props}

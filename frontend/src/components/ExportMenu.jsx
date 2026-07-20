@@ -14,7 +14,6 @@ export default function ExportMenu({ isOpen, onClose }) {
   const handleZipDownload = async () => {
     const zip = new JSZip()
     const fileItems = files.filter(f => f.type === 'file')
-    const folders = files.filter(f => f.type === 'folder')
 
     // Build path map
     const pathMap = new Map()
@@ -45,37 +44,37 @@ export default function ExportMenu({ isOpen, onClose }) {
   if (!isOpen) return null
 
   return (
-    <div className="fixed inset-0 flex items-center justify-center" style={{ zIndex: 50, background: 'rgba(0,0,0,0.5)', backdropFilter: 'blur(4px)' }} onClick={onClose}>
-      <div className="w-full max-w-sm rounded-xl overflow-hidden" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', boxShadow: 'var(--shadow-xl)', fontFamily: 'var(--font-ui)' }} onClick={e => e.stopPropagation()}>
-        <div className="flex items-center justify-between px-4 py-3" style={{ borderBottom: '1px solid var(--color-border)' }}>
-          <span className="font-semibold" style={{ fontSize: 'var(--text-sm)' }}>Export & Share</span>
-          <button onClick={onClose} className="p-1 rounded cursor-pointer" style={{ color: 'var(--color-text-faint)' }} aria-label="Close"><X size={16} /></button>
+    <div className="fixed inset-0 flex items-center justify-center" style={{ zIndex: 50, background: 'rgba(0,0,0,0.5)' }} onClick={onClose}>
+      <div className="w-full max-w-sm rounded-lg overflow-hidden" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', fontFamily: 'var(--font-ui)' }} onClick={e => e.stopPropagation()}>
+        <div className="flex items-center justify-between px-3 py-2.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
+          <span style={{ fontSize: '13px', fontWeight: 500, color: 'var(--color-text)' }}>Export & Share</span>
+          <button onClick={onClose} className="p-1 rounded cursor-pointer" style={{ color: 'var(--color-text-3)', background: 'none', border: 'none' }} aria-label="Close"><X size={14} /></button>
         </div>
-        <div className="p-4 space-y-2">
-          <button onClick={handleZipDownload} className="w-full flex items-center gap-3 p-3 rounded-lg cursor-pointer transition-colors" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border-subtle)' }}>
-            <Archive size={18} style={{ color: 'var(--color-accent)' }} />
+        <div className="p-3 space-y-1.5">
+          <button onClick={handleZipDownload} className="w-full flex items-center gap-2.5 p-2.5 rounded-md cursor-pointer transition-colors" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)' }} onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--color-border-hover)'} onMouseLeave={e => e.currentTarget.style.borderColor = 'rgba(255,255,255,0.08)'}>
+            <Archive size={15} style={{ color: 'var(--color-accent)' }} />
             <div className="text-left">
-              <div style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-primary)', fontWeight: 500 }}>Download as ZIP</div>
-              <div style={{ fontSize: '11px', color: 'var(--color-text-faint)' }}>All files with folder structure</div>
+              <div style={{ fontSize: '12px', color: 'var(--color-text)', fontWeight: 500 }}>Download as ZIP</div>
+              <div style={{ fontSize: '10px', color: 'var(--color-text-3)' }}>All files with folder structure</div>
             </div>
           </button>
-          <button onClick={() => { const inviteUrl = `${window.location.origin}/?room=${encodeURIComponent(roomId)}`; navigator.clipboard.writeText(inviteUrl); addToast('Link copied', 'success') }} className="w-full flex items-center gap-3 p-3 rounded-lg cursor-pointer transition-colors" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border-subtle)' }}>
-            <Link size={18} style={{ color: 'var(--color-teal)' }} />
+          <button onClick={() => { navigator.clipboard.writeText(roomId); addToast('Room ID copied', 'success') }} className="w-full flex items-center gap-2.5 p-2.5 rounded-md cursor-pointer transition-colors" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)' }} onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--color-border-hover)'} onMouseLeave={e => e.currentTarget.style.borderColor = 'rgba(255,255,255,0.08)'}>
+            <Link size={15} style={{ color: 'var(--color-teal)' }} />
             <div className="text-left">
-              <div style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-primary)', fontWeight: 500 }}>Copy Invite Link</div>
-              <div style={{ fontSize: '11px', color: 'var(--color-text-faint)' }}>Share room with others</div>
+              <div style={{ fontSize: '12px', color: 'var(--color-text)', fontWeight: 500 }}>Copy Room ID</div>
+              <div style={{ fontSize: '10px', color: 'var(--color-text-3)' }}>Share with others to join</div>
             </div>
           </button>
-          <button onClick={() => setShowQR(!showQR)} className="w-full flex items-center gap-3 p-3 rounded-lg cursor-pointer transition-colors" style={{ background: showQR ? 'var(--color-accent-muted)' : 'var(--color-surface-raised)', border: `1px solid ${showQR ? 'var(--color-accent-border)' : 'var(--color-border-subtle)'}` }}>
-            <QrCode size={18} style={{ color: 'var(--color-accent)' }} />
+          <button onClick={() => setShowQR(!showQR)} className="w-full flex items-center gap-2.5 p-2.5 rounded-md cursor-pointer transition-colors" style={{ background: showQR ? 'var(--color-accent-muted)' : 'var(--color-surface-raised)', border: `1px solid ${showQR ? 'var(--color-accent-border)' : 'rgba(255,255,255,0.08)'}` }} onMouseEnter={e => { if (!showQR) e.currentTarget.style.borderColor = 'var(--color-border-hover)' }} onMouseLeave={e => { if (!showQR) e.currentTarget.style.borderColor = 'rgba(255,255,255,0.08)' }}>
+            <QrCode size={15} style={{ color: 'var(--color-accent)' }} />
             <div className="text-left">
-              <div style={{ fontSize: 'var(--text-sm)', color: 'var(--color-text-primary)', fontWeight: 500 }}>QR Code</div>
-              <div style={{ fontSize: '11px', color: 'var(--color-text-faint)' }}>Scan to join on another device</div>
+              <div style={{ fontSize: '12px', color: 'var(--color-text)', fontWeight: 500 }}>QR Code</div>
+              <div style={{ fontSize: '10px', color: 'var(--color-text-3)' }}>Scan to join on another device</div>
             </div>
           </button>
           {showQR && (
-            <div className="flex justify-center p-4 rounded-lg" style={{ background: 'white' }}>
-              <QRCodeSVG value={`${window.location.origin}/?room=${encodeURIComponent(roomId)}`} size={180} bgColor="white" fgColor="#0d0d0f" />
+            <div className="flex justify-center p-3 rounded-md" style={{ background: 'white' }}>
+              <QRCodeSVG value={`${window.location.origin}/?room=${encodeURIComponent(roomId)}`} size={160} bgColor="white" fgColor="#0a0a0a" />
             </div>
           )}
         </div>

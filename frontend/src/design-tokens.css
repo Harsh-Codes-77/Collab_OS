@@ -1,54 +1,79 @@
 /* ============================================================
-   CollabOS Design Tokens
-   Single source of truth for all visual properties.
+   CollabOS Design Tokens — v2
+   Terminal / agent-dashboard aesthetic. Dense, border-based
+   elevation, near-black backgrounds, Inter UI chrome,
+   display + italic-serif headline pairing.
    ============================================================ */
 
 :root {
-  /* ── Palette: Base & Surface ── */
-  --color-base: #0d0d0f;
-  --color-surface: #141417;
-  --color-surface-raised: #1a1a1e;
-  --color-border: #242428;
-  --color-border-subtle: #1c1c20;
+  /* ── Colors: Text Scale ── */
+  --color-text: #f5f5f4;          /* primary text, near-white */
+  --color-text-2: #79796f;        /* muted label text */
+  --color-text-3: #646a73;        /* secondary body text */
+  --color-text-4: #9b9b98;        /* tertiary / disabled text */
+  --color-text-5: #9ba1aa;        /* alt muted text */
+  --color-text-6: #f4f5f7;        /* bright heading white */
+  --color-text-7: #82aaff;        /* accent — links, primary actions, active states */
+  --color-text-8: #11140c;        /* nearly-black, for text on light chips */
+  --color-text-9: #22c55e;        /* positive / online / approved status */
+  --color-primary: #ffffff;       /* overlay white — use at low alpha only */
 
-  /* ── Palette: Text ── */
-  --color-text-primary: #f2f2f0;
-  --color-text-secondary: #c4c4c0;
-  --color-text-muted: #8a8a92;
-  --color-text-faint: #555560;
+  /* ── Colors: Status ── */
+  --color-danger: #e5484d;        /* failed / blocked / needs-input */
 
-  /* ── Palette: Accent ── */
-  --color-accent: #e8b339;
-  --color-accent-hover: #f0c35a;
-  --color-accent-muted: rgba(232, 179, 57, 0.15);
-  --color-accent-border: rgba(232, 179, 57, 0.25);
+  /* ── Colors: Background Scale ── */
+  --color-bg: #0a0a0a;
+  --color-surface: #111111;
+  --color-border: rgba(255, 255, 255, 0.08);
+  --color-border-hover: rgba(255, 255, 255, 0.14);
 
-  /* ── Palette: Teal (presence / success) ── */
-  --color-teal: #4fd1c5;
-  --color-teal-muted: rgba(79, 209, 197, 0.15);
-  --color-teal-border: rgba(79, 209, 197, 0.25);
+  /* ── Semantic Aliases (compat with component references) ── */
+  --color-base: #0a0a0a;
+  --color-surface-raised: #161616;
+  --color-border-subtle: rgba(255, 255, 255, 0.06);
+  --color-text-primary: #f5f5f4;
+  --color-text-secondary: #9b9b98;
+  --color-text-muted: #79796f;
+  --color-text-faint: #646a73;
 
-  /* ── Palette: Error ── */
+  /* Accent mapped to blue instead of amber */
+  --color-accent: #82aaff;
+  --color-accent-hover: #a4c0ff;
+  --color-accent-muted: rgba(130, 170, 255, 0.12);
+  --color-accent-border: rgba(130, 170, 255, 0.20);
+
+  /* Success / presence: green */
+  --color-teal: #22c55e;
+  --color-teal-muted: rgba(34, 197, 94, 0.12);
+  --color-teal-border: rgba(34, 197, 94, 0.20);
+
+  /* Error / danger */
   --color-error: #e5484d;
-  --color-error-muted: rgba(229, 72, 77, 0.15);
-  --color-error-border: rgba(229, 72, 77, 0.25);
+  --color-error-muted: rgba(229, 72, 77, 0.12);
+  --color-error-border: rgba(229, 72, 77, 0.20);
 
-  /* ── 8-Color User Palette (stable hash-based assignment) ── */
-  --user-color-0: #e8b339; /* amber */
-  --user-color-1: #4fd1c5; /* teal */
+  /* ── 8-Color User Palette ── */
+  --user-color-0: #82aaff; /* blue accent */
+  --user-color-1: #22c55e; /* green */
   --user-color-2: #f97316; /* orange */
   --user-color-3: #a78bfa; /* violet */
   --user-color-4: #fb7185; /* rose */
   --user-color-5: #34d399; /* emerald */
-  --user-color-6: #60a5fa; /* blue */
+  --user-color-6: #60a5fa; /* sky */
   --user-color-7: #f472b6; /* pink */
 
-  /* ── Typography: Font Families ── */
-  --font-display: 'Instrument Serif', 'Georgia', serif;
-  --font-ui: 'Geist', 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+  /* ── Typography ── */
+  --font-display: 'General Sans', 'Inter', -apple-system, sans-serif;
+  --font-serif-accent: 'Instrument Serif', 'Georgia', serif;
+  --font-ui: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   --font-mono: 'JetBrains Mono', 'Fira Code', 'Cascadia Code', monospace;
 
-  /* ── Typography: Scale (modular, 1.25 ratio) ── */
+  --font-ui-size-sm: 12px;
+  --font-ui-size-md: 13px;
+  --font-ui-size-base: 16px;
+  --font-ui-weight: 400;
+
+  /* ── Typography Scale ── */
   --text-xs: 0.75rem;     /* 12px */
   --text-sm: 0.8125rem;   /* 13px */
   --text-base: 0.875rem;  /* 14px */
@@ -58,48 +83,46 @@
   --text-2xl: 1.5rem;     /* 24px */
   --text-3xl: 1.875rem;   /* 30px */
   --text-4xl: 2.25rem;    /* 36px */
-  --text-5xl: 3rem;        /* 48px */
-  --text-6xl: 3.75rem;     /* 60px */
-  --text-7xl: 4.5rem;      /* 72px */
+  --text-5xl: 3rem;       /* 48px */
+  --text-6xl: 3.75rem;    /* 60px */
+  --text-7xl: 4.5rem;     /* 72px */
   --text-hero: clamp(3rem, 6vw + 1rem, 5.5rem);
 
-  /* ── Spacing ── */
-  --space-1: 0.25rem;   /* 4px */
-  --space-2: 0.5rem;    /* 8px */
-  --space-3: 0.75rem;   /* 12px */
-  --space-4: 1rem;      /* 16px */
-  --space-5: 1.25rem;   /* 20px */
-  --space-6: 1.5rem;    /* 24px */
-  --space-8: 2rem;      /* 32px */
-  --space-10: 2.5rem;   /* 40px */
-  --space-12: 3rem;     /* 48px */
-  --space-16: 4rem;     /* 64px */
-  --space-20: 5rem;     /* 80px */
-  --space-24: 6rem;     /* 96px */
+  /* ── Spacing — tight, dashboard-dense ── */
+  --space-1: 16px;
+  --space-2: 12px;
+  --space-3: 8px;
+  --space-4: 10px;
+  --space-5: 6px;
+  --space-6: 4px;
+  --space-7: 20px;
+  --space-8: 1px;
+  --space-9: 5px;
+  --space-10: 2px;
 
-  /* ── Radius ── */
-  --radius-sm: 0.375rem;  /* 6px */
-  --radius-md: 0.5rem;    /* 8px */
-  --radius-lg: 0.75rem;   /* 12px */
-  --radius-xl: 1rem;      /* 16px */
-  --radius-2xl: 1.25rem;  /* 20px */
-  --radius-full: 9999px;
+  /* ── Radius — small and crisp ── */
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 7px;
+  --radius-xl: 10px;
+  --radius-pill: 999px;
+  --radius-full: 999px;
 
-  /* ── Shadows ── */
-  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
-  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.5);
-  --shadow-lg: 0 8px 24px rgba(0, 0, 0, 0.6);
-  --shadow-xl: 0 16px 48px rgba(0, 0, 0, 0.7);
-  --shadow-glow-accent: 0 0 20px rgba(232, 179, 57, 0.15);
-  --shadow-glow-teal: 0 0 20px rgba(79, 209, 197, 0.15);
+  /* ── No shadows — border-based elevation only ── */
+  --shadow-sm: none;
+  --shadow-md: none;
+  --shadow-lg: none;
+  --shadow-xl: none;
+  --shadow-glow-accent: none;
+  --shadow-glow-teal: none;
 
-  /* ── Transitions ── */
+  /* ── Transitions — snappy ── */
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
   --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
-  --duration-fast: 150ms;
-  --duration-normal: 250ms;
-  --duration-slow: 400ms;
+  --duration-fast: 100ms;
+  --duration-normal: 180ms;
+  --duration-slow: 300ms;
 
   /* ── Z-Index Scale ── */
   --z-base: 0;
@@ -109,12 +132,4 @@
   --z-modal: 50;
   --z-toast: 60;
   --z-cursor: 70;
-  --z-grain: 100;
-}
-
-/* ── SVG Grain Filter Definition ── */
-svg#grain-filter {
-  position: fixed;
-  width: 0;
-  height: 0;
 }

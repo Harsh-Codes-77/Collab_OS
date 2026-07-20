@@ -4,13 +4,13 @@
  */
 
 const USER_COLORS = [
-  '#e8b339', // amber
-  '#4fd1c5', // teal
+  '#82aaff', // blue accent
+  '#22c55e', // green
   '#f97316', // orange
   '#a78bfa', // violet
   '#fb7185', // rose
   '#34d399', // emerald
-  '#60a5fa', // blue
+  '#60a5fa', // sky
   '#f472b6', // pink
 ]
 

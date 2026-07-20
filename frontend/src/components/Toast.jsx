@@ -13,11 +13,11 @@ const TOAST_ICONS = {
 }
 
 const TOAST_COLORS = {
-  success: { bg: 'rgba(79, 209, 197, 0.12)', border: 'rgba(79, 209, 197, 0.25)', icon: '#4fd1c5' },
-  error: { bg: 'rgba(229, 72, 77, 0.12)', border: 'rgba(229, 72, 77, 0.25)', icon: '#e5484d' },
-  info: { bg: 'rgba(232, 179, 57, 0.12)', border: 'rgba(232, 179, 57, 0.25)', icon: '#e8b339' },
-  join: { bg: 'rgba(79, 209, 197, 0.12)', border: 'rgba(79, 209, 197, 0.25)', icon: '#4fd1c5' },
-  leave: { bg: 'rgba(138, 138, 146, 0.12)', border: 'rgba(138, 138, 146, 0.25)', icon: '#8a8a92' },
+  success: { bg: 'rgba(34, 197, 94, 0.10)', border: 'rgba(34, 197, 94, 0.18)', icon: '#22c55e' },
+  error: { bg: 'rgba(229, 72, 77, 0.10)', border: 'rgba(229, 72, 77, 0.18)', icon: '#e5484d' },
+  info: { bg: 'rgba(130, 170, 255, 0.10)', border: 'rgba(130, 170, 255, 0.18)', icon: '#82aaff' },
+  join: { bg: 'rgba(34, 197, 94, 0.10)', border: 'rgba(34, 197, 94, 0.18)', icon: '#22c55e' },
+  leave: { bg: 'rgba(100, 106, 115, 0.10)', border: 'rgba(100, 106, 115, 0.18)', icon: '#646a73' },
 }
 
 let toastIdCounter = 0
@@ -25,7 +25,7 @@ let toastIdCounter = 0
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([])
 
-  const addToast = useCallback((message, type = 'info', duration = 4000) => {
+  const addToast = useCallback((message, type = 'info', duration = 3500) => {
     const id = ++toastIdCounter
     setToasts(prev => [...prev, { id, message, type, duration }])
     return id
@@ -54,14 +54,14 @@ function ToastContainer({ toasts, onRemove }) {
     <div
       style={{
         position: 'fixed',
-        bottom: '1.5rem',
-        right: '1.5rem',
+        bottom: '1rem',
+        right: '1rem',
         zIndex: 60,
         display: 'flex',
         flexDirection: 'column-reverse',
-        gap: '0.5rem',
+        gap: '6px',
         pointerEvents: 'none',
-        maxWidth: '380px',
+        maxWidth: '340px',
         width: '100%',
       }}
     >
@@ -82,17 +82,17 @@ function ToastItem({ toast, onRemove }) {
     const el = ref.current
     if (!el) return
 
-    // Spring-eased slide in from right
+    // Snappy slide in
     gsap.fromTo(el,
-      { x: 120, opacity: 0, scale: 0.9 },
-      { x: 0, opacity: 1, scale: 1, duration: 0.5, ease: 'back.out(1.4)' }
+      { x: 80, opacity: 0, scale: 0.95 },
+      { x: 0, opacity: 1, scale: 1, duration: 0.3, ease: 'power2.out' }
     )
 
     const timer = setTimeout(() => {
       gsap.to(el, {
-        x: 120,
+        x: 80,
         opacity: 0,
-        duration: 0.35,
+        duration: 0.2,
         ease: 'power2.in',
         onComplete: () => onRemove(id),
       })
@@ -105,9 +105,9 @@ function ToastItem({ toast, onRemove }) {
     const el = ref.current
     if (!el) return
     gsap.to(el, {
-      x: 120,
+      x: 80,
       opacity: 0,
-      duration: 0.25,
+      duration: 0.15,
       ease: 'power2.in',
       onComplete: () => onRemove(id),
     })
@@ -119,20 +119,18 @@ function ToastItem({ toast, onRemove }) {
       style={{
         display: 'flex',
         alignItems: 'center',
-        gap: '0.75rem',
-        padding: '0.875rem 1rem',
+        gap: '8px',
+        padding: '10px 12px',
         background: colors.bg,
         border: `1px solid ${colors.border}`,
-        borderRadius: 'var(--radius-lg)',
-        backdropFilter: 'blur(12px)',
+        borderRadius: 'var(--radius-md)',
         pointerEvents: 'auto',
         fontFamily: 'var(--font-ui)',
-        fontSize: 'var(--text-sm)',
-        color: 'var(--color-text-primary)',
-        boxShadow: 'var(--shadow-lg)',
+        fontSize: '12px',
+        color: 'var(--color-text)',
       }}
     >
-      <Icon size={18} color={colors.icon} style={{ flexShrink: 0 }} />
+      <Icon size={15} color={colors.icon} style={{ flexShrink: 0 }} />
       <span style={{ flex: 1, lineHeight: 1.4 }}>{message}</span>
       <button
         onClick={handleDismiss}
@@ -140,14 +138,14 @@ function ToastItem({ toast, onRemove }) {
         style={{
           background: 'none',
           border: 'none',
-          color: 'var(--color-text-muted)',
+          color: 'var(--color-text-3)',
           cursor: 'pointer',
           padding: '2px',
           display: 'flex',
           flexShrink: 0,
         }}
       >
-        <X size={14} />
+        <X size={12} />
       </button>
     </div>
   )

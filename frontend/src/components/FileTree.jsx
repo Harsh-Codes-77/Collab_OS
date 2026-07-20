@@ -2,22 +2,22 @@ import { useState, useRef, useEffect } from 'react'
 import { useRoom } from '../context/RoomContext'
 import {
   File, Folder, FolderOpen, Plus, ChevronRight, ChevronDown,
-  Trash2, Pencil, FilePlus, FolderPlus, MoreHorizontal, X
+  Trash2, Pencil, FilePlus, FolderPlus, X
 } from 'lucide-react'
 
 export default function FileTree() {
   const { files, createFile, createFolder, deleteFile, renameFile, openTab, activeFileId } = useRoom()
   const [expandedFolders, setExpandedFolders] = useState(new Set())
-  const [creatingIn, setCreatingIn] = useState(null) // { parentId, type: 'file'|'folder' }
+  const [creatingIn, setCreatingIn] = useState(null)
   const [renamingId, setRenamingId] = useState(null)
   const [contextMenu, setContextMenu] = useState(null)
 
-  // Build tree structure from flat array
+  const fileCount = files.filter(f => f.type === 'file').length
+
   const buildTree = (parentId = null) => {
     return files
       .filter(f => f.parentId === parentId)
       .sort((a, b) => {
-        // Folders first, then alphabetical
         if (a.type !== b.type) return a.type === 'folder' ? -1 : 1
         return a.name.localeCompare(b.name)
       })
@@ -33,36 +33,23 @@ export default function FileTree() {
   }
 
   const handleCreateSubmit = (name, parentId, type) => {
-    if (!name.trim()) {
-      setCreatingIn(null)
-      return
-    }
-    if (type === 'file') {
-      createFile(name.trim(), parentId)
-    } else {
-      createFolder(name.trim(), parentId)
-    }
+    if (!name.trim()) { setCreatingIn(null); return }
+    if (type === 'file') createFile(name.trim(), parentId)
+    else createFolder(name.trim(), parentId)
     setCreatingIn(null)
   }
 
   const handleRenameSubmit = (fileId, newName) => {
-    if (newName.trim()) {
-      renameFile(fileId, newName.trim())
-    }
+    if (newName.trim()) renameFile(fileId, newName.trim())
     setRenamingId(null)
   }
 
   const handleContextMenu = (e, file) => {
     e.preventDefault()
     e.stopPropagation()
-    setContextMenu({
-      x: e.clientX,
-      y: e.clientY,
-      file,
-    })
+    setContextMenu({ x: e.clientX, y: e.clientY, file })
   }
 
-  // Close context menu on click outside
   useEffect(() => {
     if (!contextMenu) return
     const close = () => setContextMenu(null)
@@ -72,45 +59,31 @@ export default function FileTree() {
 
   return (
     <div className="space-y-1" style={{ fontFamily: 'var(--font-ui)' }}>
-      {/* Header with create buttons */}
-      <div className="flex items-center justify-between mb-2">
-        <label className="text-xs font-bold uppercase tracking-widest" style={{ color: 'var(--color-text-faint)' }}>
-          Files
-        </label>
-        <div className="flex gap-1">
+      {/* Header with pill count */}
+      <div className="flex items-center gap-2 mb-1.5">
+        <span className="eyebrow" style={{ fontSize: '10px' }}>Files</span>
+        <span className="pill" style={{ fontSize: '9px', padding: '1px 5px' }}>{fileCount}</span>
+        <div className="flex-1 h-px" style={{ background: 'var(--color-border)' }} />
+        <div className="flex gap-0.5">
           <button
             onClick={() => setCreatingIn({ parentId: null, type: 'file' })}
-            className="p-1 rounded-md transition-colors cursor-pointer"
-            style={{ color: 'var(--color-text-faint)' }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.color = 'var(--color-text-secondary)'
-              e.currentTarget.style.background = 'var(--color-surface-raised)'
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.color = 'var(--color-text-faint)'
-              e.currentTarget.style.background = 'transparent'
-            }}
-            aria-label="New file"
-            title="New file"
+            className="p-1 rounded cursor-pointer"
+            style={{ color: 'var(--color-text-3)', background: 'none', border: 'none' }}
+            onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--color-text-4)'; e.currentTarget.style.background = 'var(--color-surface)' }}
+            onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--color-text-3)'; e.currentTarget.style.background = 'transparent' }}
+            aria-label="New file" title="New file"
           >
-            <FilePlus size={14} />
+            <FilePlus size={13} />
           </button>
           <button
             onClick={() => setCreatingIn({ parentId: null, type: 'folder' })}
-            className="p-1 rounded-md transition-colors cursor-pointer"
-            style={{ color: 'var(--color-text-faint)' }}
-            onMouseEnter={(e) => {
-              e.currentTarget.style.color = 'var(--color-text-secondary)'
-              e.currentTarget.style.background = 'var(--color-surface-raised)'
-            }}
-            onMouseLeave={(e) => {
-              e.currentTarget.style.color = 'var(--color-text-faint)'
-              e.currentTarget.style.background = 'transparent'
-            }}
-            aria-label="New folder"
-            title="New folder"
+            className="p-1 rounded cursor-pointer"
+            style={{ color: 'var(--color-text-3)', background: 'none', border: 'none' }}
+            onMouseEnter={(e) => { e.currentTarget.style.color = 'var(--color-text-4)'; e.currentTarget.style.background = 'var(--color-surface)' }}
+            onMouseLeave={(e) => { e.currentTarget.style.color = 'var(--color-text-3)'; e.currentTarget.style.background = 'transparent' }}
+            aria-label="New folder" title="New folder"
           >
-            <FolderPlus size={14} />
+            <FolderPlus size={13} />
           </button>
         </div>
       </div>
@@ -189,8 +162,6 @@ function TreeLevel({
             deleteFile={deleteFile}
             setCreatingIn={setCreatingIn}
           />
-
-          {/* Children of expanded folder */}
           {item.type === 'folder' && expandedFolders.has(item.id) && (
             <>
               <TreeLevel
@@ -233,44 +204,34 @@ function TreeItem({
   const isFolder = item.type === 'folder'
 
   const handleClick = () => {
-    if (isFolder) {
-      toggleFolder(item.id)
-    } else {
-      openTab(item.id)
-    }
+    if (isFolder) toggleFolder(item.id)
+    else openTab(item.id)
   }
 
-  const FileIcon = isFolder
-    ? (isExpanded ? FolderOpen : Folder)
-    : File
-
-  const iconColor = isFolder ? 'var(--color-accent)' : 'var(--color-text-muted)'
+  const FileIcon = isFolder ? (isExpanded ? FolderOpen : Folder) : File
+  const iconColor = isFolder ? 'var(--color-accent)' : 'var(--color-text-3)'
 
   return (
     <div
-      className="flex items-center gap-1.5 py-1 px-1 rounded-md cursor-pointer group transition-colors"
+      className="flex items-center gap-1.5 py-1 px-1 rounded cursor-pointer group transition-colors"
       style={{
-        paddingLeft: `${depth * 16 + 4}px`,
+        paddingLeft: `${depth * 14 + 4}px`,
         background: isActive ? 'var(--color-accent-muted)' : 'transparent',
-        color: isActive ? 'var(--color-accent)' : 'var(--color-text-secondary)',
+        color: isActive ? 'var(--color-accent)' : 'var(--color-text-4)',
       }}
       onClick={handleClick}
       onContextMenu={(e) => onContextMenu(e, item)}
-      onMouseEnter={(e) => {
-        if (!isActive) e.currentTarget.style.background = 'var(--color-surface-raised)'
-      }}
-      onMouseLeave={(e) => {
-        if (!isActive) e.currentTarget.style.background = 'transparent'
-      }}
+      onMouseEnter={(e) => { if (!isActive) e.currentTarget.style.background = 'var(--color-surface)' }}
+      onMouseLeave={(e) => { if (!isActive) e.currentTarget.style.background = 'transparent' }}
     >
       {isFolder && (
-        <span style={{ color: 'var(--color-text-faint)', width: 14, flexShrink: 0 }}>
-          {isExpanded ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+        <span style={{ color: 'var(--color-text-3)', width: 12, flexShrink: 0 }}>
+          {isExpanded ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
         </span>
       )}
-      {!isFolder && <span style={{ width: 14, flexShrink: 0 }} />}
+      {!isFolder && <span style={{ width: 12, flexShrink: 0 }} />}
 
-      <FileIcon size={14} style={{ color: iconColor, flexShrink: 0 }} />
+      <FileIcon size={13} style={{ color: iconColor, flexShrink: 0 }} />
 
       {isRenaming ? (
         <RenameInput
@@ -279,7 +240,7 @@ function TreeItem({
           onCancel={() => setRenamingId(null)}
         />
       ) : (
-        <span className="truncate text-xs font-medium" style={{ fontSize: 'var(--text-sm)' }}>
+        <span className="truncate" style={{ fontSize: '12px', fontWeight: 500 }}>
           {item.name}
         </span>
       )}
@@ -288,38 +249,29 @@ function TreeItem({
       <div className="ml-auto opacity-0 group-hover:opacity-100 flex gap-0.5 transition-opacity">
         {isFolder && (
           <button
-            onClick={(e) => {
-              e.stopPropagation()
-              setCreatingIn({ parentId: item.id, type: 'file' })
-            }}
+            onClick={(e) => { e.stopPropagation(); setCreatingIn({ parentId: item.id, type: 'file' }) }}
             className="p-0.5 rounded cursor-pointer"
-            style={{ color: 'var(--color-text-faint)' }}
+            style={{ color: 'var(--color-text-3)', background: 'none', border: 'none' }}
             aria-label="New file in folder"
           >
-            <Plus size={12} />
+            <Plus size={11} />
           </button>
         )}
         <button
-          onClick={(e) => {
-            e.stopPropagation()
-            setRenamingId(item.id)
-          }}
+          onClick={(e) => { e.stopPropagation(); setRenamingId(item.id) }}
           className="p-0.5 rounded cursor-pointer"
-          style={{ color: 'var(--color-text-faint)' }}
+          style={{ color: 'var(--color-text-3)', background: 'none', border: 'none' }}
           aria-label="Rename"
         >
-          <Pencil size={12} />
+          <Pencil size={11} />
         </button>
         <button
-          onClick={(e) => {
-            e.stopPropagation()
-            deleteFile(item.id)
-          }}
+          onClick={(e) => { e.stopPropagation(); deleteFile(item.id) }}
           className="p-0.5 rounded cursor-pointer"
-          style={{ color: 'var(--color-text-faint)' }}
+          style={{ color: 'var(--color-text-3)', background: 'none', border: 'none' }}
           aria-label="Delete"
         >
-          <Trash2 size={12} />
+          <Trash2 size={11} />
         </button>
       </div>
     </div>
@@ -328,35 +280,26 @@ function TreeItem({
 
 function InlineInput({ type, depth, onSubmit, onCancel }) {
   const inputRef = useRef(null)
-
-  useEffect(() => {
-    inputRef.current?.focus()
-  }, [])
+  useEffect(() => { inputRef.current?.focus() }, [])
 
   const handleKeyDown = (e) => {
-    if (e.key === 'Enter') {
-      onSubmit(e.target.value)
-    } else if (e.key === 'Escape') {
-      onCancel()
-    }
+    if (e.key === 'Enter') onSubmit(e.target.value)
+    else if (e.key === 'Escape') onCancel()
   }
 
   const Icon = type === 'folder' ? Folder : File
 
   return (
-    <div
-      className="flex items-center gap-1.5 py-1 px-1"
-      style={{ paddingLeft: `${depth * 16 + 18}px` }}
-    >
-      <Icon size={14} style={{ color: type === 'folder' ? 'var(--color-accent)' : 'var(--color-text-muted)', flexShrink: 0 }} />
+    <div className="flex items-center gap-1.5 py-1 px-1" style={{ paddingLeft: `${depth * 14 + 16}px` }}>
+      <Icon size={13} style={{ color: type === 'folder' ? 'var(--color-accent)' : 'var(--color-text-3)', flexShrink: 0 }} />
       <input
         ref={inputRef}
         type="text"
-        className="flex-1 bg-transparent outline-none text-sm"
+        className="flex-1 bg-transparent outline-none"
         style={{
-          color: 'var(--color-text-primary)',
+          color: 'var(--color-text)',
           borderBottom: '1px solid var(--color-accent)',
-          fontSize: 'var(--text-sm)',
+          fontSize: '12px',
           fontFamily: 'var(--font-ui)',
           padding: '1px 0',
         }}
@@ -370,19 +313,12 @@ function InlineInput({ type, depth, onSubmit, onCancel }) {
 
 function RenameInput({ defaultValue, onSubmit, onCancel }) {
   const inputRef = useRef(null)
-
-  useEffect(() => {
-    inputRef.current?.focus()
-    inputRef.current?.select()
-  }, [])
+  useEffect(() => { inputRef.current?.focus(); inputRef.current?.select() }, [])
 
   const handleKeyDown = (e) => {
     e.stopPropagation()
-    if (e.key === 'Enter') {
-      onSubmit(e.target.value)
-    } else if (e.key === 'Escape') {
-      onCancel()
-    }
+    if (e.key === 'Enter') onSubmit(e.target.value)
+    else if (e.key === 'Escape') onCancel()
   }
 
   return (
@@ -392,9 +328,9 @@ function RenameInput({ defaultValue, onSubmit, onCancel }) {
       defaultValue={defaultValue}
       className="flex-1 bg-transparent outline-none"
       style={{
-        color: 'var(--color-text-primary)',
+        color: 'var(--color-text)',
         borderBottom: '1px solid var(--color-accent)',
-        fontSize: 'var(--text-sm)',
+        fontSize: '12px',
         fontFamily: 'var(--font-ui)',
         padding: '1px 0',
       }}
@@ -407,52 +343,48 @@ function RenameInput({ defaultValue, onSubmit, onCancel }) {
 
 function ContextMenuOverlay({ x, y, file, onRename, onDelete, onNewFile, onNewFolder, onClose }) {
   return (
-    <div
-      className="fixed inset-0"
-      style={{ zIndex: 50 }}
-      onClick={onClose}
-    >
+    <div className="fixed inset-0" style={{ zIndex: 50 }} onClick={onClose}>
       <div
-        className="absolute rounded-lg py-1 shadow-xl"
+        className="absolute rounded-md py-1"
         style={{
           left: x,
           top: y,
-          background: 'var(--color-surface-raised)',
+          background: 'var(--color-surface)',
           border: '1px solid var(--color-border)',
-          minWidth: 160,
+          minWidth: 150,
           fontFamily: 'var(--font-ui)',
-          fontSize: 'var(--text-sm)',
+          fontSize: '12px',
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        <button onClick={onNewFile} className="w-full text-left px-3 py-2 flex items-center gap-2 transition-colors cursor-pointer"
-          style={{ color: 'var(--color-text-secondary)' }}
-          onMouseEnter={(e) => e.currentTarget.style.background = 'var(--color-surface)'}
+        <button onClick={onNewFile} className="w-full text-left px-3 py-1.5 flex items-center gap-2 cursor-pointer"
+          style={{ color: 'var(--color-text-4)', background: 'none', border: 'none' }}
+          onMouseEnter={(e) => e.currentTarget.style.background = 'var(--color-surface-raised)'}
           onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
         >
-          <FilePlus size={14} /> New File
+          <FilePlus size={13} /> New File
         </button>
-        <button onClick={onNewFolder} className="w-full text-left px-3 py-2 flex items-center gap-2 transition-colors cursor-pointer"
-          style={{ color: 'var(--color-text-secondary)' }}
-          onMouseEnter={(e) => e.currentTarget.style.background = 'var(--color-surface)'}
+        <button onClick={onNewFolder} className="w-full text-left px-3 py-1.5 flex items-center gap-2 cursor-pointer"
+          style={{ color: 'var(--color-text-4)', background: 'none', border: 'none' }}
+          onMouseEnter={(e) => e.currentTarget.style.background = 'var(--color-surface-raised)'}
           onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
         >
-          <FolderPlus size={14} /> New Folder
+          <FolderPlus size={13} /> New Folder
         </button>
-        <div className="h-px my-1" style={{ background: 'var(--color-border)' }} />
-        <button onClick={onRename} className="w-full text-left px-3 py-2 flex items-center gap-2 transition-colors cursor-pointer"
-          style={{ color: 'var(--color-text-secondary)' }}
-          onMouseEnter={(e) => e.currentTarget.style.background = 'var(--color-surface)'}
+        <div className="h-px my-0.5" style={{ background: 'var(--color-border)' }} />
+        <button onClick={onRename} className="w-full text-left px-3 py-1.5 flex items-center gap-2 cursor-pointer"
+          style={{ color: 'var(--color-text-4)', background: 'none', border: 'none' }}
+          onMouseEnter={(e) => e.currentTarget.style.background = 'var(--color-surface-raised)'}
           onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
         >
-          <Pencil size={14} /> Rename
+          <Pencil size={13} /> Rename
         </button>
-        <button onClick={onDelete} className="w-full text-left px-3 py-2 flex items-center gap-2 transition-colors cursor-pointer"
-          style={{ color: 'var(--color-error)' }}
+        <button onClick={onDelete} className="w-full text-left px-3 py-1.5 flex items-center gap-2 cursor-pointer"
+          style={{ color: 'var(--color-error)', background: 'none', border: 'none' }}
           onMouseEnter={(e) => e.currentTarget.style.background = 'var(--color-error-muted)'}
           onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
         >
-          <Trash2 size={14} /> Delete
+          <Trash2 size={13} /> Delete
         </button>
       </div>
     </div>

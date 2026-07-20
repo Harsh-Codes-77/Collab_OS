@@ -1,7 +1,7 @@
 import { useEffect, useState, useCallback } from 'react'
 import { useParams, useSearchParams, useNavigate } from 'react-router-dom'
 import gsap from 'gsap'
-import { Code2, Copy, Check, Download, Trash2, MessageSquare, History, Search, Share2 } from 'lucide-react'
+import { Code2, Copy, Check, Download, Trash2, MessageSquare, History, Search, Share2, Menu } from 'lucide-react'
 import { RoomProvider, useRoom } from '../context/RoomContext'
 import { useToast } from '../components/Toast'
 import FileTree from '../components/FileTree'
@@ -46,8 +46,8 @@ function EditorLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
 
   useEffect(() => {
-    gsap.fromTo('.editor-container', { opacity: 0 }, { opacity: 1, duration: 0.8, ease: 'power2.inOut' })
-    gsap.fromTo('.sidebar', { x: -40, opacity: 0 }, { x: 0, opacity: 1, duration: 0.7, ease: 'power3.out', delay: 0.15 })
+    gsap.fromTo('.editor-container', { opacity: 0 }, { opacity: 1, duration: 0.35, ease: 'power2.out' })
+    gsap.fromTo('.sidebar', { x: -15, opacity: 0 }, { x: 0, opacity: 1, duration: 0.3, ease: 'power2.out', delay: 0.05 })
   }, [])
 
   // Cmd+K shortcut
@@ -62,7 +62,7 @@ function EditorLayout() {
     return () => window.removeEventListener('keydown', handler)
   }, [])
 
-  // Join toast — use mainSocket (main namespace) where user-joined/user-left events fire
+  // Join toast
   useEffect(() => {
     if (!room.mainSocket) return
     const socket = room.mainSocket
@@ -74,11 +74,9 @@ function EditorLayout() {
   }, [room.mainSocket, userName, addToast])
 
   const handleCopyLink = async () => {
-    // Share a clean link without ?username= so the invited user enters their own name
-    const inviteUrl = `${window.location.origin}/?room=${encodeURIComponent(roomId)}`
-    await navigator.clipboard.writeText(inviteUrl)
+    await navigator.clipboard.writeText(roomId)
     setCopied(true)
-    addToast('Invite link copied', 'success')
+    addToast('Room ID copied', 'success')
     setTimeout(() => setCopied(false), 2000)
   }
 
@@ -115,9 +113,11 @@ function EditorLayout() {
     else if (action === 'run') setConsoleOpen(true)
   }, [activeFileId, files, getFileContent, addToast])
 
+  const fileCount = files.filter(f => f.type === 'file').length
+
   return (
     <>
-      <main className="editor-container h-screen w-full flex overflow-hidden opacity-0 relative" style={{ background: 'var(--color-base)' }}>
+      <main className="editor-container h-screen w-full flex overflow-hidden opacity-0 relative" style={{ background: 'var(--color-bg)' }}>
         
         {/* Mobile sidebar overlay */}
         {sidebarOpen && (
@@ -125,62 +125,92 @@ function EditorLayout() {
         )}
 
         {/* Sidebar */}
-        <aside className={`sidebar w-60 flex flex-col shrink-0 ${sidebarOpen ? 'absolute inset-y-0 left-0 z-50 shadow-2xl' : 'hidden md:flex relative z-20'}`} style={{ background: 'var(--color-base)', borderRight: '1px solid var(--color-border)' }}>
-          <div className="p-3.5 flex items-center gap-2.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
-            <div className="p-1.5 rounded-lg border" style={{ background: 'var(--color-accent-muted)', borderColor: 'var(--color-accent-border)' }}>
-              <Code2 size={14} style={{ color: 'var(--color-accent)' }} />
+        <aside className={`sidebar w-56 flex flex-col shrink-0 ${sidebarOpen ? 'absolute inset-y-0 left-0 z-50' : 'hidden md:flex relative z-20'}`} style={{ background: 'var(--color-bg)', borderRight: '1px solid var(--color-border)' }}>
+          <div className="flex items-center gap-2 px-3 py-2.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
+            <div className="flex items-center justify-center w-6 h-6 rounded" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)' }}>
+              <Code2 size={12} style={{ color: 'var(--color-accent)' }} />
             </div>
-            <span className="font-semibold" style={{ fontFamily: 'var(--font-ui)', color: 'var(--color-text-primary)', fontSize: 'var(--text-sm)' }}>CollabOS</span>
+            <span style={{ fontFamily: 'var(--font-display)', fontWeight: 600, fontSize: '13px', color: 'var(--color-text-6)' }}>CollabOS</span>
           </div>
-          <div className="flex-1 overflow-y-auto p-3 space-y-4" style={{ fontFamily: 'var(--font-ui)' }}>
+          <div className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-3" style={{ fontFamily: 'var(--font-ui)' }}>
             {/* Quick search */}
-            <button onClick={() => setPaletteOpen(true)} className="w-full flex items-center gap-2 p-2 rounded-lg cursor-pointer transition-colors" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-faint)', fontSize: 'var(--text-xs)' }}>
-              <Search size={12} /> Search... <kbd className="ml-auto text-[10px] px-1 rounded" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)' }}>⌘K</kbd>
+            <button onClick={() => setPaletteOpen(true)} className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md cursor-pointer transition-colors" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text-3)', fontSize: '12px' }}>
+              <Search size={11} /> Search...
+              <kbd className="ml-auto px-1 py-0.5 rounded text-[10px]" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)', color: 'var(--color-text-3)' }}>⌘K</kbd>
             </button>
+
             {/* Session */}
             <div className="space-y-1.5">
-              <label className="text-xs font-bold uppercase tracking-widest" style={{ color: 'var(--color-text-faint)', fontSize: '10px' }}>Session</label>
-              <div className="rounded-lg p-2 flex items-center justify-between" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border-subtle)' }}>
-                <span className="truncate" style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--color-text-secondary)' }}>{roomId}</span>
-                <button onClick={handleCopyLink} className="p-0.5 rounded cursor-pointer" style={{ color: copied ? 'var(--color-teal)' : 'var(--color-text-faint)' }} aria-label="Copy link">{copied ? <Check size={12} /> : <Copy size={12} />}</button>
+              <div className="flex items-center gap-2">
+                <span className="eyebrow" style={{ fontSize: '10px' }}>Session</span>
+                <div className="flex-1 h-px" style={{ background: 'var(--color-border)' }} />
+              </div>
+              <div className="rounded-md px-2.5 py-1.5 flex items-center justify-between" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+                <span className="truncate" style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--color-text-4)' }}>{roomId}</span>
+                <button onClick={handleCopyLink} className="p-0.5 rounded cursor-pointer" style={{ color: copied ? 'var(--color-teal)' : 'var(--color-text-3)' }} aria-label="Copy Room ID">
+                  {copied ? <Check size={12} /> : <Copy size={12} />}
+                </button>
               </div>
             </div>
+
             {/* Files */}
             <FileTree />
+
             {/* Actions */}
             <div className="space-y-1.5">
-              <label className="text-xs font-bold uppercase tracking-widest" style={{ color: 'var(--color-text-faint)', fontSize: '10px' }}>Actions</label>
-              <div className="flex gap-1.5">
-                <button onClick={handleDownload} className="flex-1 rounded-lg p-2 flex flex-col items-center gap-1 cursor-pointer transition-all" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border-subtle)' }} aria-label="Download"><Download size={13} style={{ color: 'var(--color-text-muted)' }} /><span style={{ fontSize: '9px', color: 'var(--color-text-muted)' }}>Save</span></button>
-                <button onClick={handleClear} className="flex-1 rounded-lg p-2 flex flex-col items-center gap-1 cursor-pointer transition-all" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border-subtle)' }} aria-label="Clear"><Trash2 size={13} style={{ color: 'var(--color-text-muted)' }} /><span style={{ fontSize: '9px', color: 'var(--color-text-muted)' }}>Clear</span></button>
+              <div className="flex items-center gap-2">
+                <span className="eyebrow" style={{ fontSize: '10px' }}>Actions</span>
+                <div className="flex-1 h-px" style={{ background: 'var(--color-border)' }} />
               </div>
               <div className="flex gap-1.5">
-                <button onClick={() => setChatOpen(p => !p)} className="flex-1 rounded-lg p-2 flex flex-col items-center gap-1 cursor-pointer transition-all" style={{ background: chatOpen ? 'var(--color-accent-muted)' : 'var(--color-surface)', border: `1px solid ${chatOpen ? 'var(--color-accent-border)' : 'var(--color-border-subtle)'}`, color: chatOpen ? 'var(--color-accent)' : 'var(--color-text-muted)' }} aria-label="Toggle chat"><MessageSquare size={13} /><span style={{ fontSize: '9px' }}>Chat</span></button>
-                <button onClick={() => setHistoryOpen(p => !p)} className="flex-1 rounded-lg p-2 flex flex-col items-center gap-1 cursor-pointer transition-all" style={{ background: historyOpen ? 'var(--color-accent-muted)' : 'var(--color-surface)', border: `1px solid ${historyOpen ? 'var(--color-accent-border)' : 'var(--color-border-subtle)'}`, color: historyOpen ? 'var(--color-accent)' : 'var(--color-text-muted)' }} aria-label="Toggle history"><History size={13} /><span style={{ fontSize: '9px' }}>History</span></button>
+                <button onClick={handleDownload} className="flex-1 rounded-md py-2 flex flex-col items-center gap-1 cursor-pointer transition-all" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }} aria-label="Download">
+                  <Download size={13} style={{ color: 'var(--color-text-3)' }} />
+                  <span style={{ fontSize: '9px', color: 'var(--color-text-3)' }}>Save</span>
+                </button>
+                <button onClick={handleClear} className="flex-1 rounded-md py-2 flex flex-col items-center gap-1 cursor-pointer transition-all" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }} aria-label="Clear">
+                  <Trash2 size={13} style={{ color: 'var(--color-text-3)' }} />
+                  <span style={{ fontSize: '9px', color: 'var(--color-text-3)' }}>Clear</span>
+                </button>
               </div>
-              <button onClick={() => setExportOpen(true)} className="w-full rounded-lg p-2 flex items-center justify-center gap-1.5 cursor-pointer transition-all" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border-subtle)', color: 'var(--color-text-muted)', fontSize: '9px' }} aria-label="Export & share"><Share2 size={13} /> Export & Share</button>
+              <div className="flex gap-1.5">
+                <button onClick={() => setChatOpen(p => !p)} className="flex-1 rounded-md py-2 flex flex-col items-center gap-1 cursor-pointer transition-all" style={{ background: chatOpen ? 'var(--color-accent-muted)' : 'var(--color-surface)', border: `1px solid ${chatOpen ? 'var(--color-accent-border)' : 'rgba(255,255,255,0.08)'}`, color: chatOpen ? 'var(--color-accent)' : 'var(--color-text-3)' }} aria-label="Toggle chat">
+                  <MessageSquare size={13} />
+                  <span style={{ fontSize: '9px' }}>Chat</span>
+                </button>
+                <button onClick={() => setHistoryOpen(p => !p)} className="flex-1 rounded-md py-2 flex flex-col items-center gap-1 cursor-pointer transition-all" style={{ background: historyOpen ? 'var(--color-accent-muted)' : 'var(--color-surface)', border: `1px solid ${historyOpen ? 'var(--color-accent-border)' : 'rgba(255,255,255,0.08)'}`, color: historyOpen ? 'var(--color-accent)' : 'var(--color-text-3)' }} aria-label="Toggle history">
+                  <History size={13} />
+                  <span style={{ fontSize: '9px' }}>History</span>
+                </button>
+              </div>
+              <button onClick={() => setExportOpen(true)} className="w-full rounded-md py-2 flex items-center justify-center gap-1.5 cursor-pointer transition-all" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text-3)', fontSize: '10px' }} aria-label="Export & share">
+                <Share2 size={12} /> Export & Share
+              </button>
             </div>
+
             {/* Users */}
             <div className="space-y-1.5">
-              <label className="text-xs font-bold uppercase tracking-widest flex justify-between items-center" style={{ color: 'var(--color-text-faint)', fontSize: '10px' }}>
-                Users
-                <span className="px-1.5 py-0.5 rounded-full" style={{ background: 'var(--color-teal-muted)', color: 'var(--color-teal)', border: '1px solid var(--color-teal-border)', fontSize: '9px' }}>{users.length}</span>
-              </label>
+              <div className="flex items-center gap-2">
+                <span className="eyebrow" style={{ fontSize: '10px' }}>Users</span>
+                <span className="pill pill--success" style={{ fontSize: '9px', padding: '1px 5px' }}>{users.length}</span>
+                <div className="flex-1 h-px" style={{ background: 'var(--color-border)' }} />
+              </div>
               <ul className="space-y-0.5">
                 {users.map((user, i) => {
                   const color = user.color || getUserColor(user.username)
+                  const isHost = i === 0
                   return (
-                    <li key={i} className="flex items-center gap-2 p-1.5 rounded-lg transition-colors" onMouseEnter={e => e.currentTarget.style.background = 'var(--color-surface)'} onMouseLeave={e => e.currentTarget.style.background = 'transparent'}>
+                    <li key={i} className="flex items-center gap-2 px-2 py-1 rounded-md transition-colors" onMouseEnter={e => e.currentTarget.style.background = 'var(--color-surface)'} onMouseLeave={e => e.currentTarget.style.background = 'transparent'}>
                       <div className="relative">
-                        <div className="w-5 h-5 rounded-full flex items-center justify-center text-[9px] font-bold" style={{ background: color + '22', color, border: `1.5px solid ${color}44` }}>{user.username.charAt(0).toUpperCase()}</div>
-                        <div className="absolute -bottom-0.5 -right-0.5 w-2 h-2 rounded-full" style={{ background: 'var(--color-teal)', border: '1.5px solid var(--color-base)' }} />
+                        <div className="w-5 h-5 rounded-full flex items-center justify-center text-[9px] font-semibold" style={{ background: color + '18', color, border: `1.5px solid ${color}33` }}>{user.username.charAt(0).toUpperCase()}</div>
+                        <span className="status-dot status-dot--online absolute -bottom-0.5 -right-0.5" style={{ border: '1.5px solid var(--color-bg)' }} />
                       </div>
-                      <span className="truncate" style={{ fontSize: 'var(--text-xs)', color: 'var(--color-text-secondary)', fontWeight: 500 }}>{user.username}</span>
+                      <span className="truncate" style={{ fontSize: '12px', color: 'var(--color-text-4)', fontWeight: 500 }}>{user.username}</span>
+                      {isHost && <span className="pill pill--accent" style={{ fontSize: '8px', padding: '0px 4px', marginLeft: 'auto' }}>HOST</span>}
                       {user.typing && (
                         <div className="flex gap-0.5 items-center ml-auto">
-                          <span className="w-1 h-1 rounded-full animate-bounce" style={{ background: 'var(--color-text-muted)' }} />
-                          <span className="w-1 h-1 rounded-full animate-bounce" style={{ background: 'var(--color-text-muted)', animationDelay: '0.1s' }} />
-                          <span className="w-1 h-1 rounded-full animate-bounce" style={{ background: 'var(--color-text-muted)', animationDelay: '0.2s' }} />
+                          <span className="typing-dot w-1 h-1 rounded-full" style={{ background: 'var(--color-text-3)' }} />
+                          <span className="typing-dot w-1 h-1 rounded-full" style={{ background: 'var(--color-text-3)' }} />
+                          <span className="typing-dot w-1 h-1 rounded-full" style={{ background: 'var(--color-text-3)' }} />
                         </div>
                       )}
                     </li>
@@ -192,8 +222,7 @@ function EditorLayout() {
         </aside>
 
         {/* Editor + Console */}
-        <div className="flex-1 flex flex-col min-w-0 h-full" style={{ background: '#1a1a1e' }}>
-          <div className="h-px w-full shrink-0" style={{ background: 'linear-gradient(90deg, var(--color-accent) 0%, var(--color-teal) 50%, transparent 100%)', opacity: 0.4 }} />
+        <div className="flex-1 flex flex-col min-w-0 h-full" style={{ background: 'var(--color-bg)' }}>
           <TabBar onToggleSidebar={() => setSidebarOpen(p => !p)} />
           <div className="flex-1 min-h-0 flex flex-col relative">
             <div className="flex-1 min-h-0 flex flex-col w-full"><EditorPane /></div>

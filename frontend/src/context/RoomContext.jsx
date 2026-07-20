@@ -99,22 +99,6 @@ export function RoomProvider({ roomId, userName, children }) {
     newProvider.on('sync', (synced) => {
       if (synced) {
         dispatch({ type: ACTIONS.SET_CONNECTED, payload: true })
-
-        // If room is empty (new room), create default file
-        if (yFileTree.length === 0) {
-          const fileId = generateId()
-          const fileText = new Y.Text()
-          ydoc.transact(() => {
-            yFiles.set(fileId, fileText)
-            yFileTree.push([{
-              id: fileId,
-              name: DEFAULT_FILE.name,
-              type: 'file',
-              parentId: null,
-              language: DEFAULT_FILE.language,
-            }])
-          })
-        }
       }
     })
 

@@ -82,6 +82,35 @@ ySocketIO.on('document-loaded', (ydoc) => {
     console.error(`Failed to load snapshot for room ${roomId}:`, err.message)
   }
 
+  // Check if doc is empty and initialize it
+  const yFileTree = ydoc.getArray('fileTree')
+  const yMeta = ydoc.getMap('metadata')
+  if (yFileTree.length === 0 && !yMeta.get('initialized')) {
+    const fileId = Math.random().toString(36).substring(2, 9)
+    const yFiles = ydoc.getMap('files')
+    const fileText = new Y.Text()
+    
+    ydoc.transact(() => {
+      yFiles.set(fileId, fileText)
+      yFileTree.push([{
+        id: fileId,
+        name: 'main.js',
+        type: 'file',
+        parentId: null,
+        language: 'javascript',
+      }])
+      yMeta.set('initialized', true)
+    })
+    
+    // Save the initial state immediately
+    try {
+      const update = Y.encodeStateAsUpdate(ydoc)
+      saveSnapshot(roomId, Buffer.from(update))
+    } catch (err) {
+      console.error(`Failed to save initial snapshot for room ${roomId}:`, err.message)
+    }
+  }
+
   // Track the doc
   activeRooms.set(roomId, { ydoc, saveTimer: null, lastActivity: Date.now() })
 
