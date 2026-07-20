@@ -1,0 +1,60 @@
+import { getDb } from './index.js'
+
+/**
+ * Save a chat message.
+ */
+export function saveMessage(roomId, username, message, userColor = null) {
+  const db = getDb()
+  const result = db.prepare(`
+    INSERT INTO chat_messages (room_id, username, message, user_color)
+    VALUES (?, ?, ?, ?)
+  `).run(roomId, username, message, userColor)
+  return result.lastInsertRowid
+}
+
+/**
+ * Load chat history for a room (most recent N messages).
+ */
+export function loadMessages(roomId, limit = 100) {
+  const db = getDb()
+  return db.prepare(`
+    SELECT id, username, message, user_color, created_at
+    FROM chat_messages
+    WHERE room_id = ?
+    ORDER BY created_at ASC
+    LIMIT ?
+  `).all(roomId, limit)
+}
+
+/**
+ * Save a checkpoint.
+ */
+export function saveCheckpoint(id, roomId, snapshotBuffer, label = null, author = null) {
+  const db = getDb()
+  db.prepare(`
+    INSERT INTO checkpoints (id, room_id, snapshot, label, author)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(id, roomId, snapshotBuffer, label, author)
+}
+
+/**
+ * Load checkpoints for a room.
+ */
+export function loadCheckpoints(roomId) {
+  const db = getDb()
+  return db.prepare(`
+    SELECT id, label, author, created_at
+    FROM checkpoints
+    WHERE room_id = ?
+    ORDER BY created_at DESC
+  `).all(roomId)
+}
+
+/**
+ * Load a specific checkpoint snapshot.
+ */
+export function loadCheckpointSnapshot(id) {
+  const db = getDb()
+  const row = db.prepare('SELECT snapshot FROM checkpoints WHERE id = ?').get(id)
+  return row ? row.snapshot : null
+}
