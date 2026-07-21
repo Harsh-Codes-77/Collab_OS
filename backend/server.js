@@ -1,5 +1,12 @@
 import 'dotenv/config'
 import express from 'express'
+import { exec } from 'child_process'
+import { promises as fs } from 'fs'
+import path from 'path'
+import os from 'os'
+import { promisify } from 'util'
+
+const execAsync = promisify(exec)
 import { createServer } from 'http'
 import { Server } from 'socket.io'
 import { YSocketIO } from 'y-socket.io/dist/server'
@@ -72,6 +79,9 @@ function scheduleSnapshot(roomId) {
 ySocketIO.on('document-loaded', (ydoc) => {
   const roomId = ydoc.name || ydoc.guid
 
+  // Ensure room exists in DB BEFORE saving any snapshots
+  upsertRoom(roomId)
+
   // Load persisted snapshot
   try {
     const snapshot = loadSnapshot(roomId)
@@ -118,9 +128,6 @@ ySocketIO.on('document-loaded', (ydoc) => {
   ydoc.on('update', () => {
     scheduleSnapshot(roomId)
   })
-
-  // Ensure room exists in DB
-  upsertRoom(roomId)
 })
 
 ySocketIO.on('document-destroy', (ydoc) => {
@@ -323,9 +330,21 @@ io.on('connection', (socket) => {
   })
 
   // ── Code execution ──
-  socket.on('execute', async ({ code, language, version }) => {
+  socket.on('execute', async ({ code, language, version }, callback) => {
+    const sendResult = (resultObj) => {
+      if (typeof callback === 'function') {
+        callback(resultObj)
+      } else {
+        socket.emit('execution-result', resultObj)
+      }
+    }
+
+    console.log(`[EXECUTE] Request received. Room: ${socket.data.roomId}, Language: ${language}`)
     const roomId = socket.data.roomId
-    if (!roomId) return
+    if (!roomId) {
+      console.log(`[EXECUTE] Error: No roomId for socket ${socket.id}`)
+      return
+    }
 
     // Rate limit: 5 executions per minute per room
     const now = Date.now()
@@ -335,7 +354,8 @@ io.on('connection', (socket) => {
       executionBuckets.set(roomId, bucket)
     }
     if (bucket.count >= 5) {
-      socket.emit('execution-result', {
+      console.log(`[EXECUTE] Rate limit exceeded for room ${roomId}`)
+      sendResult({
         error: 'Rate limit exceeded. Try again in a minute.',
         stdout: '',
         stderr: 'Rate limit: max 5 executions per minute per room.',
@@ -345,49 +365,58 @@ io.on('connection', (socket) => {
       return
     }
     bucket.count++
-
-    // Language mapping for Piston
-    const langMap = {
-      javascript: { language: 'javascript', version: '18.15.0' },
-      typescript: { language: 'typescript', version: '5.0.3' },
-      python: { language: 'python', version: '3.10.0' },
-    }
-    const pistonLang = langMap[language]
-    if (!pistonLang) {
-      socket.emit('execution-result', {
-        error: `Unsupported language: ${language}`,
-        stdout: '',
-        stderr: `Language "${language}" is not supported for execution.`,
-        exitCode: 1,
-        executionTime: 0,
-      })
-      return
-    }
+    console.log(`[EXECUTE] Executing (count: ${bucket.count}/5)`)
 
     const startTime = Date.now()
     try {
-      const resp = await fetch(PISTON_API, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          language: pistonLang.language,
-          version: pistonLang.version,
-          files: [{ content: code.slice(0, 50000) }],
-        }),
-      })
+      const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'collabos-'))
+      let fileName = 'main'
+      let cmd = ''
+      
+      if (language === 'javascript') {
+        fileName = 'main.js'
+        cmd = `node ${fileName}`
+      } else if (language === 'typescript') {
+        fileName = 'main.ts'
+        cmd = `npx -y tsx ${fileName}`
+      } else if (language === 'python') {
+        fileName = 'main.py'
+        cmd = `python3 ${fileName}`
+      } else {
+        throw new Error(`Unsupported language: ${language}`)
+      }
 
-      const result = await resp.json()
-      const executionTime = Date.now() - startTime
+      const filePath = path.join(tmpDir, fileName)
+      await fs.writeFile(filePath, code)
 
-      socket.emit('execution-result', {
-        stdout: result.run?.stdout || '',
-        stderr: result.run?.stderr || '',
-        exitCode: result.run?.code ?? -1,
-        executionTime,
-        error: null,
-      })
+      try {
+        console.log(`[EXECUTE] Running cmd: ${cmd} in ${tmpDir}`)
+        const { stdout, stderr } = await execAsync(cmd, { cwd: tmpDir, timeout: 10000 })
+        const executionTime = Date.now() - startTime
+        console.log(`[EXECUTE] Success in ${executionTime}ms`)
+        sendResult({
+          stdout,
+          stderr,
+          exitCode: 0,
+          executionTime,
+          error: null,
+        })
+      } catch (execErr) {
+        const executionTime = Date.now() - startTime
+        console.log(`[EXECUTE] Error in ${executionTime}ms:`, execErr.message)
+        sendResult({
+          stdout: execErr.stdout || '',
+          stderr: execErr.stderr || execErr.message,
+          exitCode: execErr.code ?? 1,
+          executionTime,
+          error: null,
+        })
+      } finally {
+        await fs.rm(tmpDir, { recursive: true, force: true }).catch(err => console.error(`[EXECUTE] Failed to cleanup ${tmpDir}:`, err))
+      }
     } catch (err) {
-      socket.emit('execution-result', {
+      console.log(`[EXECUTE] Setup Error:`, err.message)
+      sendResult({
         error: err.message,
         stdout: '',
         stderr: `Execution failed: ${err.message}`,

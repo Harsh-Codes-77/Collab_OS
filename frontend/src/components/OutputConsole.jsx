@@ -24,6 +24,7 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
 
   useEffect(() => {
     if (consoleRef.current) {
+      gsap.killTweensOf(consoleRef.current)
       if (isOpen) {
         gsap.to(consoleRef.current, { height: 200, duration: 0.25, ease: 'back.out(1.2)' })
       } else {
@@ -33,6 +34,7 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
   }, [isOpen])
 
   const handleRun = useCallback(async () => {
+    console.log('Run clicked', { activeFileId, canRun, running })
     if (!activeFileId || !canRun || running) return
 
     const yText = getFileContent(activeFileId)
@@ -55,21 +57,26 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
       return
     }
 
-    mainSocket.emit('execute', { code, language })
+    console.log('Emitting execute event...')
+    
+    // Fallback timeout just in case
+    let hasResponded = false
+    const timeoutId = setTimeout(() => {
+      if (hasResponded) return
+      console.warn('Execution timed out client-side')
+      hasResponded = true
+      setRunning(false)
+      setOutput({ stdout: '', stderr: 'Execution timed out.', exitCode: 1, executionTime: 30000 })
+    }, 30000)
 
-    const handleResult = (result) => {
+    mainSocket.emit('execute', { code, language }, (result) => {
+      if (hasResponded) return
+      hasResponded = true
+      clearTimeout(timeoutId)
+      console.log('Received execution result via callback', result)
       setOutput(result)
       setRunning(false)
-      mainSocket.off('execution-result', handleResult)
-    }
-
-    mainSocket.on('execution-result', handleResult)
-
-    setTimeout(() => {
-      mainSocket.off('execution-result', handleResult)
-      setRunning(false)
-      setOutput(prev => prev || { stdout: '', stderr: 'Execution timed out.', exitCode: 1, executionTime: 30000 })
-    }, 30000)
+    })
   }, [activeFileId, canRun, running, getFileContent, mainSocket, language, isOpen, onToggle])
 
   return (
@@ -81,6 +88,8 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
           background: 'var(--color-bg)',
           borderTop: '1px solid var(--color-border)',
           fontFamily: 'var(--font-ui)',
+          position: 'relative',
+          zIndex: 50,
         }}
       >
         <button
@@ -144,9 +153,8 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
       {/* Output panel — terminal style drawer */}
       <div
         ref={consoleRef}
-        className="flex flex-col overflow-hidden"
+        className="flex flex-col overflow-hidden h-0"
         style={{
-          height: isOpen ? 200 : 0,
           background: 'var(--color-bg)',
           borderTop: isOpen ? '1px solid var(--color-border)' : 'none',
         }}
@@ -172,10 +180,30 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
                 <Clock size={9} /> {output.executionTime}ms
               </span>
             )}
-            <div className="flex items-center gap-1 ml-auto">
-              <button onClick={() => setOutput(null)} className="px-1.5 py-0.5 rounded cursor-pointer" style={{ fontSize: '10px', color: 'var(--color-text-3)', background: 'none', border: 'none' }} aria-label="Clear output">Clear</button>
-              <button onClick={onClose} className="p-0.5 rounded cursor-pointer" style={{ color: 'var(--color-text-3)', background: 'none', border: 'none' }} aria-label="Close console">
-                <X size={13} />
+            <div className="flex items-center gap-2 ml-auto" style={{ pointerEvents: 'auto', zIndex: 50 }}>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation()
+                  console.log('Clear clicked')
+                  setOutput(null)
+                }}
+                className="px-2 py-1 rounded cursor-pointer hover:bg-white/10 active:bg-white/20 transition-colors relative z-50"
+                style={{ fontSize: '11px', color: 'var(--color-text-2)', background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
+                aria-label="Clear output"
+              >
+                Clear
+              </button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation()
+                  console.log('Close clicked')
+                  onClose()
+                }}
+                className="p-1 rounded cursor-pointer hover:bg-white/10 active:bg-white/20 transition-colors relative z-50"
+                style={{ color: 'var(--color-text-2)', background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
+                aria-label="Close console"
+              >
+                <X size={14} />
               </button>
             </div>
           </div>

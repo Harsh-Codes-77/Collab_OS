@@ -58,6 +58,11 @@ export default function LandingPage() {
         gsap.fromTo(card, { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.35, ease: 'power2.out', scrollTrigger: { trigger: card, start: 'top 88%', toggleActions: 'play none none none' } })
       })
 
+      // How it works steps
+      gsap.utils.toArray('.step-card').forEach((card, i) => {
+        gsap.fromTo(card, { y: 30, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5, delay: i * 0.15, ease: 'power2.out', scrollTrigger: { trigger: '.step-card', start: 'top 85%' } })
+      })
+
       // Sections
       gsap.utils.toArray('.section-heading').forEach(h => {
         gsap.fromTo(h, { y: 15, opacity: 0 }, { y: 0, opacity: 1, duration: 0.35, ease: 'power2.out', scrollTrigger: { trigger: h, start: 'top 90%' } })
@@ -86,6 +91,9 @@ export default function LandingPage() {
 
   return (
     <div ref={containerRef} className="min-h-screen overflow-hidden relative" style={{ background: 'var(--color-bg)', color: 'var(--color-text)' }}>
+      {/* Background Decorative Orbs */}
+      <div className="absolute top-[-10%] left-[-10%] w-[50%] h-[50%] rounded-full pointer-events-none opacity-[0.15]" style={{ background: 'radial-gradient(circle, var(--color-accent) 0%, transparent 70%)', filter: 'blur(100px)' }}></div>
+      <div className="absolute bottom-[20%] right-[-10%] w-[40%] h-[60%] rounded-full pointer-events-none opacity-[0.1]" style={{ background: 'radial-gradient(circle, #82aaff 0%, transparent 70%)', filter: 'blur(120px)' }}></div>
 
       {/* ── Sticky Nav ── */}
       <nav className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between px-5 md:px-8 py-3" style={{ background: 'rgba(10,10,10,0.7)', backdropFilter: 'blur(24px)', borderBottom: '1px solid var(--color-border)' }}>
@@ -109,70 +117,71 @@ export default function LandingPage() {
 
       {/* ── Hero ── */}
       <section className="pt-28 pb-16 md:pb-24 px-5 md:px-8">
-        <div className="max-w-5xl mx-auto">
-          {/* Badge */}
-          <div className="hero-badge mb-5 opacity-0">
-            <span className="pill pill--success" style={{ fontSize: '12px' }}>
-              <span className="status-dot status-dot--online" />
-              Open Source — No sign-up required
-            </span>
-          </div>
-
-          {/* Headline */}
-          <h1 style={{ fontFamily: 'var(--font-display)', fontWeight: 700, lineHeight: 1.08, letterSpacing: '-0.03em' }}>
-            <span className="hero-line-1 block opacity-0" style={{ fontSize: 'clamp(2.2rem, 5vw + 0.5rem, 4.5rem)', color: 'var(--color-text-6)' }}>
-              Start shipping
-            </span>
-            <span className="hero-line-2 block opacity-0 mt-0.5" style={{ fontSize: 'clamp(2.2rem, 5vw + 0.5rem, 4.5rem)' }}>
-              <span style={{ fontFamily: 'var(--font-serif-accent, "Instrument Serif")', fontStyle: 'italic', color: 'var(--color-accent)', fontWeight: 400 }}>real code</span>
-              <span style={{ color: 'var(--color-text-6)' }}> together.</span>
-            </span>
-          </h1>
-
-          {/* Subtitle */}
-          <p className="hero-subtitle opacity-0 mt-5 max-w-lg" style={{ fontSize: '15px', color: 'var(--color-text-3)', lineHeight: 1.65 }}>
-            A real-time collaborative editor with live cursors, inline chat, and instant code execution. Create a room, share the link, and start building.
-          </p>
-
-          {/* CTAs */}
-          <div className="hero-ctas flex items-center gap-3 mt-6 opacity-0">
-            <button onClick={() => document.getElementById('username-input')?.focus()} className="flex items-center gap-2 px-5 py-2.5 rounded-md cursor-pointer" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px', fontWeight: 600, fontFamily: 'var(--font-ui)', border: 'none' }}>
-              Get Started <ArrowRight size={14} />
-            </button>
-            <a href="https://github.com/Harsh-Codes-77/Collab_OS" target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 px-5 py-2.5 rounded-md cursor-pointer" style={{ border: '1px solid var(--color-border-hover)', color: 'var(--color-text-4)', fontSize: '13px', fontWeight: 500, fontFamily: 'var(--font-ui)', background: 'transparent', textDecoration: 'none' }}>
-              <Github size={14} /> View on GitHub
-            </a>
-          </div>
-        </div>
-      </section>
-
-      {/* ── Join Form — terminal panel style ── */}
-      <section className="px-5 md:px-8 pb-16 md:pb-24">
-        <div className="max-w-md mx-auto hero-form opacity-0">
-          <div className="rounded-lg overflow-hidden" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
-            {/* Terminal bar */}
-            <div className="flex items-center gap-3 px-4 py-2.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
-              <div className="terminal-dots">
-                <span className="dot-red" />
-                <span className="dot-yellow" />
-                <span className="dot-green" />
-              </div>
-              <span style={{ fontSize: '12px', color: 'var(--color-text-2)', fontFamily: 'var(--font-ui)' }}>Join Workspace</span>
+        <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-2 gap-12 lg:gap-8 items-center">
+          {/* Text Content */}
+          <div>
+            {/* Badge */}
+            <div className="hero-badge mb-5 opacity-0">
+              <span className="pill pill--success" style={{ fontSize: '12px' }}>
+                <span className="status-dot status-dot--online" />
+                Open Source — No sign-up required
+              </span>
             </div>
-            {/* Form body */}
-            <form onSubmit={handleJoin} className="p-5 space-y-4" style={{ fontFamily: 'var(--font-ui)' }}>
-              <div className="space-y-1.5">
-                <label htmlFor="username-input" className="eyebrow" style={{ fontSize: '11px' }}>Your Name</label>
-                <input id="username-input" type="text" name="username" defaultValue={localStorage.getItem('collabos-username') || ''} required autoComplete="off" placeholder="e.g. Ada Lovelace" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }} onFocus={e => e.target.style.borderColor = 'var(--color-accent-border)'} onBlur={e => e.target.style.borderColor = 'rgba(255,255,255,0.08)'} />
-              </div>
-              <div className="space-y-1.5">
-                <label htmlFor="room-input" className="eyebrow" style={{ fontSize: '11px' }}>Room ID <span style={{ color: 'var(--color-text-3)', fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>— optional</span></label>
-                <input id="room-input" type="text" name="room" defaultValue={roomIdFromUrl} autoComplete="off" placeholder="Leave empty for a new room" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }} onFocus={e => e.target.style.borderColor = 'var(--color-accent-border)'} onBlur={e => e.target.style.borderColor = 'rgba(255,255,255,0.08)'} />
-              </div>
-              <button type="submit" className="w-full py-2.5 rounded-md font-semibold flex items-center justify-center gap-2 cursor-pointer" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px', fontFamily: 'var(--font-ui)', border: 'none' }} onMouseDown={e => { e.currentTarget.style.transform = 'scale(0.97)' }} onMouseUp={e => { e.currentTarget.style.transform = 'scale(1)' }} onMouseLeave={e => { e.currentTarget.style.transform = 'scale(1)' }}>
-                Enter Workspace <ArrowRight size={14} />
+
+            {/* Headline */}
+            <h1 style={{ fontFamily: 'var(--font-display)', fontWeight: 700, lineHeight: 1.08, letterSpacing: '-0.03em' }}>
+              <span className="hero-line-1 block opacity-0" style={{ fontSize: 'clamp(2.2rem, 5vw + 0.5rem, 4.5rem)', color: 'var(--color-text-6)' }}>
+                Start shipping
+              </span>
+              <span className="hero-line-2 block opacity-0 mt-0.5" style={{ fontSize: 'clamp(2.2rem, 5vw + 0.5rem, 4.5rem)' }}>
+                <span style={{ fontFamily: 'var(--font-serif-accent, "Instrument Serif")', fontStyle: 'italic', color: 'var(--color-accent)', fontWeight: 400 }}>real code</span>
+                <span style={{ color: 'var(--color-text-6)' }}> together.</span>
+              </span>
+            </h1>
+
+            {/* Subtitle */}
+            <p className="hero-subtitle opacity-0 mt-5 max-w-lg" style={{ fontSize: '15px', color: 'var(--color-text-3)', lineHeight: 1.65 }}>
+              A real-time collaborative editor with live cursors, inline chat, and instant code execution. Create a room, share the link, and start building.
+            </p>
+
+            {/* CTAs */}
+            <div className="hero-ctas flex items-center gap-3 mt-8 opacity-0">
+              <button onClick={() => document.getElementById('username-input')?.focus()} className="flex items-center gap-2 px-5 py-2.5 rounded-md cursor-pointer" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px', fontWeight: 600, fontFamily: 'var(--font-ui)', border: 'none' }}>
+                Get Started <ArrowRight size={14} />
               </button>
-            </form>
+              <a href="https://github.com/Harsh-Codes-77/Collab_OS" target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 px-5 py-2.5 rounded-md cursor-pointer" style={{ border: '1px solid var(--color-border-hover)', color: 'var(--color-text-4)', fontSize: '13px', fontWeight: 500, fontFamily: 'var(--font-ui)', background: 'transparent', textDecoration: 'none' }}>
+                <Github size={14} /> View on GitHub
+              </a>
+            </div>
+          </div>
+
+          {/* Join Form */}
+          <div className="hero-form opacity-0 w-full max-w-md mx-auto lg:mx-0 lg:ml-auto">
+            <div className="rounded-lg overflow-hidden" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+              {/* Terminal bar */}
+              <div className="flex items-center gap-3 px-4 py-2.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
+                <div className="terminal-dots">
+                  <span className="dot-red" />
+                  <span className="dot-yellow" />
+                  <span className="dot-green" />
+                </div>
+                <span style={{ fontSize: '12px', color: 'var(--color-text-2)', fontFamily: 'var(--font-ui)' }}>Join Workspace</span>
+              </div>
+              {/* Form body */}
+              <form onSubmit={handleJoin} className="p-5 space-y-4" style={{ fontFamily: 'var(--font-ui)' }}>
+                <div className="space-y-1.5">
+                  <label htmlFor="username-input" className="eyebrow" style={{ fontSize: '11px' }}>Your Name</label>
+                  <input id="username-input" type="text" name="username" defaultValue={localStorage.getItem('collabos-username') || ''} required autoComplete="off" placeholder="e.g. Ada Lovelace" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }} onFocus={e => e.target.style.borderColor = 'var(--color-accent-border)'} onBlur={e => e.target.style.borderColor = 'rgba(255,255,255,0.08)'} />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="room-input" className="eyebrow" style={{ fontSize: '11px' }}>Room ID <span style={{ color: 'var(--color-text-3)', fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>— optional</span></label>
+                  <input id="room-input" type="text" name="room" defaultValue={roomIdFromUrl} autoComplete="off" placeholder="Leave empty for a new room" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }} onFocus={e => e.target.style.borderColor = 'var(--color-accent-border)'} onBlur={e => e.target.style.borderColor = 'rgba(255,255,255,0.08)'} />
+                </div>
+                <button type="submit" className="w-full py-2.5 rounded-md font-semibold flex items-center justify-center gap-2 cursor-pointer" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px', fontFamily: 'var(--font-ui)', border: 'none' }} onMouseDown={e => { e.currentTarget.style.transform = 'scale(0.97)' }} onMouseUp={e => { e.currentTarget.style.transform = 'scale(1)' }} onMouseLeave={e => { e.currentTarget.style.transform = 'scale(1)' }}>
+                  Enter Workspace <ArrowRight size={14} />
+                </button>
+              </form>
+            </div>
           </div>
         </div>
       </section>
@@ -275,6 +284,41 @@ export default function LandingPage() {
                 </div>
               </div>
             </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ── How it Works ── */}
+      <section className="px-5 md:px-8 pb-16 md:pb-24">
+        <div className="max-w-5xl mx-auto">
+          <div className="section-heading mb-16 text-center">
+            <h2 style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 'clamp(1.5rem, 3vw + 0.5rem, 2.5rem)', color: 'var(--color-text-6)' }}>
+              How it <span style={{ fontFamily: 'var(--font-serif-accent)', fontStyle: 'italic', color: 'var(--color-accent)', fontWeight: 400 }}>works</span>
+            </h2>
+            <p className="mt-4 max-w-xl mx-auto" style={{ color: 'var(--color-text-3)', fontSize: '15px' }}>
+              Jump into a session in seconds. No complex setup, no docker containers to spin up locally.
+            </p>
+          </div>
+          
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-8 md:gap-6 relative">
+            {/* Connecting line for desktop */}
+            <div className="hidden md:block absolute top-[24px] left-[10%] right-[10%] h-px" style={{ background: 'linear-gradient(90deg, transparent, var(--color-border), transparent)' }}></div>
+            
+            {[
+              { step: '01', title: 'Create Workspace', desc: 'Initialize a new room instantly. Your workspace gets a unique, shareable URL.' },
+              { step: '02', title: 'Share the Link', desc: 'Send the URL to your teammates. They can join immediately without signing up.' },
+              { step: '03', title: 'Start Shipping', desc: 'Write code, see live cursors, chat, and execute files all in real-time.' }
+            ].map((s, i) => (
+              <div key={i} className="step-card relative pt-12 md:pt-16 opacity-0">
+                <div className="absolute top-0 left-1/2 md:left-0 -translate-x-1/2 md:translate-x-0 w-12 h-12 rounded-full flex items-center justify-center font-bold font-mono" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-accent)', fontSize: '14px', zIndex: 2 }}>
+                  {s.step}
+                </div>
+                <div className="text-center md:text-left">
+                  <h3 className="mb-2" style={{ fontWeight: 600, fontSize: '16px', color: 'var(--color-text)' }}>{s.title}</h3>
+                  <p style={{ color: 'var(--color-text-3)', fontSize: '14px', lineHeight: 1.6 }}>{s.desc}</p>
+                </div>
+              </div>
+            ))}
           </div>
         </div>
       </section>
