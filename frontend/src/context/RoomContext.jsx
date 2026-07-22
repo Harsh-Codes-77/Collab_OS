@@ -15,6 +15,30 @@ const DEFAULT_FILE = {
   type: 'file',
 }
 
+export const ROOM_MODES = {
+  pairing: {
+    name: 'Pairing',
+    defaultWriteAccess: true,
+    showNotes: false,
+    pasteBlocking: false,
+    autoBroadcast: false,
+  },
+  teaching: {
+    name: 'Teaching',
+    defaultWriteAccess: false,
+    showNotes: false,
+    pasteBlocking: false,
+    autoBroadcast: true,
+  },
+  interview: {
+    name: 'Interview',
+    defaultWriteAccess: true,
+    showNotes: true,
+    pasteBlocking: true,
+    autoBroadcast: false,
+  }
+}
+
 // ── Actions ──
 const ACTIONS = {
   SET_ACTIVE_FILE: 'SET_ACTIVE_FILE',
@@ -23,6 +47,7 @@ const ACTIONS = {
   SET_FILES: 'SET_FILES',
   SET_USERS: 'SET_USERS',
   SET_CONNECTED: 'SET_CONNECTED',
+  SET_FOLLOWING: 'SET_FOLLOWING',
 }
 
 function reducer(state, action) {
@@ -52,6 +77,8 @@ function reducer(state, action) {
       return { ...state, users: action.payload }
     case ACTIONS.SET_CONNECTED:
       return { ...state, connected: action.payload }
+    case ACTIONS.SET_FOLLOWING:
+      return { ...state, followingId: action.payload }
     default:
       return state
   }
@@ -63,11 +90,20 @@ const initialState = {
   files: [], // Array of { id, name, type, parentId, language }
   users: [],
   connected: false,
+  followingId: null,
 }
 
 export function RoomProvider({ roomId, userName, children }) {
   const [state, dispatch] = useReducer(reducer, initialState)
   const [provider, setProvider] = useState(null)
+  
+  const [isHost, setIsHost] = useState(false)
+  const [roomMode, setRoomMode] = useState('pairing')
+  const [modeConfig, setModeConfig] = useState(ROOM_MODES.pairing)
+  const [publicEmbedEnabled, setPublicEmbedEnabled] = useState(false)
+  const [awaySummary, setAwaySummary] = useState(null)
+  
+  const awaySnapshotRef = useRef(null)
 
   // Main-namespace socket for custom events (chat, execute, checkpoints, etc.)
   // This is SEPARATE from the y-socket.io provider's socket, which lives on /yjs|{roomId}
@@ -106,7 +142,16 @@ export function RoomProvider({ roomId, userName, children }) {
       username: userName,
       color: getUserColor(userName),
       currentFileId: null,
+      status: 'idle',
+      lastActivity: Date.now(),
+      viewport: null,
+      handRaised: false,
     })
+
+    const updatePresence = (updates) => {
+      const state = newProvider.awareness.getLocalState()
+      newProvider.awareness.setLocalStateField('user', { ...state?.user, ...updates })
+    }
 
     // Track users
     const updateUsers = () => {
@@ -123,6 +168,9 @@ export function RoomProvider({ roomId, userName, children }) {
       newProvider.awareness.setLocalStateField('user', null)
     }
     window.addEventListener('beforeunload', handleBeforeUnload)
+
+    // Make awareness available to the window for debugging
+    window.__AWARENESS__ = newProvider.awareness
 
     setProvider(newProvider)
 
@@ -142,15 +190,141 @@ export function RoomProvider({ roomId, userName, children }) {
       })
     })
 
+    const applyInitialMode = () => {
+      const urlParams = new URLSearchParams(window.location.search)
+      const initialMode = urlParams.get('mode') || 'pairing'
+      if (!yMeta.get('roomMode')) {
+        yMeta.set('roomMode', initialMode)
+      }
+    }
+
+    sock.on('host-assigned', (data) => {
+      setIsHost(data.isHost)
+      if (data.isHost) applyInitialMode()
+    })
+
+    sock.on('room-joined', (data) => {
+      setIsHost(data.isHost)
+      if (data.isHost) applyInitialMode()
+    })
+
+    sock.on('force-spotlight', ({ clientId }) => {
+      dispatch({ type: ACTIONS.SET_FOLLOWING, payload: clientId })
+    })
+
     setMainSocket(sock)
 
     return () => {
       newProvider.awareness.off('change', updateUsers)
       newProvider.disconnect()
       window.removeEventListener('beforeunload', handleBeforeUnload)
+      if (window.__AWARENESS__ === newProvider.awareness) {
+        delete window.__AWARENESS__
+      }
       sock.disconnect()
     }
-  }, [roomId, userName, ydoc, yFiles, yFileTree])
+  }, [roomId, userName, ydoc])
+
+  // Idle/Away logic
+  useEffect(() => {
+    const interval = setInterval(() => {
+      if (!provider) return
+      const state = provider.awareness.getLocalState()
+      if (!state || !state.user) return
+
+      const now = Date.now()
+      const isHidden = document.hidden
+      const timeSinceActivity = now - state.user.lastActivity
+      
+      let newStatus = state.user.status
+      if (timeSinceActivity > 120000 || (isHidden && timeSinceActivity > 30000)) {
+        newStatus = 'away'
+      } else if (newStatus === 'away' && !isHidden) {
+        newStatus = 'idle'
+      }
+
+      if (newStatus !== state.user.status) {
+        // Handle transitions
+        if (newStatus === 'away') {
+          const snapshot = new Map()
+          yFiles.forEach((yText, id) => snapshot.set(id, yText.toString()))
+          awaySnapshotRef.current = { timestamp: now, files: snapshot }
+        } else if (state.user.status === 'away') {
+          if (awaySnapshotRef.current) {
+            const timeAway = now - awaySnapshotRef.current.timestamp
+            // Trigger summary if away for > 60s
+            if (timeAway > 60000) {
+              const summary = []
+              yFiles.forEach((yText, id) => {
+                const oldText = awaySnapshotRef.current.files.get(id) || ''
+                const newText = yText.toString()
+                if (oldText !== newText) {
+                  const oldLines = oldText.split('\n').length
+                  const newLines = newText.split('\n').length
+                  const deltaLines = newLines - oldLines
+                  
+                  const delta = yText.toDelta()
+                  const authors = new Set()
+                  delta.forEach(op => {
+                    if (op.attributes?.time > awaySnapshotRef.current.timestamp && op.attributes?.author && op.attributes.author !== userName) {
+                      authors.add(op.attributes.author)
+                    }
+                  })
+                  
+                  // Only add if someone else made changes
+                  if (authors.size > 0 || oldText.length !== newText.length) {
+                    const fileMeta = yFileTree.toArray().find(f => f.id === id)
+                    summary.push({
+                      fileId: id,
+                      name: fileMeta?.name || 'Unknown',
+                      deltaLines,
+                      authors: Array.from(authors),
+                      originalText: oldText,
+                      modifiedText: newText,
+                      language: fileMeta?.language || 'plaintext'
+                    })
+                  }
+                }
+              })
+              
+              if (summary.length > 0) {
+                setAwaySummary({ timeAway, files: summary })
+              }
+            }
+            awaySnapshotRef.current = null
+          }
+        }
+
+        provider.awareness.setLocalStateField('user', {
+          ...state.user,
+          status: newStatus
+        })
+      }
+    }, 5000)
+    return () => clearInterval(interval)
+  }, [provider, yFiles, yFileTree, userName])
+
+  // Sync yMeta for roomMode and publicEmbedEnabled
+  useEffect(() => {
+    const updateMeta = () => {
+      const mode = yMeta.get('roomMode') || 'pairing'
+      setRoomMode(mode)
+      setModeConfig(ROOM_MODES[mode] || ROOM_MODES.pairing)
+      setPublicEmbedEnabled(!!yMeta.get('publicEmbedEnabled'))
+    }
+    updateMeta()
+    yMeta.observe(updateMeta)
+    return () => yMeta.unobserve(updateMeta)
+  }, [yMeta])
+
+  // Broadcast if Teaching mode automatically
+  useEffect(() => {
+    if (isHost && modeConfig.autoBroadcast && mainSocket) {
+      if (provider && provider.awareness.clientID) {
+        mainSocket.emit('host:force-spotlight', { clientId: provider.awareness.clientID })
+      }
+    }
+  }, [isHost, modeConfig.autoBroadcast, mainSocket, provider])
 
   // ── Sync file tree from Yjs -> React state ──
   useEffect(() => {
@@ -171,6 +345,25 @@ export function RoomProvider({ roomId, userName, children }) {
     yFileTree.observe(syncFileTree)
     return () => yFileTree.unobserve(syncFileTree)
   }, [yFileTree, state.activeFileId])
+
+  // ── Follow user file sync ──
+  useEffect(() => {
+    if (!state.followingId || !provider) return
+
+    const handleAwarenessChange = () => {
+      const followedState = provider.awareness.getStates().get(state.followingId)
+      if (!followedState || !followedState.user) return
+
+      if (followedState.user.currentFileId && followedState.user.currentFileId !== state.activeFileId) {
+        dispatch({ type: ACTIONS.OPEN_TAB, payload: { fileId: followedState.user.currentFileId } })
+      }
+    }
+
+    provider.awareness.on('change', handleAwarenessChange)
+    handleAwarenessChange()
+
+    return () => provider.awareness.off('change', handleAwarenessChange)
+  }, [state.followingId, provider, state.activeFileId])
 
   // ── File operations ──
   const createFile = useCallback((name, parentId = null) => {
@@ -262,10 +455,12 @@ export function RoomProvider({ roomId, userName, children }) {
     dispatch({ type: ACTIONS.OPEN_TAB, payload: { fileId } })
     // Update awareness
     if (provider) {
+      const state = provider.awareness.getLocalState()
       provider.awareness.setLocalStateField('user', {
-        username: userName,
-        color: getUserColor(userName),
+        ...(state?.user || { username: userName, color: getUserColor(userName) }),
         currentFileId: fileId,
+        lastActivity: Date.now(),
+        status: state?.user?.status === 'away' ? 'idle' : (state?.user?.status || 'idle')
       })
     }
   }, [provider, userName])
@@ -277,10 +472,23 @@ export function RoomProvider({ roomId, userName, children }) {
   const setActiveFile = useCallback((fileId) => {
     dispatch({ type: ACTIONS.SET_ACTIVE_FILE, payload: fileId })
     if (provider) {
+      const state = provider.awareness.getLocalState()
       provider.awareness.setLocalStateField('user', {
-        username: userName,
-        color: getUserColor(userName),
+        ...(state?.user || { username: userName, color: getUserColor(userName) }),
         currentFileId: fileId,
+        lastActivity: Date.now(),
+        status: state?.user?.status === 'away' ? 'idle' : (state?.user?.status || 'idle')
+      })
+    }
+  }, [provider, userName])
+
+  const toggleHand = useCallback(() => {
+    if (provider) {
+      const state = provider.awareness.getLocalState()
+      provider.awareness.setLocalStateField('user', {
+        ...(state?.user || { username: userName, color: getUserColor(userName) }),
+        handRaised: !state?.user?.handRaised,
+        lastActivity: Date.now()
       })
     }
   }, [provider, userName])
@@ -296,6 +504,13 @@ export function RoomProvider({ roomId, userName, children }) {
     yComments,
     roomId,
     userName,
+    isHost,
+    roomMode,
+    modeConfig,
+    publicEmbedEnabled,
+    setRoomMode: (mode) => yMeta.set('roomMode', mode),
+    setPublicEmbedEnabled: (enabled) => yMeta.set('publicEmbedEnabled', enabled),
+    setFollowingId: (id) => dispatch({ type: ACTIONS.SET_FOLLOWING, payload: id }),
     createFile,
     createFolder,
     deleteFile,
@@ -304,9 +519,12 @@ export function RoomProvider({ roomId, userName, children }) {
     openTab,
     closeTab,
     setActiveFile,
+    toggleHand,
+    setAwaySummary,
   }), [state, provider, mainSocket, ydoc, yFiles, yFileTree, yMeta, yComments, roomId, userName,
+       isHost, roomMode, modeConfig, publicEmbedEnabled,
        createFile, createFolder, deleteFile, renameFile, getFileContent,
-       openTab, closeTab, setActiveFile])
+       openTab, closeTab, setActiveFile, toggleHand, awaySummary])
 
   return (
     <RoomContext.Provider value={value}>

@@ -25,9 +25,9 @@ let toastIdCounter = 0
 export function ToastProvider({ children }) {
   const [toasts, setToasts] = useState([])
 
-  const addToast = useCallback((message, type = 'info', duration = 3500) => {
+  const addToast = useCallback((message, type = 'info', duration = 3500, action = null) => {
     const id = ++toastIdCounter
-    setToasts(prev => [...prev, { id, message, type, duration }])
+    setToasts(prev => [...prev, { id, message, type, duration, action }])
     return id
   }, [])
 
@@ -74,7 +74,7 @@ function ToastContainer({ toasts, onRemove }) {
 
 function ToastItem({ toast, onRemove }) {
   const ref = useRef(null)
-  const { id, message, type, duration } = toast
+  const { id, message, type, duration, action } = toast
   const colors = TOAST_COLORS[type] || TOAST_COLORS.info
   const Icon = TOAST_ICONS[type] || Info
 
@@ -130,8 +130,18 @@ function ToastItem({ toast, onRemove }) {
         color: 'var(--color-text)',
       }}
     >
-      <Icon size={15} color={colors.icon} style={{ flexShrink: 0 }} />
-      <span style={{ flex: 1, lineHeight: 1.4 }}>{message}</span>
+      <Icon size={15} color={colors.icon} style={{ flexShrink: 0, marginTop: action ? '2px' : '0', alignSelf: action ? 'flex-start' : 'center' }} />
+      <div style={{ flex: 1, lineHeight: 1.4, display: 'flex', flexDirection: 'column', gap: '4px' }}>
+        <span>{message}</span>
+        {action && (
+          <button 
+            onClick={() => { action.onClick(); handleDismiss() }}
+            style={{ alignSelf: 'flex-start', background: colors.icon, color: '#fff', border: 'none', borderRadius: '4px', padding: '2px 8px', fontSize: '10px', cursor: 'pointer', fontWeight: 600 }}
+          >
+            {action.label}
+          </button>
+        )}
+      </div>
       <button
         onClick={handleDismiss}
         aria-label="Dismiss notification"

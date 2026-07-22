@@ -77,10 +77,20 @@ function runMigrations(db) {
       last_active DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS room_participants (
+      room_id TEXT NOT NULL,
+      username TEXT NOT NULL,
+      role TEXT DEFAULT 'participant',
+      last_joined DATETIME DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (room_id, username),
+      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_chat_room ON chat_messages(room_id);
     CREATE INDEX IF NOT EXISTS idx_comments_room ON comments(room_id);
     CREATE INDEX IF NOT EXISTS idx_checkpoints_room ON checkpoints(room_id);
     CREATE INDEX IF NOT EXISTS idx_rooms_last_active ON rooms(last_active);
+    CREATE INDEX IF NOT EXISTS idx_room_participants_username ON room_participants(username);
   `)
 }
 

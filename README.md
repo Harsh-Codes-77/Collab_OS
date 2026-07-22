@@ -4,15 +4,19 @@ CollabOS is a powerful, real-time collaborative code editor built for developers
 
 Whether you are conducting a technical interview, pair programming with a colleague, or teaching a class, CollabOS provides an instant, setup-free environment to code together at light speed.
 
-## ✨ Features
+## ✨ Differentiator Features
 
-- **Real-Time Collaboration**: Powered by Yjs (CRDTs), multiple users can type in the same document simultaneously with zero conflicts.
-- **Premium User Interface**: A stunning dark-mode aesthetic with glassmorphism sidebar, glowing accents, and smooth GSAP entrance animations.
-- **Dynamic Rooms**: Create instant coding sessions. Share the URL with anyone to have them join your exact workspace.
-- **Multi-Language Support**: Choose from JavaScript, TypeScript, Python, HTML, CSS, JSON, and Markdown. The selected language synchronizes across all users in the room instantly.
-- **Active User Presence**: See exactly who is in the room with you via the active users list with online status indicators.
-- **Export & Save**: One-click download of the current editor contents. Automatically detects and applies the correct file extension based on the active language.
-- **Global Clear**: Instantly wipe the editor clean for everyone in the room when starting a new problem.
+CollabOS goes beyond a simple synced text box. It includes a suite of differentiated features designed for real-world collaboration scenarios:
+
+- **Multi-File Workspace & Persistence**: Create, rename, and manage files in a virtual tree that instantly syncs. All rooms and document states are persisted via SQLite — jump back in anytime from your personal **Sessions Dashboard**.
+- **Live Inline Blame & Activity Diffs**: See exactly who wrote which line in real-time. If you step away, a "While you were away" diff summary shows you exactly what changed across all files.
+- **Room Modes (Pairing, Teaching, Interview)**: Instantly configure a room for equal access, broadcast-only teaching, or candidate interviews (featuring paste-blocking and hidden host notes).
+- **Spotlight & Presence**: Force-spotlight yourself so all participants' viewports automatically follow your cursor across files, or "ping" a user to grab their attention.
+- **Code Execution**: Run JavaScript, TypeScript, and Python code directly in the browser with a live terminal output, powered by a secure execution proxy.
+- **Inline Comments & Chat**: Drop threaded comments directly on lines of code. Export the entire session summary as a **Markdown PR** ready for GitHub.
+- **Version History & Forks**: Auto-checkpoints every 5 minutes with manual saves. Need to experiment? Fork any live session into a clean new room instantly.
+- **Public Embeds**: Generate read-only, responsive iframe embeds of your live code to share publicly, which can be revoked by the host at any time.
+- **Private Scratchpad**: A purely local, unsynced Monaco editor panel for drafting logic before bringing it into the collaborative space.
 
 ## 🛠️ Technology Stack
 

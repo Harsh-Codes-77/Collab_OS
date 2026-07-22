@@ -62,3 +62,33 @@ export function cleanupExpiredRooms(daysInactive = 30) {
   const result = db.prepare('DELETE FROM rooms WHERE last_active < ?').run(cutoff)
   return result.changes
 }
+
+export function upsertRoomParticipant(roomId, username, role = 'participant') {
+  const db = getDb()
+  const stmt = db.prepare(`
+    INSERT INTO room_participants (room_id, username, role, last_joined)
+    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(room_id, username) DO UPDATE SET
+      role = (CASE WHEN excluded.role = 'host' THEN 'host' ELSE room_participants.role END),
+      last_joined = CURRENT_TIMESTAMP
+  `)
+  stmt.run(roomId, username, role)
+}
+
+export function getUserSessions(username) {
+  const db = getDb()
+  const stmt = db.prepare(`
+    SELECT rp.room_id as id, r.name, r.created_at, r.last_active, rp.role, rp.last_joined,
+           (SELECT COUNT(DISTINCT username) FROM room_participants WHERE room_id = r.id) as participant_count
+    FROM room_participants rp
+    JOIN rooms r ON rp.room_id = r.id
+    WHERE rp.username = ?
+    ORDER BY rp.last_joined DESC
+  `)
+  return stmt.all(username)
+}
+
+export function getRoomHost(roomId) {
+  const db = getDb()
+  return db.prepare(`SELECT username FROM room_participants WHERE room_id = ? AND role = 'host'`).get(roomId)
+}

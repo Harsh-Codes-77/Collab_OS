@@ -1,0 +1,155 @@
+import { useEffect, useState } from 'react'
+import { useNavigate } from 'react-router-dom'
+import { Code2, ArrowLeft, Clock, Users, Search, Play } from 'lucide-react'
+import { formatDistanceToNow } from 'date-fns'
+
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
+
+export default function DashboardPage() {
+  const navigate = useNavigate()
+  const [sessions, setSessions] = useState([])
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState(null)
+  const [search, setSearch] = useState('')
+
+  const username = localStorage.getItem('collabos-username')
+
+  useEffect(() => {
+    if (!username) {
+      navigate('/')
+      return
+    }
+
+    const fetchSessions = async () => {
+      try {
+        const res = await fetch(`${BACKEND_URL}/api/users/${encodeURIComponent(username)}/sessions`)
+        if (!res.ok) throw new Error('Failed to load sessions')
+        const data = await res.json()
+        setSessions(data.sessions || [])
+      } catch (err) {
+        setError(err.message)
+      } finally {
+        setLoading(false)
+      }
+    }
+
+    fetchSessions()
+  }, [username, navigate])
+
+  const filteredSessions = sessions.filter(s => 
+    s.name.toLowerCase().includes(search.toLowerCase()) || 
+    s.id.toLowerCase().includes(search.toLowerCase())
+  )
+
+  if (!username) return null
+
+  return (
+    <div className="min-h-screen relative flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
+      {/* Background Decor */}
+      <div className="absolute top-[-20%] left-[-10%] w-[50%] h-[50%] rounded-full pointer-events-none opacity-[0.1]" style={{ background: 'radial-gradient(circle, var(--color-accent) 0%, transparent 70%)', filter: 'blur(100px)' }} />
+
+      {/* Nav */}
+      <nav className="relative z-10 flex items-center justify-between px-5 md:px-8 py-4" style={{ borderBottom: '1px solid var(--color-border)' }}>
+        <div className="flex items-center gap-4">
+          <button onClick={() => navigate('/')} className="p-1.5 rounded-md cursor-pointer transition-colors hover:bg-white/5" style={{ color: 'var(--color-text-3)' }}>
+            <ArrowLeft size={16} />
+          </button>
+          <div className="flex items-center gap-2.5">
+            <div className="flex items-center justify-center w-7 h-7 rounded-md" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)' }}>
+              <Code2 size={14} style={{ color: 'var(--color-accent)' }} />
+            </div>
+            <span style={{ fontFamily: 'var(--font-display)', fontWeight: 600, fontSize: '15px', color: 'var(--color-text-6)' }}>CollabOS</span>
+          </div>
+        </div>
+        <div className="flex items-center gap-3">
+          <span className="eyebrow" style={{ color: 'var(--color-text-3)' }}>Signed in as</span>
+          <span className="px-2.5 py-1 rounded-md" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', fontSize: '12px', fontWeight: 500 }}>{username}</span>
+        </div>
+      </nav>
+
+      {/* Main */}
+      <main className="relative z-10 flex-1 max-w-5xl w-full mx-auto px-5 md:px-8 py-10 md:py-16">
+        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
+          <div>
+            <h1 style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 'clamp(2rem, 4vw, 2.5rem)', color: 'var(--color-text-6)', letterSpacing: '-0.02em' }}>
+              My Sessions
+            </h1>
+            <p className="mt-2" style={{ color: 'var(--color-text-3)', fontSize: '15px' }}>
+              Jump back into your recent workspaces.
+            </p>
+          </div>
+          <div className="relative w-full md:w-64">
+            <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--color-text-4)' }} />
+            <input 
+              type="text" 
+              placeholder="Search rooms..." 
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              className="w-full pl-9 pr-3 py-2 rounded-md outline-none"
+              style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '13px' }}
+              onFocus={e => e.target.style.borderColor = 'var(--color-accent-border)'}
+              onBlur={e => e.target.style.borderColor = 'rgba(255,255,255,0.08)'}
+            />
+          </div>
+        </div>
+
+        {loading ? (
+          <div className="flex items-center gap-3 text-sm" style={{ color: 'var(--color-text-3)' }}>
+            <div className="w-4 h-4 border-2 border-current rounded-full border-t-transparent animate-spin" />
+            Loading sessions...
+          </div>
+        ) : error ? (
+          <div className="p-4 rounded-md" style={{ background: 'var(--color-red-muted, rgba(239,68,68,0.1))', border: '1px solid var(--color-red-border, rgba(239,68,68,0.2))', color: 'var(--color-red, #ef4444)' }}>
+            {error}
+          </div>
+        ) : filteredSessions.length === 0 ? (
+          <div className="text-center py-20 rounded-lg" style={{ border: '1px dashed var(--color-border)' }}>
+            <p style={{ color: 'var(--color-text-3)', fontSize: '15px' }}>No sessions found.</p>
+            <button onClick={() => navigate('/')} className="mt-4 px-4 py-2 rounded-md font-medium cursor-pointer" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px' }}>
+              Create a new room
+            </button>
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            {filteredSessions.map(session => (
+              <div key={session.id} className="flex flex-col p-4 rounded-lg transition-colors group cursor-pointer" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }} onClick={() => navigate(`/room/${encodeURIComponent(session.id)}?username=${encodeURIComponent(username)}`)} onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--color-border-hover)'} onMouseLeave={e => e.currentTarget.style.borderColor = 'rgba(255,255,255,0.08)'}>
+                
+                <div className="flex items-start justify-between mb-4">
+                  <div className="flex items-center gap-2.5">
+                    <div className="flex items-center justify-center w-8 h-8 rounded-md" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)' }}>
+                      <Code2 size={14} style={{ color: 'var(--color-text-2)' }} />
+                    </div>
+                    <div>
+                      <h3 className="truncate max-w-[160px]" style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-text)' }} title={session.name}>{session.name}</h3>
+                      <p className="truncate max-w-[160px]" style={{ fontSize: '11px', color: 'var(--color-text-4)', fontFamily: 'var(--font-mono)' }}>{session.id}</p>
+                    </div>
+                  </div>
+                  <button className="opacity-0 group-hover:opacity-100 p-1.5 rounded-md transition-all" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)' }}>
+                    <Play size={12} style={{ fill: 'currentColor' }} />
+                  </button>
+                </div>
+
+                <div className="mt-auto pt-4 flex items-center justify-between" style={{ borderTop: '1px solid var(--color-border)', fontSize: '11px', color: 'var(--color-text-3)' }}>
+                  <div className="flex items-center gap-1.5" title="Last joined">
+                    <Clock size={11} />
+                    {formatDistanceToNow(new Date(session.last_joined), { addSuffix: true })}
+                  </div>
+                  <div className="flex items-center gap-3">
+                    <span className="flex items-center gap-1">
+                      <Users size={11} />
+                      {session.participant_count}
+                    </span>
+                    {session.role === 'host' && (
+                      <span className="pill pill--accent" style={{ padding: '0px 4px', fontSize: '9px' }}>HOST</span>
+                    )}
+                  </div>
+                </div>
+
+              </div>
+            ))}
+          </div>
+        )}
+      </main>
+    </div>
+  )
+}

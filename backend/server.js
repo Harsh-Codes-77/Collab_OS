@@ -15,7 +15,7 @@ import rateLimit from 'express-rate-limit'
 import * as Y from 'yjs'
 
 import { getDb, closeDb } from './db/index.js'
-import { upsertRoom, getRoom, updateRoomActivity, deleteRoom, cleanupExpiredRooms, updateRoom } from './db/rooms.js'
+import { upsertRoom, getRoom, updateRoomActivity, deleteRoom, cleanupExpiredRooms, updateRoom, upsertRoomParticipant, getUserSessions, getRoomHost } from './db/rooms.js'
 import { saveSnapshot, loadSnapshot } from './db/yjs.js'
 import { saveMessage, loadMessages, saveCheckpoint, loadCheckpoints, loadCheckpointSnapshot } from './db/chat.js'
 import bcrypt from 'bcrypt'
@@ -154,6 +154,9 @@ const readOnlyUsers = new Map() // roomId -> Set<socketId>
 // Rate limit tracking for code execution
 const executionBuckets = new Map() // roomId -> { count, resetTime }
 
+// Rate limit tracking for pings
+const pingBuckets = new Map() // socketId -> { count, resetTime }
+
 // ── Socket.IO events ──
 io.on('connection', (socket) => {
 
@@ -206,11 +209,25 @@ io.on('connection', (socket) => {
     if (!roomUsers.has(roomId)) roomUsers.set(roomId, new Map())
     roomUsers.get(roomId).set(socket.id, { username, color, readOnly: false })
 
-    // Assign host if first user
-    if (!roomHosts.has(roomId)) {
+    // Assign host based on DB or if first user
+    const dbHost = getRoomHost(roomId)
+    let isHost = false
+
+    if (dbHost) {
+      if (dbHost.username === username) {
+        isHost = true
+        roomHosts.set(roomId, socket.id)
+      }
+    } else if (!roomHosts.has(roomId)) {
+      isHost = true
       roomHosts.set(roomId, socket.id)
+    }
+    
+    if (isHost) {
       socket.emit('host-assigned', { isHost: true })
     }
+
+    upsertRoomParticipant(roomId, username, isHost ? 'host' : 'participant')
 
     // Send room info
     socket.emit('room-joined', {
@@ -310,6 +327,12 @@ io.on('connection', (socket) => {
     io.to(roomId).emit('host-changed', { newHostSocketId: targetSocketId })
   })
 
+  socket.on('host:force-spotlight', ({ clientId }) => {
+    const roomId = socket.data.roomId
+    if (!roomId || roomHosts.get(roomId) !== socket.id) return
+    io.to(roomId).emit('force-spotlight', { clientId })
+  })
+
   socket.on('host:delete-room', () => {
     const roomId = socket.data.roomId
     if (!roomId || roomHosts.get(roomId) !== socket.id) return
@@ -327,6 +350,33 @@ io.on('connection', (socket) => {
     roomHosts.delete(roomId)
     readOnlyUsers.delete(roomId)
     deleteRoom(roomId)
+  })
+
+  // ── Ping ──
+  socket.on('ping:send', ({ targetClientId }) => {
+    const roomId = socket.data.roomId
+    if (!roomId || !targetClientId) return
+
+    // Rate limit: max 1 ping per 5s per user
+    const now = Date.now()
+    let bucket = pingBuckets.get(socket.id)
+    if (!bucket || now > bucket.resetTime) {
+      bucket = { count: 0, resetTime: now + 5000 }
+      pingBuckets.set(socket.id, bucket)
+    }
+    if (bucket.count >= 1) {
+      socket.emit('error', { message: 'Ping rate limit exceeded' })
+      return
+    }
+    bucket.count++
+
+    // Broadcast to everyone in the room (or just to the target).
+    // The target is identified by Yjs clientId, which we don't track on sockets directly.
+    // So we broadcast to the room, and the client checks if the targetClientId matches their awareness clientId.
+    io.to(roomId).emit('ping:receive', { 
+      targetClientId, 
+      fromUsername: socket.data.username 
+    })
   })
 
   // ── Code execution ──
@@ -429,18 +479,35 @@ io.on('connection', (socket) => {
   // ── Checkpoints ──
   socket.on('checkpoint:save', ({ label }) => {
     const roomId = socket.data.roomId
-    if (!roomId) return
+    if (!roomId) {
+      socket.emit('checkpoint:error', { message: 'Room session not found' })
+      return
+    }
 
     const roomData = activeRooms.get(roomId)
-    if (!roomData) return
+    if (!roomData) {
+      socket.emit('checkpoint:error', { message: 'Active room document not found' })
+      return
+    }
 
-    const id = uuidv4()
-    const snapshot = Y.encodeStateAsUpdate(roomData.ydoc)
-    saveCheckpoint(id, roomId, Buffer.from(snapshot), label || 'Manual save', socket.data.username)
+    try {
+      const id = uuidv4()
+      const snapshot = Y.encodeStateAsUpdate(roomData.ydoc)
+      const authorName = socket.data.username || 'Anonymous'
+      const saveLabel = (label && label.trim()) ? label.trim() : 'Manual save'
 
-    io.to(roomId).emit('checkpoint:saved', {
-      id, label: label || 'Manual save', author: socket.data.username, created_at: new Date().toISOString(),
-    })
+      saveCheckpoint(id, roomId, Buffer.from(snapshot), saveLabel, authorName)
+
+      io.to(roomId).emit('checkpoint:saved', {
+        id,
+        label: saveLabel,
+        author: authorName,
+        created_at: new Date().toISOString(),
+      })
+    } catch (err) {
+      console.error('Failed to save checkpoint:', err)
+      socket.emit('checkpoint:error', { message: 'Failed to create save point snapshot' })
+    }
   })
 
   socket.on('checkpoint:list', ({ roomId }) => {
@@ -467,7 +534,29 @@ io.on('connection', (socket) => {
 
     const roomData = activeRooms.get(roomId)
     if (roomData) {
-      Y.applyUpdate(roomData.ydoc, new Uint8Array(snapshot))
+      const tempDoc = new Y.Doc()
+      Y.applyUpdate(tempDoc, new Uint8Array(snapshot))
+
+      roomData.ydoc.transact(() => {
+        // 1. Revert file tree
+        const currentFileTree = roomData.ydoc.getArray('fileTree')
+        currentFileTree.delete(0, currentFileTree.length)
+        currentFileTree.push(tempDoc.getArray('fileTree').toArray())
+
+        // 2. Revert files
+        const currentFiles = roomData.ydoc.getMap('files')
+        for (const key of Array.from(currentFiles.keys())) {
+          currentFiles.delete(key)
+        }
+        const tempFiles = tempDoc.getMap('files')
+        for (const [key, yText] of tempFiles.entries()) {
+          const newText = new Y.Text(yText.toString())
+          currentFiles.set(key, newText)
+        }
+        
+        // Note: we purposely do NOT revert metadata (like roomMode) or chat history.
+      })
+
       io.to(roomId).emit('checkpoint:restored', { checkpointId })
     }
   })
@@ -550,6 +639,77 @@ app.get('/api/rooms/:roomId', (req, res) => {
     createdAt: room.created_at,
     lastActive: room.last_active,
   })
+})
+
+// Embed rate limit check
+const embedLimiter = rateLimit({ windowMs: 60 * 1000, max: 100, standardHeaders: true, legacyHeaders: false })
+app.get('/api/rooms/:roomId/embed', embedLimiter, (req, res) => {
+  res.json({ success: true })
+})
+
+// Fork a room
+app.post('/api/rooms/:roomId/fork', async (req, res) => {
+  const sourceRoomId = req.params.roomId
+  const sourceRoom = activeRooms.get(sourceRoomId)
+  if (!sourceRoom) return res.status(404).json({ error: 'Room not active' })
+
+  const newRoomId = `${sourceRoomId}-fork-${Math.random().toString(36).substring(2,6)}`
+  
+  const newYdoc = new Y.Doc()
+  const sourceFileTree = sourceRoom.ydoc.getArray('fileTree')
+  const sourceFiles = sourceRoom.ydoc.getMap('files')
+
+  newYdoc.transact(() => {
+    const newFileTree = newYdoc.getArray('fileTree')
+    const newFiles = newYdoc.getMap('files')
+
+    newFileTree.push(sourceFileTree.toArray())
+
+    sourceFileTree.toArray().forEach(item => {
+      if (item.type === 'file') {
+        const yTextSource = sourceFiles.get(item.id)
+        if (yTextSource) {
+          const yTextNew = new Y.Text(yTextSource.toString())
+          newFiles.set(item.id, yTextNew)
+        }
+      }
+    })
+    
+    const sourceMeta = sourceRoom.ydoc.getMap('metadata')
+    const newMeta = newYdoc.getMap('metadata')
+    newMeta.set('roomMode', sourceMeta.get('roomMode') || 'pairing')
+    newMeta.set('forkedFrom', sourceRoomId)
+    newMeta.set('initialized', true)
+  })
+
+  const dbRoom = getRoom(sourceRoomId)
+  upsertRoom(newRoomId, {
+    name: dbRoom ? `${dbRoom.name} (Fork)` : newRoomId,
+    password_hash: dbRoom?.password_hash,
+    max_participants: dbRoom?.max_participants || 10,
+    default_language: dbRoom?.default_language || 'javascript',
+  })
+
+  const update = Y.encodeStateAsUpdate(newYdoc)
+  saveSnapshot(newRoomId, Buffer.from(update))
+
+  // Broadcast to room that a fork was created
+  const { username } = req.body
+  io.to(sourceRoomId).emit('fork:created', { newRoomId, byUsername: username })
+
+  res.json({ newRoomId })
+})
+
+// Get user sessions
+app.get('/api/users/:username/sessions', (req, res) => {
+  const { username } = req.params
+  if (!username) return res.status(400).json({ error: 'Username required' })
+  try {
+    const sessions = getUserSessions(username)
+    res.json({ sessions })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
 })
 
 // Code execution proxy

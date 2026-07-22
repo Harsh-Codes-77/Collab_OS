@@ -1,34 +1,77 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useRoom } from '../context/RoomContext'
+import { useToast } from './Toast'
 import { History, RotateCcw, Tag, Clock, User, X, Loader2 } from 'lucide-react'
 
 export default function HistoryPanel({ isOpen, onClose }) {
   const { mainSocket, roomId } = useRoom()
+  const { addToast } = useToast()
   const [checkpoints, setCheckpoints] = useState([])
   const [saving, setSaving] = useState(false)
   const [label, setLabel] = useState('')
 
+  const saveTimerRef = useRef(null)
+
   useEffect(() => {
     if (!mainSocket || !isOpen) return
     mainSocket.emit('checkpoint:list', { roomId })
+
     const handleList = ({ checkpoints: cp }) => setCheckpoints(cp || [])
-    const handleSaved = (cp) => { setCheckpoints(prev => [cp, ...prev]); setSaving(false); setLabel('') }
+    const handleSaved = (cp) => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+      setCheckpoints(prev => [cp, ...prev.filter(item => item.id !== cp.id)])
+      setSaving(false)
+      setLabel('')
+      addToast(`Save point "${cp.label}" created`, 'success')
+    }
+    const handleError = ({ message }) => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+      setSaving(false)
+      addToast(message || 'Failed to create save point', 'error')
+    }
+
     mainSocket.on('checkpoint:list', handleList)
     mainSocket.on('checkpoint:saved', handleSaved)
-    return () => { mainSocket.off('checkpoint:list', handleList); mainSocket.off('checkpoint:saved', handleSaved) }
-  }, [mainSocket, roomId, isOpen])
+    mainSocket.on('checkpoint:error', handleError)
+
+    return () => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+      mainSocket.off('checkpoint:list', handleList)
+      mainSocket.off('checkpoint:saved', handleSaved)
+      mainSocket.off('checkpoint:error', handleError)
+    }
+  }, [mainSocket, roomId, isOpen, addToast])
 
   const handleSave = useCallback(() => {
-    if (!mainSocket || saving) return
+    if (saving) return
+    if (!mainSocket || !mainSocket.connected) {
+      addToast('Connection lost. Please wait a moment and try again.', 'error')
+      return
+    }
     setSaving(true)
     mainSocket.emit('checkpoint:save', { label: label.trim() || 'Manual save' })
-  }, [mainSocket, saving, label])
+
+    // Safety timeout (5 seconds) to reset button if server response is missed
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+    saveTimerRef.current = setTimeout(() => {
+      setSaving(prev => {
+        if (prev) {
+          addToast('Save point creation timed out. Please try again.', 'error')
+          return false
+        }
+        return false
+      })
+    }, 5000)
+  }, [mainSocket, saving, label, addToast])
 
   const handleRestore = useCallback((id) => {
-    if (!mainSocket) return
-    if (!confirm('Restore? This overwrites current workspace for all users.')) return
+    if (!mainSocket || !mainSocket.connected) {
+      addToast('Connection lost. Cannot restore checkpoint right now.', 'error')
+      return
+    }
+    if (!confirm('Restore this save point? This will overwrite the current workspace for all participants.')) return
     mainSocket.emit('checkpoint:restore', { checkpointId: id })
-  }, [mainSocket])
+  }, [mainSocket, addToast])
 
   if (!isOpen) return null
 

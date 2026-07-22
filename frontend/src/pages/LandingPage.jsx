@@ -32,6 +32,7 @@ export default function LandingPage() {
   const navigate = useNavigate()
   const containerRef = useRef(null)
   const [roomIdFromUrl] = useState(() => new URLSearchParams(window.location.search).get('room') || '')
+  const [savedUsername] = useState(() => localStorage.getItem('collabos-username') || '')
 
   // Lenis smooth scroll
   useEffect(() => {
@@ -80,9 +81,10 @@ export default function LandingPage() {
     const username = fd.get('username')?.trim()
     const roomInput = fd.get('room')?.trim()
     const room = roomInput || Math.random().toString(36).substring(2, 9)
+    const mode = fd.get('mode') || 'pairing'
     if (!username) return
     localStorage.setItem('collabos-username', username)
-    navigate(`/room/${encodeURIComponent(room)}?username=${encodeURIComponent(username)}`)
+    navigate(`/room/${encodeURIComponent(room)}?username=${encodeURIComponent(username)}&mode=${mode}`)
   }
 
   const scrollTo = (id) => {
@@ -109,6 +111,12 @@ export default function LandingPage() {
               {l.label}
             </button>
           ))}
+          {savedUsername && (
+            <button onClick={() => navigate('/dashboard')} className="cursor-pointer bg-transparent border-none flex items-center gap-1.5" style={{ fontSize: '13px', color: 'var(--color-accent)', fontFamily: 'var(--font-ui)', fontWeight: 500 }}>
+              <History size={13} />
+              My Sessions
+            </button>
+          )}
           <a href="https://github.com/Harsh-Codes-77/Collab_OS" target="_blank" rel="noopener noreferrer" className="flex items-center justify-center w-8 h-8 rounded-md" style={{ border: '1px solid var(--color-border)', color: 'var(--color-text-4)' }}>
             <Github size={15} />
           </a>
@@ -145,10 +153,15 @@ export default function LandingPage() {
             </p>
 
             {/* CTAs */}
-            <div className="hero-ctas flex items-center gap-3 mt-8 opacity-0">
+            <div className="hero-ctas flex flex-wrap items-center gap-3 mt-8 opacity-0">
               <button onClick={() => document.getElementById('username-input')?.focus()} className="flex items-center gap-2 px-5 py-2.5 rounded-md cursor-pointer" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px', fontWeight: 600, fontFamily: 'var(--font-ui)', border: 'none' }}>
                 Get Started <ArrowRight size={14} />
               </button>
+              {savedUsername && (
+                <button onClick={() => navigate('/dashboard')} className="flex items-center gap-2 px-5 py-2.5 rounded-md cursor-pointer" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '13px', fontWeight: 500, fontFamily: 'var(--font-ui)' }}>
+                  <History size={14} style={{ color: 'var(--color-text-3)' }} /> My Sessions
+                </button>
+              )}
               <a href="https://github.com/Harsh-Codes-77/Collab_OS" target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 px-5 py-2.5 rounded-md cursor-pointer" style={{ border: '1px solid var(--color-border-hover)', color: 'var(--color-text-4)', fontSize: '13px', fontWeight: 500, fontFamily: 'var(--font-ui)', background: 'transparent', textDecoration: 'none' }}>
                 <Github size={14} /> View on GitHub
               </a>
@@ -176,6 +189,14 @@ export default function LandingPage() {
                 <div className="space-y-1.5">
                   <label htmlFor="room-input" className="eyebrow" style={{ fontSize: '11px' }}>Room ID <span style={{ color: 'var(--color-text-3)', fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>— optional</span></label>
                   <input id="room-input" type="text" name="room" defaultValue={roomIdFromUrl} autoComplete="off" placeholder="Leave empty for a new room" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }} onFocus={e => e.target.style.borderColor = 'var(--color-accent-border)'} onBlur={e => e.target.style.borderColor = 'rgba(255,255,255,0.08)'} />
+                </div>
+                <div className="space-y-1.5">
+                  <label htmlFor="mode-select" className="eyebrow" style={{ fontSize: '11px' }}>Room Mode</label>
+                  <select id="mode-select" name="mode" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }}>
+                    <option value="pairing">Pairing (Equal access)</option>
+                    <option value="teaching">Teaching (Broadcast & Read-only)</option>
+                    <option value="interview">Interview (Notes & Restrictions)</option>
+                  </select>
                 </div>
                 <button type="submit" className="w-full py-2.5 rounded-md font-semibold flex items-center justify-center gap-2 cursor-pointer" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px', fontFamily: 'var(--font-ui)', border: 'none' }} onMouseDown={e => { e.currentTarget.style.transform = 'scale(0.97)' }} onMouseUp={e => { e.currentTarget.style.transform = 'scale(1)' }} onMouseLeave={e => { e.currentTarget.style.transform = 'scale(1)' }}>
                   Enter Workspace <ArrowRight size={14} />

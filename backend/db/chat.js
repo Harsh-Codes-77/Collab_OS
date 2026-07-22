@@ -18,7 +18,7 @@ export function saveMessage(roomId, username, message, userColor = null) {
 export function loadMessages(roomId, limit = 100) {
   const db = getDb()
   return db.prepare(`
-    SELECT id, username, message, user_color, created_at
+    SELECT id, username, message, user_color, created_at || 'Z' as created_at
     FROM chat_messages
     WHERE room_id = ?
     ORDER BY created_at ASC

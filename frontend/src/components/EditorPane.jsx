@@ -11,16 +11,46 @@ import cssPlugin from 'prettier/plugins/postcss'
 import markdownPlugin from 'prettier/plugins/markdown'
 
 export default function EditorPane() {
-  const { activeFileId, files, getFileContent, provider } = useRoom()
+  const { activeFileId, files, getFileContent, provider, followingId, setFollowingId, userName, isHost, modeConfig, yMeta } = useRoom()
   const editorRef = useRef(null)
   const bindingRef = useRef(null)
   const [editorReady, setEditorReady] = useState(false)
   const [isEmpty, setIsEmpty] = useState(true)
+  const [showHeatmap, setShowHeatmap] = useState(false)
+  
+  const showHeatmapRef = useRef(showHeatmap)
+  useEffect(() => { showHeatmapRef.current = showHeatmap }, [showHeatmap])
+
+  // Need a ref to trigger re-decorations when heatmap is toggled
+  const updateDecorationsRef = useRef(null)
+  useEffect(() => {
+    if (updateDecorationsRef.current) updateDecorationsRef.current()
+  }, [showHeatmap])
 
   const activeFile = files.find(f => f.id === activeFileId)
   const language = activeFile?.language || 'plaintext'
 
-  const handleMount = useCallback((editor) => {
+  // Refs for event handlers
+  const isHostRef = useRef(isHost)
+  const modeConfigRef = useRef(modeConfig)
+  useEffect(() => { isHostRef.current = isHost }, [isHost])
+  useEffect(() => { modeConfigRef.current = modeConfig }, [modeConfig])
+
+  // Track explicit write access from yMeta for Teaching mode
+  const [hasExplicitWrite, setHasExplicitWrite] = useState(false)
+  useEffect(() => {
+    if (!provider || !provider.awareness.clientID) return
+    const updateWriteAccess = () => {
+      setHasExplicitWrite(yMeta.get(`write_access_${provider.awareness.clientID}`) === true)
+    }
+    updateWriteAccess()
+    yMeta.observe(updateWriteAccess)
+    return () => yMeta.unobserve(updateWriteAccess)
+  }, [yMeta, provider])
+
+  const isReadOnly = modeConfig.defaultWriteAccess === false ? (!isHost && !hasExplicitWrite) : false
+
+  const handleMount = useCallback((editor, monacoInstance) => {
     editorRef.current = editor
     setEditorReady(true)
     setIsEmpty(editor.getModel()?.getValue() === '')
@@ -29,30 +59,71 @@ export default function EditorPane() {
       window.dispatchEvent(new CustomEvent('collabos-cursor', {
         detail: { line: e.position.lineNumber, column: e.position.column }
       }))
+      
+      if (provider && provider.awareness) {
+        const state = provider.awareness.getLocalState()
+        provider.awareness.setLocalStateField('user', {
+          ...state?.user,
+          lastActivity: Date.now(),
+          status: state?.user?.status === 'away' ? 'idle' : (state?.user?.status || 'idle')
+        })
+      }
+    })
+
+    editor.onKeyDown((e) => {
+      if (!isHostRef.current && modeConfigRef.current.pasteBlocking) {
+        // Block paste (Cmd/Ctrl + V)
+        if (e.keyCode === monacoInstance.KeyCode.KeyV && (e.ctrlKey || e.metaKey)) {
+          e.preventDefault()
+          e.stopPropagation()
+          // Optionally trigger a toast
+          window.dispatchEvent(new CustomEvent('toast', { detail: { message: 'Pasting is disabled in Interview mode', type: 'error' } }))
+        }
+      }
     })
 
     let typingTimeout
     editor.onDidChangeModelContent(() => {
       setIsEmpty(editor.getModel()?.getValue() === '')
       if (provider && provider.awareness) {
-        const currentState = provider.awareness.getLocalState()
-        if (!currentState?.user?.typing) {
-          provider.awareness.setLocalStateField('user', {
-            ...currentState.user,
-            typing: true
-          })
-        }
+        const state = provider.awareness.getLocalState()
+        provider.awareness.setLocalStateField('user', {
+          ...state?.user,
+          status: 'typing',
+          lastActivity: Date.now(),
+          handRaised: false // auto-clear on activity
+        })
+        
         clearTimeout(typingTimeout)
         typingTimeout = setTimeout(() => {
-          const state = provider.awareness.getLocalState()
-          if (state && state.user) {
+          const currentState = provider.awareness.getLocalState()
+          if (currentState && currentState.user) {
             provider.awareness.setLocalStateField('user', {
-              ...state.user,
-              typing: false
+              ...currentState.user,
+              status: 'idle'
             })
           }
         }, 1500)
       }
+    })
+
+    let scrollTimeout
+    editor.onDidScrollChange(() => {
+      clearTimeout(scrollTimeout)
+      scrollTimeout = setTimeout(() => {
+        if (provider && provider.awareness) {
+          const state = provider.awareness.getLocalState()
+          const visibleRanges = editor.getVisibleRanges()
+          if (visibleRanges.length > 0) {
+            const range = visibleRanges[0]
+            provider.awareness.setLocalStateField('user', {
+              ...state?.user,
+              viewport: [range.startLineNumber, range.endLineNumber],
+              lastActivity: Date.now()
+            })
+          }
+        }
+      }, 150)
     })
 
     // Format on save (Cmd/Ctrl + S)
@@ -152,6 +223,114 @@ export default function EditorPane() {
           provider.awareness
         )
         bindingRef.current = binding
+
+        let decorationsCollection = null
+        if (window.monaco) {
+          decorationsCollection = editor.createDecorationsCollection()
+        }
+
+        const updateDecorations = () => {
+          if (!decorationsCollection || !yText.doc || !editorRef.current) return
+          const delta = yText.toDelta()
+          const decorations = []
+          const now = Date.now()
+          
+          let currentLine = 1
+          let currentCol = 1
+          const lineMap = new Map()
+          
+          delta.forEach(op => {
+            if (typeof op.insert === 'string') {
+              const parts = op.insert.split('\n')
+              const author = op.attributes?.author
+              const time = op.attributes?.time
+              
+              for (let i = 0; i < parts.length; i++) {
+                if (i > 0) {
+                  currentLine++
+                  currentCol = 1
+                }
+                const text = parts[i]
+                if (text.length > 0) {
+                  if (author || time) {
+                    if (!lineMap.has(currentLine)) lineMap.set(currentLine, { authors: new Set(), maxTime: 0 })
+                    const l = lineMap.get(currentLine)
+                    if (author) l.authors.add(author)
+                    if (time) l.maxTime = Math.max(l.maxTime, time)
+                  }
+                  
+                  if (showHeatmapRef.current && time) {
+                    const age = now - time
+                    // heat index from 10 (recent) down to 2 (old, e.g. > 1 hour)
+                    const opacityIndex = Math.max(2, Math.floor(10 - (age / (3600000 / 8)))) 
+                    decorations.push({
+                      range: new window.monaco.Range(currentLine, currentCol, currentLine, currentCol + text.length),
+                      options: { inlineClassName: `heatmap-${opacityIndex}` }
+                    })
+                  }
+                  currentCol += text.length
+                }
+              }
+            }
+          })
+          
+          lineMap.forEach((data, lineIdx) => {
+            const authorsStr = Array.from(data.authors).join(', ')
+            const age = now - data.maxTime
+            let timeStr = ''
+            if (age < 60000) timeStr = `${Math.floor(age/1000)}s ago`
+            else if (age < 3600000) timeStr = `${Math.floor(age/60000)}m ago`
+            else if (age < 86400000) timeStr = `${Math.floor(age/3600000)}h ago`
+            else timeStr = `${Math.floor(age/86400000)}d ago`
+            
+            decorations.push({
+              range: new window.monaco.Range(lineIdx, 1, lineIdx, 1),
+              options: {
+                isWholeLine: false,
+                glyphMarginClassName: 'blame-glyph',
+                glyphMarginHoverMessage: { value: `**${authorsStr}** • ${timeStr}` }
+              }
+            })
+          })
+          
+          decorationsCollection.set(decorations)
+        }
+
+        updateDecorationsRef.current = updateDecorations
+
+        const observeFn = (event, transaction) => {
+          if (transaction.local) {
+            let offset = 0
+            event.changes.delta.forEach(op => {
+              if (op.retain) offset += op.retain
+              if (op.insert) {
+                const len = typeof op.insert === 'string' ? op.insert.length : 1
+                const currentOffset = offset
+                setTimeout(() => {
+                  if (yText.doc) {
+                    yText.format(currentOffset, len, { author: userName, time: Date.now() })
+                  }
+                }, 0)
+                offset += len
+              }
+            })
+          }
+          updateDecorations()
+        }
+        
+        yText.observe(observeFn)
+        updateDecorations()
+
+        // Refresh relative times and heatmap every 10 seconds
+        const intervalId = setInterval(updateDecorations, 10000)
+
+        // Store cleanup to execute on unmount
+        bindingRef.current._cleanupBlame = () => {
+          yText.unobserve(observeFn)
+          clearInterval(intervalId)
+          updateDecorationsRef.current = null
+        }
+
       } catch (err) {
         console.error('MonacoBinding failed:', err)
       }
@@ -160,11 +339,12 @@ export default function EditorPane() {
     return () => {
       clearTimeout(timer)
       if (bindingRef.current) {
+        if (bindingRef.current._cleanupBlame) bindingRef.current._cleanupBlame()
         bindingRef.current.destroy()
         bindingRef.current = null
       }
     }
-  }, [activeFileId, editorReady, provider, getFileContent, language])
+  }, [activeFileId, editorReady, provider, getFileContent, language, userName])
 
   // Track awareness states for cursors
   const [awarenessStates, setAwarenessStates] = useState(new Map())
@@ -182,6 +362,46 @@ export default function EditorPane() {
       provider.awareness.off('change', updateAwareness)
     }
   }, [provider])
+
+  // Viewport sync for Follow-me feature
+  useEffect(() => {
+    if (!followingId || !provider || !editorRef.current || !editorReady) return
+
+    const editor = editorRef.current
+    let isAutoScrolling = false
+
+    const handleAwarenessChange = () => {
+      const followedState = provider.awareness.getStates().get(followingId)
+      if (!followedState || !followedState.user) return
+
+      // Sync viewport if in same file
+      if (followedState.user.currentFileId === activeFileId && followedState.user.viewport) {
+        const [startLine] = followedState.user.viewport
+        isAutoScrolling = true
+        if (window.monaco) {
+          editor.revealLineInCenterIfOutsideViewport(startLine, window.monaco.editor.ScrollType.Smooth)
+        }
+        setTimeout(() => { isAutoScrolling = false }, 300)
+      }
+    }
+
+    provider.awareness.on('change', handleAwarenessChange)
+    handleAwarenessChange()
+
+    const scrollDisposable = editor.onMouseWheel(() => {
+      if (!isAutoScrolling) setFollowingId(null)
+    })
+    
+    const keyDisposable = editor.onKeyDown(() => {
+      setFollowingId(null)
+    })
+
+    return () => {
+      provider.awareness.off('change', handleAwarenessChange)
+      scrollDisposable.dispose()
+      keyDisposable.dispose()
+    }
+  }, [followingId, provider, editorReady, activeFileId, setFollowingId])
 
   // Generate dynamic CSS for cursors
   const cursorCss = Array.from(awarenessStates.entries())
@@ -240,6 +460,25 @@ export default function EditorPane() {
     .monaco-editor .current-line-margin {
       background-color: color-mix(in srgb, var(--color-text-7) 15%, transparent);
     }
+    .blame-glyph {
+      border-left: 2px solid var(--color-border);
+      margin-left: 4px;
+      opacity: 0.5;
+      transition: opacity 0.2s;
+    }
+    .blame-glyph:hover {
+      opacity: 1;
+      border-left-color: var(--color-accent);
+    }
+    .heatmap-10 { opacity: 1; }
+    .heatmap-9 { opacity: 0.9; }
+    .heatmap-8 { opacity: 0.8; }
+    .heatmap-7 { opacity: 0.7; }
+    .heatmap-6 { opacity: 0.6; }
+    .heatmap-5 { opacity: 0.5; }
+    .heatmap-4 { opacity: 0.4; }
+    .heatmap-3 { opacity: 0.3; }
+    .heatmap-2 { opacity: 0.2; }
   `
 
   if (!activeFileId) {
@@ -279,6 +518,32 @@ export default function EditorPane() {
         </div>
       )}
 
+      {followingId && (
+        <div 
+          className="absolute top-[20px] left-1/2 -translate-x-1/2 z-50 px-3 py-1.5 rounded-full cursor-pointer shadow-lg flex items-center gap-2 transition-all hover:scale-105 active:scale-95 border"
+          style={{ background: 'var(--color-surface)', borderColor: 'var(--color-accent-border)', color: 'var(--color-text-1)', fontSize: '11px', fontFamily: 'var(--font-ui)', fontWeight: 500 }}
+          onClick={() => setFollowingId(null)}
+        >
+          <div className="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: 'var(--color-accent)' }} />
+          Following {awarenessStates.get(followingId)?.user?.username || 'user'} — click to stop
+        </div>
+      )}
+      
+      {/* Heatmap Toggle */}
+      <button 
+        onClick={() => setShowHeatmap(p => !p)}
+        className="absolute top-[20px] right-[20px] z-50 px-2.5 py-1 rounded-md transition-colors"
+        style={{ 
+          background: showHeatmap ? 'var(--color-accent-muted)' : 'var(--color-surface)', 
+          border: `1px solid ${showHeatmap ? 'var(--color-accent-border)' : 'var(--color-border)'}`,
+          color: showHeatmap ? 'var(--color-accent)' : 'var(--color-text-3)',
+          fontSize: '11px',
+          fontFamily: 'var(--font-ui)'
+        }}
+      >
+        🔥 Heatmap {showHeatmap ? 'On' : 'Off'}
+      </button>
+
       <Editor
         height="100%"
         language={language}
@@ -297,7 +562,9 @@ export default function EditorPane() {
         }}
         onMount={handleMount}
         options={{
+          readOnly: isReadOnly,
           minimap: { enabled: false },
+          glyphMargin: true,
           fontSize: parseInt(localStorage.getItem('collabos-font-size') || '15'),
           fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
           padding: { top: 20 },

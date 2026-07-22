@@ -4,12 +4,14 @@ import { useToast } from './Toast'
 import JSZip from 'jszip'
 import { saveAs } from 'file-saver'
 import { QRCodeSVG } from 'qrcode.react'
-import { Download, Link, QrCode, X, Archive } from 'lucide-react'
+import { Download, Link, QrCode, X, Archive, StopCircle, FileCode } from 'lucide-react'
+import PRExportModal from './PRExportModal'
 
 export default function ExportMenu({ isOpen, onClose }) {
-  const { files, getFileContent, roomId } = useRoom()
+  const { files, getFileContent, roomId, yMeta, mainSocket, isHost, roomMode } = useRoom()
   const { addToast } = useToast()
   const [showQR, setShowQR] = useState(false)
+  const [prModalOpen, setPrModalOpen] = useState(false)
 
   const handleZipDownload = async () => {
     const zip = new JSZip()
@@ -38,6 +40,27 @@ export default function ExportMenu({ isOpen, onClose }) {
     const blob = await zip.generateAsync({ type: 'blob' })
     saveAs(blob, `collabos-${roomId}.zip`)
     addToast('Workspace downloaded as ZIP', 'success')
+    onClose()
+  }
+
+  const handleEndSession = () => {
+    if (!confirm('End session for everyone? This will download a summary and delete the room.')) return
+    
+    let summary = `# CollabOS Session Summary: ${roomId}\n\n`
+    if (yMeta.get('private_notes')) {
+      summary += `## Private Notes\n${yMeta.get('private_notes')}\n\n`
+    }
+    summary += `## Code Snapshot\n`
+    files.filter(f => f.type === 'file').forEach(f => {
+      summary += `### ${f.name}\n\`\`\`\n${getFileContent(f.id)?.toString()}\n\`\`\`\n\n`
+    })
+    
+    const blob = new Blob([summary], { type: 'text/markdown' })
+    saveAs(blob, `session-summary-${roomId}.md`)
+    
+    if (mainSocket) {
+      mainSocket.emit('host:delete-room')
+    }
     onClose()
   }
 
@@ -72,6 +95,25 @@ export default function ExportMenu({ isOpen, onClose }) {
               <div style={{ fontSize: '10px', color: 'var(--color-text-3)' }}>Scan to join on another device</div>
             </div>
           </button>
+          
+          {isHost && (roomMode === 'interview' || roomMode === 'teaching') && (
+            <button onClick={handleEndSession} className="w-full flex items-center gap-2.5 p-2.5 rounded-md cursor-pointer transition-colors" style={{ background: 'var(--color-red-muted, rgba(239,68,68,0.1))', border: '1px solid var(--color-red-border, rgba(239,68,68,0.2))' }} onMouseEnter={e => e.currentTarget.style.borderColor = 'rgba(239,68,68,0.4)'} onMouseLeave={e => e.currentTarget.style.borderColor = 'rgba(239,68,68,0.2)'}>
+              <StopCircle size={15} style={{ color: 'var(--color-red, #ef4444)' }} />
+              <div className="text-left">
+                <div style={{ fontSize: '12px', color: 'var(--color-red, #ef4444)', fontWeight: 500 }}>End Session</div>
+                <div style={{ fontSize: '10px', color: 'var(--color-text-3)' }}>Export summary and close room</div>
+              </div>
+            </button>
+          )}
+
+          <button onClick={() => { setPrModalOpen(true); onClose() }} className="w-full flex items-center gap-2.5 p-2.5 rounded-md cursor-pointer transition-colors" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)' }} onMouseEnter={e => e.currentTarget.style.borderColor = 'var(--color-border-hover)'} onMouseLeave={e => e.currentTarget.style.borderColor = 'rgba(255,255,255,0.08)'}>
+            <FileCode size={15} style={{ color: 'var(--color-text)' }} />
+            <div className="text-left">
+              <div style={{ fontSize: '12px', color: 'var(--color-text)', fontWeight: 500 }}>Export as PR</div>
+              <div style={{ fontSize: '10px', color: 'var(--color-text-3)' }}>Markdown summary with contributors</div>
+            </div>
+          </button>
+
           {showQR && (
             <div className="flex justify-center p-3 rounded-md" style={{ background: 'white' }}>
               <QRCodeSVG value={`${window.location.origin}/?room=${encodeURIComponent(roomId)}`} size={160} bgColor="white" fgColor="#0a0a0a" />
@@ -79,6 +121,7 @@ export default function ExportMenu({ isOpen, onClose }) {
           )}
         </div>
       </div>
+      <PRExportModal isOpen={prModalOpen} onClose={() => setPrModalOpen(false)} />
     </div>
   )
 }

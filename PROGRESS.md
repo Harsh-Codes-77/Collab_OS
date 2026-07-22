@@ -110,3 +110,89 @@
 - [x] Tab bar overhaul (icons, unsaved indicator, animated borders, crossfading)
 - [x] Sidebar animation on load, active file highlight sliding, micro-interactions
 - [x] Bottom bar status row and slide-up console drawer
+
+## M14 (Differentiator) — Presence infrastructure extension
+- [x] Viewport bounds (visible line range) per user, updated on scroll, throttled (~150ms)
+- [x] Idle/active timestamp per user (last keystroke or cursor move)
+- [x] Current activity flag: typing, idle, away (away = no activity > 2 min, browser tab hidden)
+- [x] Acceptance: Devtools awareness inspector (exposed via `window.__AWARENESS__`) shows live-updating viewport/activity state for every connected user
+  - *feat(presence): extended EditorPane to track viewport bounds and typing/idle status; added away detection in RoomContext based on visibility and 2-min inactivity timeout.*
+
+## M15 (Differentiator) — Spotlight / Follow-me
+- [x] Spotlight button on users in sidebar
+- [x] Viewport sync (auto-scroll) when following someone
+- [x] File sync (auto-switch tabs) when following someone
+- [x] Persistent "Following" banner to break out
+- [x] Break out on manual scroll
+- [x] Host can force-spotlight themselves for all participants
+  - *feat(presence): added `followingId` state to RoomContext, file auto-switching, smooth scrolling in EditorPane, and host force-spotlight socket event.*
+
+## M16 (Differentiator) — Ping / raise-hand
+- [x] Any user can ping another user (shows a toast)
+- [x] Flashing document title when pinged while backgrounded
+- [x] Rate limit pings to max 1 per user per 5s (handled server-side)
+- [x] Any user can "raise hand" to self-signal
+- [x] Hand icon visible to all participants in sidebar
+- [x] Hand auto-clears on typing activity
+  - *feat(presence): added `ping:send` and `ping:receive` socket events with server-side rate limits. Extended RoomContext awareness with `handRaised` state and auto-clearing logic on editor typing.*
+
+## M17 (Differentiator) — Live inline blame
+- [x] Track authorship at the Yjs-operation level via Y.Text formatting attributes (author + timestamp)
+- [x] Gutter popover showing author name(s) and relative time of last edit per line
+- [x] Toggle to dim/fade code by "how recently edited" (heatmap-style)
+- [x] Dynamic refresh of relative times and heatmap coloring
+  - *feat(editor): added observer to Y.Text to format local inserts with `author` and `time`. Mapped delta to Monaco decorations for gutter blame icons and inline heatmap fading based on age.*
+
+## M18 (Differentiator) — "While you were away" diff
+- [x] Snapshot state when user transitions to `away` status
+- [x] On returning (if away > 60s), compute files changed, line-count delta, and authors
+- [x] Show compact, dismissable summary panel for changes
+- [x] Click file to jump to Monaco Diff Editor view of what changed
+  - *feat(presence): tracked `awaySnapshot` in RoomContext. Created `AwaySummaryPanel` and `DiffViewer` to present line deltas and full diffs for edits made while idle.*
+
+## M19 (Differentiator) — Room modes
+- [x] Added mode selector to room creation (Pairing, Teaching, Interview)
+- [x] Teaching mode: host broadcasts by default, participants read-only unless explicitly granted write access via sidebar
+- [x] Interview mode: host private notes panel, candidate paste-blocking, session auto-exports summary at end
+- [x] Room settings modal to change mode mid-session
+  - *feat(modes): added `roomMode` to Yjs yMeta. Created `RoomSettingsModal`, `PrivateNotesPanel`, and `ExportMenu` enhancements. Implemented client-side paste-blocking and read-only enforcement.*
+
+## M20 (Differentiator) — Fork a live session
+- [x] Fork button added to room actions sidebar
+- [x] Backend API creates a fresh room, Yjs doc, and copies active file states (no CRDT history)
+- [x] Toast notification prompts other users when a fork is created with an action to join
+- [x] Shows "forked from {room}" reference in the sidebar for forked rooms
+  - *feat(fork): implemented `POST /api/rooms/:roomId/fork` that performs a server-side extraction and initialization of a new Y.Doc. Added `action` parameter to Toast component for interactive notifications.*
+
+## M21 (Differentiator) — Session → PR export
+- [x] Export summary of files changed, contributors list, and line counts based on Yjs attributes
+- [x] Includes resolved comment threads as context (implemented logic to extract `yComments` if available)
+- [x] Output formatted as a PR markdown description in a modal
+- [x] Includes "Copy" and "Download .md" buttons
+- [x] Optional client-side GitHub PAT flow for "Create PR" (opens github.com/new with a toast)
+  - *feat(export): created `PRExportModal` component to dynamically generate markdown by scanning Yjs document delta attributes and `yComments` array. Added option to `ExportMenu`.*
+
+## M22 (Differentiator) — Private scratch pad
+- [x] Per-user, per-room side panel toggled via sidebar action
+- [x] Unsynced Monaco editor instance isolated from Yjs
+- [x] Content is persisted purely to `localStorage` keyed by `roomId` and `userName`
+- [x] Does not consume layout space when closed
+- [x] Basic markdown syntax highlighting applied
+  - *feat(editor): added `ScratchPadPanel` component and integrated it into the right-panel layout in `EditorPage` alongside Chat and History.*
+
+## M23 (Differentiator) — Cross-room history dashboard
+- [x] Create `room_participants` table in SQLite to track user sessions per room (roomId, username, role, last_joined).
+- [x] Add `/api/users/:username/sessions` endpoint to fetch the sessions history along with participant count and last active timestamps.
+- [x] Build `DashboardPage` ("My Sessions") to display historical sessions.
+- [x] Add search/filter by room name or ID.
+- [x] Add "My Sessions" link to the Landing Page navbar and hero section if the user has an active identity.
+  - *feat(dashboard): implemented `room_participants` tracking on room join, built the `/dashboard` route with `DashboardPage.jsx`, and linked it directly from the `LandingPage` for easy access.*
+
+## M24 (Differentiator) — Embeddable public room
+- [x] Room setting (host-controlled): "Public embed" toggle added to `RoomSettingsModal`.
+- [x] `publicEmbedEnabled` synced via Yjs metadata.
+- [x] Created `EmbedPage.jsx` for a minimal, read-only view of the room's current file state (removes sidebar, user list, sized responsively).
+- [x] Automatically invalidates and disables view immediately if the host revokes access.
+- [x] Rate-limit endpoint `GET /api/rooms/:roomId/embed` checks usage separately from other requests.
+- [x] Reused `y-socket.io` provider, read-only awareness, and Yjs file/tab states.
+  - *feat(embed): implemented isolated, iframe-friendly `/embed/:roomId` route and corresponding security toggles in Room Context.*
