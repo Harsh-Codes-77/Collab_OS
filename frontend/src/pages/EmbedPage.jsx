@@ -12,13 +12,14 @@ export default function EmbedPage() {
   const [provider, setProvider] = useState(null)
   const [files, setFiles] = useState([])
   const [activeFileId, setActiveFileId] = useState(null)
-  const [publicEmbedEnabled, setPublicEmbedEnabled] = useState(null) // null = loading
-  
+  const [publicEmbedEnabled, setPublicEmbedEnabled] = useState(null) // null = loading, true, false, 'error'
+  const [editorReady, setEditorReady] = useState(false)
+
   const ydoc = useRef(new Y.Doc()).current
   const yMeta = useRef(ydoc.getMap('metadata')).current
   const yFileTree = useRef(ydoc.getArray('fileTree')).current
   const yFiles = useRef(ydoc.getMap('files')).current
-  
+
   const editorContainerRef = useRef(null)
   const editorRef = useRef(null)
   const bindingRef = useRef(null)
@@ -31,29 +32,33 @@ export default function EmbedPage() {
 
     const connect = async () => {
       try {
-        const res = await fetch(`${BACKEND_URL}/api/rooms/${roomId}/embed`)
+        const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/embed`)
+        if (res.status === 403 || res.status === 404) {
+          if (active) setPublicEmbedEnabled(false)
+          return
+        }
         if (!res.ok) {
-          if (res.status === 429) throw new Error('Rate limit exceeded. Please try again later.')
           throw new Error('Failed to load embed')
         }
-      } catch (err) {
+      } catch {
         if (active) setPublicEmbedEnabled('error')
         return
       }
 
       if (!active) return
 
-      // 1. Connect Yjs
       newProvider = new SocketIOProvider(
         BACKEND_URL,
         roomId,
         ydoc,
-        { autoConnect: true }
+        {
+          autoConnect: true,
+          auth: { isEmbed: true, roomId },
+        }
       )
 
-      // Read-only awareness
       newProvider.awareness.setLocalStateField('user', {
-        username: `embed-${Math.random().toString(36).substring(2,6)}`,
+        username: `embed-${Math.random().toString(36).substring(2, 6)}`,
         status: 'idle',
         isEmbed: true,
       })
@@ -67,6 +72,7 @@ export default function EmbedPage() {
       }
       newProvider.awareness.on('change', updateUsersFn)
       setProvider(newProvider)
+      setPublicEmbedEnabled(true)
     }
 
     connect()
@@ -81,17 +87,16 @@ export default function EmbedPage() {
   }, [roomId, ydoc])
 
   useEffect(() => {
-    // 2. Sync Meta
     const updateMeta = () => {
-      setPublicEmbedEnabled(!!yMeta.get('publicEmbedEnabled'))
+      const val = yMeta.get('publicEmbedEnabled')
+      if (val === false) setPublicEmbedEnabled(false)
+      else if (val === true) setPublicEmbedEnabled(true)
     }
-    updateMeta()
     yMeta.observe(updateMeta)
     return () => yMeta.unobserve(updateMeta)
   }, [yMeta])
 
   useEffect(() => {
-    // 3. Sync Files
     const updateFiles = () => {
       const fileArr = yFileTree.toArray().filter(f => f.type === 'file')
       setFiles(fileArr)
@@ -109,9 +114,9 @@ export default function EmbedPage() {
     return () => yFileTree.unobserve(updateFiles)
   }, [yFileTree])
 
-  // Editor setup
+  // Editor setup once publicEmbedEnabled === true
   useEffect(() => {
-    if (publicEmbedEnabled === false) return
+    if (publicEmbedEnabled !== true) return
     if (!editorContainerRef.current) return
 
     const editor = monaco.editor.create(editorContainerRef.current, {
@@ -125,16 +130,18 @@ export default function EmbedPage() {
       automaticLayout: true,
     })
     editorRef.current = editor
+    setEditorReady(true)
 
     return () => {
+      setEditorReady(false)
       editor.dispose()
       editorRef.current = null
     }
   }, [publicEmbedEnabled])
 
-  // Bind active file
+  // Bind active file once editor is mounted & ready
   useEffect(() => {
-    if (publicEmbedEnabled === false) return
+    if (publicEmbedEnabled !== true || !editorReady) return
     if (!activeFileId || !editorRef.current) return
 
     let yText = yFiles.get(activeFileId)
@@ -142,13 +149,15 @@ export default function EmbedPage() {
       yText = ydoc.getText(`file-${activeFileId}`)
     }
 
+    let cancelled = false
     import('y-monaco').then(({ MonacoBinding }) => {
+      if (cancelled || !editorRef.current) return
       if (bindingRef.current) {
         bindingRef.current.destroy()
       }
       const activeFile = files.find(f => f.id === activeFileId)
       const language = activeFile?.language || 'plaintext'
-      
+
       const model = editorRef.current.getModel()
       if (model) {
         monaco.editor.setModelLanguage(model, language)
@@ -166,40 +175,16 @@ export default function EmbedPage() {
     })
 
     return () => {
+      cancelled = true
       if (bindingRef.current) {
         bindingRef.current.destroy()
         bindingRef.current = null
       }
     }
-  }, [activeFileId, files, provider, yFiles, ydoc, publicEmbedEnabled])
-
-  // Spotlight Follow (M15)
-  useEffect(() => {
-    if (!provider || publicEmbedEnabled === false) return
-    
-    // We follow whoever is broadcasting (the host in teaching mode, or anyone who is spotlighting)
-    // To make it simple, we just follow the first user who has a viewport set if teaching mode?
-    // M15 follow-me sets `followingId` in RoomContext. Here we automatically follow the host if teaching, 
-    // or we just follow the most recently active user. But let's just keep it static read-only unless we want to fully implement M15 tracking.
-    // The prompt: "(or optionally live-follow via M15)" -> "optionally" means we can skip or do it simply. 
-    // Let's just track the first user's file.
-    const handleAwarenessChange = () => {
-      const states = Array.from(provider.awareness.getStates().entries())
-      const broadcaster = states.find(([_, state]) => state.user && state.user.currentFileId && !state.user.isEmbed)
-      if (broadcaster && broadcaster[1].user.currentFileId) {
-        const fileId = broadcaster[1].user.currentFileId
-        if (fileId !== activeFileId && files.some(f => f.id === fileId)) {
-          // Un-comment to auto-follow files:
-          // setActiveFileId(fileId)
-        }
-      }
-    }
-    provider.awareness.on('change', handleAwarenessChange)
-    return () => provider.awareness.off('change', handleAwarenessChange)
-  }, [provider, activeFileId, files, publicEmbedEnabled])
+  }, [activeFileId, files, provider, yFiles, ydoc, publicEmbedEnabled, editorReady])
 
   if (publicEmbedEnabled === null) {
-    return <div className="flex items-center justify-center min-h-screen bg-black text-white text-sm">Loading...</div>
+    return <div className="flex items-center justify-center min-h-screen bg-black text-white text-sm">Loading embed...</div>
   }
 
   if (publicEmbedEnabled === 'error') {
@@ -218,21 +203,20 @@ export default function EmbedPage() {
           <Code2 size={24} style={{ color: 'var(--color-text-3)' }} />
         </div>
         <h2 style={{ fontSize: '16px', fontWeight: 600, color: 'var(--color-text)' }}>Embed Disabled</h2>
-        <p style={{ fontSize: '13px', color: 'var(--color-text-3)', marginTop: '8px' }}>The host has revoked public access to this room.</p>
+        <p style={{ fontSize: '13px', color: 'var(--color-text-3)', marginTop: '8px' }}>This room does not exist or public embedding is disabled by the host.</p>
       </div>
     )
   }
 
   return (
     <div className="w-full h-screen flex flex-col overflow-hidden" style={{ background: 'var(--color-bg)', color: 'var(--color-text)' }}>
-      {/* Minimal File Tab Bar */}
       <div className="flex items-center flex-nowrap overflow-x-auto shrink-0 no-scrollbar" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)', height: '40px' }}>
         {files.map(f => (
           <button
             key={f.id}
             onClick={() => setActiveFileId(f.id)}
-            className="flex items-center gap-2 px-4 h-full shrink-0 border-r transition-colors"
-            style={{ 
+            className="flex items-center gap-2 px-4 h-full shrink-0 border-r transition-colors cursor-pointer"
+            style={{
               background: activeFileId === f.id ? 'var(--color-bg)' : 'transparent',
               borderColor: 'var(--color-border)',
               color: activeFileId === f.id ? 'var(--color-text)' : 'var(--color-text-3)',
@@ -244,16 +228,14 @@ export default function EmbedPage() {
           </button>
         ))}
       </div>
-      
-      {/* Monaco Editor */}
+
       <div className="flex-1 relative w-full h-full">
         <div ref={editorContainerRef} className="absolute inset-0" />
       </div>
-      
-      {/* Minimal Footer (branding / users) */}
+
       <div className="flex items-center justify-between px-3 h-7 shrink-0" style={{ background: 'var(--color-surface)', borderTop: '1px solid var(--color-border)', fontSize: '10px', color: 'var(--color-text-4)' }}>
         <div className="flex items-center gap-1.5 font-semibold">
-          <Code2 size={10} style={{ color: 'var(--color-accent)' }} /> CollabOS Embed
+          <Code2 size={10} style={{ color: 'var(--color-accent)' }} /> CollabOS Embed (Read-Only)
         </div>
         <div className="flex items-center gap-3">
           <div className="flex items-center gap-1.5">

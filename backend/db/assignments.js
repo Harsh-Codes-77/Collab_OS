@@ -1,0 +1,129 @@
+import { getDb } from './index.js'
+import { v4 as uuidv4 } from 'uuid'
+
+export function listAssignments(roomId, username = null, isHost = false) {
+  const db = getDb()
+  const items = db.prepare(`
+    SELECT *, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as created_at_iso
+    FROM assignments
+    WHERE room_id = ?
+    ORDER BY created_at DESC
+  `).all(roomId).map(a => ({ ...a, created_at: a.created_at_iso }))
+
+  const submissions = isHost
+    ? db.prepare(`
+        SELECT *,
+               strftime('%Y-%m-%dT%H:%M:%SZ', submitted_at) as submitted_at_iso,
+               strftime('%Y-%m-%dT%H:%M:%SZ', graded_at) as graded_at_iso
+        FROM assignment_submissions
+        WHERE room_id = ?
+        ORDER BY submitted_at DESC
+      `).all(roomId).map(s => ({
+        ...s,
+        submitted_at: s.submitted_at_iso,
+        graded_at: s.graded_at_iso,
+        files: safeParseJson(s.files_json, []),
+      }))
+    : (username
+        ? db.prepare(`
+            SELECT *,
+                   strftime('%Y-%m-%dT%H:%M:%SZ', submitted_at) as submitted_at_iso,
+                   strftime('%Y-%m-%dT%H:%M:%SZ', graded_at) as graded_at_iso
+            FROM assignment_submissions
+            WHERE room_id = ? AND username = ?
+          `).all(roomId, username).map(s => ({
+            ...s,
+            submitted_at: s.submitted_at_iso,
+            graded_at: s.graded_at_iso,
+            files: safeParseJson(s.files_json, []),
+          }))
+        : [])
+
+  return { assignments: items, submissions }
+}
+
+export function upsertAssignment(roomId, data) {
+  const db = getDb()
+  const existing = data.id ? db.prepare('SELECT room_id FROM assignments WHERE id = ?').get(data.id) : null
+  const id = (!data.id || (existing && existing.room_id !== roomId)) ? uuidv4() : data.id
+
+  db.prepare(`
+    INSERT INTO assignments (id, room_id, title, description, language, starter_code, attachment_name, attachment_text, max_points, due_at, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET
+      title = excluded.title,
+      description = excluded.description,
+      language = excluded.language,
+      starter_code = excluded.starter_code,
+      attachment_name = CASE WHEN excluded.attachment_name != '' THEN excluded.attachment_name ELSE assignments.attachment_name END,
+      attachment_text = CASE WHEN excluded.attachment_text != '' THEN excluded.attachment_text ELSE assignments.attachment_text END,
+      max_points = excluded.max_points,
+      due_at = excluded.due_at
+  `).run(
+    id,
+    roomId,
+    (data.title || 'Untitled Assignment').slice(0, 150),
+    String(data.description || '').slice(0, 50000),
+    data.language || 'javascript',
+    String(data.starterCode || '').slice(0, 50000),
+    String(data.attachmentName || '').slice(0, 200),
+    String(data.attachmentText || '').slice(0, 50000),
+    Math.max(1, parseInt(data.maxPoints, 10) || 100),
+    String(data.dueAt || '').slice(0, 60),
+    String(data.createdBy || '').slice(0, 60)
+  )
+
+  return db.prepare(`SELECT *, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as created_at_iso FROM assignments WHERE id = ?`).get(id)
+}
+
+export function deleteAssignment(roomId, assignmentId) {
+  const db = getDb()
+  const res = db.prepare('DELETE FROM assignments WHERE id = ? AND room_id = ?').run(assignmentId, roomId)
+  return res.changes > 0
+}
+
+export function submitAssignment({ roomId, assignmentId, username, files, notes }) {
+  const db = getDb()
+  const assignment = db.prepare('SELECT * FROM assignments WHERE id = ? AND room_id = ?').get(assignmentId, roomId)
+  if (!assignment) return null
+
+  const id = uuidv4()
+  db.prepare(`
+    INSERT INTO assignment_submissions (id, room_id, assignment_id, username, files_json, notes, max_points, status, submitted_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 'submitted', CURRENT_TIMESTAMP)
+    ON CONFLICT(room_id, assignment_id, username) DO UPDATE SET
+      files_json = excluded.files_json,
+      notes = excluded.notes,
+      status = 'submitted',
+      submitted_at = CURRENT_TIMESTAMP
+  `).run(
+    id,
+    roomId,
+    assignmentId,
+    username,
+    JSON.stringify(files || []),
+    String(notes || '').slice(0, 5000),
+    assignment.max_points || 100
+  )
+
+  return db.prepare('SELECT * FROM assignment_submissions WHERE room_id = ? AND assignment_id = ? AND username = ?').get(roomId, assignmentId, username)
+}
+
+export function gradeAssignmentSubmission({ roomId, submissionId, score, feedback, gradedBy }) {
+  const db = getDb()
+  const sub = db.prepare('SELECT * FROM assignment_submissions WHERE id = ? AND room_id = ?').get(submissionId, roomId)
+  if (!sub) return null
+
+  const clampedScore = Math.max(0, Math.min(sub.max_points || 100, parseInt(score, 10) || 0))
+  db.prepare(`
+    UPDATE assignment_submissions
+    SET score = ?, feedback = ?, status = 'graded', graded_by = ?, graded_at = CURRENT_TIMESTAMP
+    WHERE id = ? AND room_id = ?
+  `).run(clampedScore, String(feedback || '').slice(0, 5000), gradedBy || 'Host', submissionId, roomId)
+
+  return db.prepare('SELECT * FROM assignment_submissions WHERE id = ?').get(submissionId)
+}
+
+function safeParseJson(str, fallback) {
+  try { return JSON.parse(str) } catch { return fallback }
+}

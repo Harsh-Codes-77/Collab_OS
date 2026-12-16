@@ -3,7 +3,14 @@ import { useNavigate } from 'react-router-dom'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import Lenis from 'lenis'
-import { ArrowRight, Code2, Users, MessageSquare, Play, History, FolderTree, Shield, Terminal, ChevronRight, File, Folder } from 'lucide-react'
+import {
+  ArrowRight, Code2, Users, MessageSquare, Play, History,
+  FolderTree, Shield, Terminal, File, Folder, GraduationCap,
+  Video, FileText, ChevronDown, ChevronUp, Lock
+} from 'lucide-react'
+import { getSessionToken } from '../utils/helpers'
+
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 const Github = ({ size = 24, className = '', style = {} }) => (
   <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} style={style}>
@@ -15,12 +22,15 @@ const Github = ({ size = 24, className = '', style = {} }) => (
 gsap.registerPlugin(ScrollTrigger)
 
 const FEATURES = [
-  { icon: FolderTree, title: 'Multi-File Workspace', desc: 'Create files and folders, edit multiple files in tabs — all synced in real-time across every connected session.' },
-  { icon: Users, title: 'Live Cursors & Presence', desc: 'See who\'s editing what with color-coded cursors and name tags that smoothly track across the document.' },
-  { icon: MessageSquare, title: 'Built-in Chat', desc: 'Persistent chat panel — async collaboration without leaving the editor. Inline markdown, code blocks.' },
-  { icon: Play, title: 'Code Execution', desc: 'Run JavaScript, TypeScript, or Python directly. Output console shows stdout, stderr, and timing.' },
-  { icon: History, title: 'Version History', desc: 'Auto-checkpoints every 5 minutes. Create manual save points and restore any previous state.' },
-  { icon: Shield, title: 'Room Controls', desc: 'Password-protected rooms, host controls, read-only participants, and automatic 30-day expiry.' },
+  { icon: FolderTree, title: 'Multi-File Workspace', desc: 'Create nested files and folders with live Yjs CRDT syncing, inline comments, and language overrides.' },
+  { icon: GraduationCap, title: 'Exam & Proctoring', desc: 'Timed coding & MCQ assessments with automated server-side test grading, hidden test cases, and tab-switch proctoring.' },
+  { icon: Video, title: 'Live Interview Suite', desc: 'Peer-to-peer WebRTC audio/video & screen sharing, coding prompt bank, synced timer, and private host rubric.' },
+  { icon: FileText, title: 'Shared & Private Notes', desc: 'Room-wide collaborative notes, personal SQLite-backed notes, and strictly host-only interview notes.' },
+  { icon: Play, title: 'Multi-Language Execution', desc: 'Run JavaScript, TypeScript, Python, C, C++, and Bash directly with custom Stdin input and timing.' },
+  { icon: Shield, title: 'Passwords & Room Controls', desc: 'Password-protected rooms, server-enforced read-only mode, host transfer, kick controls, and 30-day persistence.' },
+  { icon: Users, title: 'Cursors, Blame & Whiteboard', desc: 'Real-time cursors, line authorship blame heatmap, follow-me spotlight, and collaborative drawing canvas.' },
+  { icon: MessageSquare, title: 'Chat & Inline Comments', desc: 'Persistent room chat plus line-anchored threaded code comments that export straight into PR markdown.' },
+  { icon: History, title: 'Checkpoints & Live Forking', desc: '5-minute auto-checkpoints, manual save points, away-diff viewer, and instant live room forking.' },
 ]
 
 const NAV_LINKS = [
@@ -33,18 +43,23 @@ export default function LandingPage() {
   const containerRef = useRef(null)
   const [roomIdFromUrl] = useState(() => new URLSearchParams(window.location.search).get('room') || '')
   const [savedUsername] = useState(() => localStorage.getItem('collabos-username') || '')
+  const [showAdvanced, setShowAdvanced] = useState(false)
+  const [creating, setCreating] = useState(false)
+  const [formError, setFormError] = useState('')
 
-  // Lenis smooth scroll
+  // Lenis smooth scroll (single RAF via GSAP ticker, cleanly removed on unmount)
   useEffect(() => {
     const lenis = new Lenis({ duration: 1.0, easing: (t) => Math.min(1, 1.001 - Math.pow(2, -10 * t)), smoothWheel: true })
-    function raf(time) { lenis.raf(time); requestAnimationFrame(raf) }
-    requestAnimationFrame(raf)
     lenis.on('scroll', ScrollTrigger.update)
-    gsap.ticker.add((time) => lenis.raf(time * 1000))
-    return () => { lenis.destroy(); gsap.ticker.remove(lenis.raf) }
+    const tick = (time) => lenis.raf(time * 1000)
+    gsap.ticker.add(tick)
+    gsap.ticker.lagSmoothing(0)
+    return () => {
+      gsap.ticker.remove(tick)
+      lenis.destroy()
+    }
   }, [])
 
-  // GSAP animations — snappy, small translations
   useEffect(() => {
     const ctx = gsap.context(() => {
       gsap.fromTo('.hero-badge', { y: -12, opacity: 0 }, { y: 0, opacity: 1, duration: 0.35, delay: 0.05, ease: 'power2.out' })
@@ -54,37 +69,75 @@ export default function LandingPage() {
       gsap.fromTo('.hero-ctas', { y: 15, opacity: 0 }, { y: 0, opacity: 1, duration: 0.35, delay: 0.45, ease: 'power2.out' })
       gsap.fromTo('.hero-form', { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.4, delay: 0.5, ease: 'power2.out' })
 
-      // Feature cards
-      gsap.utils.toArray('.feature-card').forEach((card, i) => {
-        gsap.fromTo(card, { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.35, ease: 'power2.out', scrollTrigger: { trigger: card, start: 'top 88%', toggleActions: 'play none none none' } })
+      gsap.utils.toArray('.feature-card').forEach((card) => {
+        gsap.fromTo(card, { y: 20, opacity: 0 }, { y: 0, opacity: 1, duration: 0.35, ease: 'power2.out', scrollTrigger: { trigger: card, start: 'top 90%', toggleActions: 'play none none none' } })
       })
 
-      // How it works steps
       gsap.utils.toArray('.step-card').forEach((card, i) => {
-        gsap.fromTo(card, { y: 30, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5, delay: i * 0.15, ease: 'power2.out', scrollTrigger: { trigger: '.step-card', start: 'top 85%' } })
+        gsap.fromTo(card, { y: 30, opacity: 0 }, { y: 0, opacity: 1, duration: 0.5, delay: i * 0.12, ease: 'power2.out', scrollTrigger: { trigger: card, start: 'top 90%' } })
       })
 
-      // Sections
       gsap.utils.toArray('.section-heading').forEach(h => {
-        gsap.fromTo(h, { y: 15, opacity: 0 }, { y: 0, opacity: 1, duration: 0.35, ease: 'power2.out', scrollTrigger: { trigger: h, start: 'top 90%' } })
+        gsap.fromTo(h, { y: 15, opacity: 0 }, { y: 0, opacity: 1, duration: 0.35, ease: 'power2.out', scrollTrigger: { trigger: h, start: 'top 92%' } })
       })
 
-      // Preview panel
-      gsap.fromTo('.preview-panel', { y: 25, opacity: 0 }, { y: 0, opacity: 1, duration: 0.45, ease: 'power2.out', scrollTrigger: { trigger: '.preview-panel', start: 'top 85%' } })
+      gsap.fromTo('.preview-panel', { y: 25, opacity: 0 }, { y: 0, opacity: 1, duration: 0.45, ease: 'power2.out', scrollTrigger: { trigger: '.preview-panel', start: 'top 88%' } })
     }, containerRef)
     return () => ctx.revert()
   }, [])
 
-  const handleJoin = (e) => {
+  const handleJoin = async (e) => {
     e.preventDefault()
+    setFormError('')
     const fd = new FormData(e.target)
     const username = fd.get('username')?.trim()
     const roomInput = fd.get('room')?.trim()
-    const room = roomInput || Math.random().toString(36).substring(2, 9)
     const mode = fd.get('mode') || 'pairing'
+    const roomName = fd.get('roomName')?.trim()
+    const password = fd.get('password')?.trim()
+    const maxParticipants = fd.get('maxParticipants')
+    const defaultLanguage = fd.get('defaultLanguage') || 'javascript'
+
     if (!username) return
     localStorage.setItem('collabos-username', username)
-    navigate(`/room/${encodeURIComponent(room)}?username=${encodeURIComponent(username)}&mode=${mode}`)
+
+    // If joining an existing specified room ID
+    if (roomInput) {
+      if (!/^[a-zA-Z0-9_-]+$/.test(roomInput)) {
+        setFormError('Room ID can only contain letters, numbers, hyphens, and underscores.')
+        return
+      }
+      if (password) sessionStorage.setItem(`collabos-pw-${roomInput}`, password)
+      navigate(`/room/${encodeURIComponent(roomInput)}?username=${encodeURIComponent(username)}&mode=${mode}`)
+      return
+    }
+
+    // Creating a new room via backend API so password, maxParticipants, name & mode are persisted
+    setCreating(true)
+    try {
+      const sessionToken = getSessionToken()
+      const res = await fetch(`${BACKEND_URL}/api/rooms`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: roomName || undefined,
+          password: password || undefined,
+          maxParticipants: maxParticipants ? Number(maxParticipants) : 10,
+          defaultLanguage,
+          mode,
+          sessionToken,
+          username,
+        }),
+      })
+      const data = await res.json()
+      if (!res.ok) throw new Error(data.error || 'Failed to create room')
+      if (password) sessionStorage.setItem(`collabos-pw-${data.roomId}`, password)
+      navigate(`/room/${encodeURIComponent(data.roomId)}?username=${encodeURIComponent(username)}&mode=${mode}`)
+    } catch (err) {
+      setFormError(err.message)
+    } finally {
+      setCreating(false)
+    }
   }
 
   const scrollTo = (id) => {
@@ -93,12 +146,10 @@ export default function LandingPage() {
 
   return (
     <div ref={containerRef} className="min-h-screen overflow-hidden relative" style={{ background: 'var(--color-bg)', color: 'var(--color-text)' }}>
-      {/* Background Decorative Orbs */}
       <div className="absolute top-[-10%] left-[-10%] w-[50%] h-[50%] rounded-full pointer-events-none opacity-[0.15]" style={{ background: 'radial-gradient(circle, var(--color-accent) 0%, transparent 70%)', filter: 'blur(100px)' }}></div>
       <div className="absolute bottom-[20%] right-[-10%] w-[40%] h-[60%] rounded-full pointer-events-none opacity-[0.1]" style={{ background: 'radial-gradient(circle, #82aaff 0%, transparent 70%)', filter: 'blur(120px)' }}></div>
 
-      {/* ── Sticky Nav ── */}
-      <nav className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between px-5 md:px-8 py-3" style={{ background: 'rgba(10,10,10,0.7)', backdropFilter: 'blur(24px)', borderBottom: '1px solid var(--color-border)' }}>
+      <nav className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between px-5 md:px-8 py-3" style={{ background: 'rgba(10,10,10,0.75)', backdropFilter: 'blur(24px)', borderBottom: '1px solid var(--color-border)' }}>
         <div className="flex items-center gap-2.5">
           <div className="flex items-center justify-center w-7 h-7 rounded-md" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)' }}>
             <Code2 size={14} style={{ color: 'var(--color-accent)' }} />
@@ -123,20 +174,16 @@ export default function LandingPage() {
         </div>
       </nav>
 
-      {/* ── Hero ── */}
       <section className="pt-28 pb-16 md:pb-24 px-5 md:px-8">
         <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-2 gap-12 lg:gap-8 items-center">
-          {/* Text Content */}
           <div>
-            {/* Badge */}
             <div className="hero-badge mb-5 opacity-0">
               <span className="pill pill--success" style={{ fontSize: '12px' }}>
                 <span className="status-dot status-dot--online" />
-                Open Source — No sign-up required
+                Pairing · Teaching · Live Interview · Exam
               </span>
             </div>
 
-            {/* Headline */}
             <h1 style={{ fontFamily: 'var(--font-display)', fontWeight: 700, lineHeight: 1.08, letterSpacing: '-0.03em' }}>
               <span className="hero-line-1 block opacity-0" style={{ fontSize: 'clamp(2.2rem, 5vw + 0.5rem, 4.5rem)', color: 'var(--color-text-6)' }}>
                 Start shipping
@@ -147,12 +194,10 @@ export default function LandingPage() {
               </span>
             </h1>
 
-            {/* Subtitle */}
             <p className="hero-subtitle opacity-0 mt-5 max-w-lg" style={{ fontSize: '15px', color: 'var(--color-text-3)', lineHeight: 1.65 }}>
-              A real-time collaborative editor with live cursors, inline chat, and instant code execution. Create a room, share the link, and start building.
+              A real-time collaborative workspace with live WebRTC interviews, timed coding exams with automated grading, notes, whiteboard, and multi-language execution.
             </p>
 
-            {/* CTAs */}
             <div className="hero-ctas flex flex-wrap items-center gap-3 mt-8 opacity-0">
               <button onClick={() => document.getElementById('username-input')?.focus()} className="flex items-center gap-2 px-5 py-2.5 rounded-md cursor-pointer" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px', fontWeight: 600, fontFamily: 'var(--font-ui)', border: 'none' }}>
                 Get Started <ArrowRight size={14} />
@@ -168,38 +213,83 @@ export default function LandingPage() {
             </div>
           </div>
 
-          {/* Join Form */}
           <div className="hero-form opacity-0 w-full max-w-md mx-auto lg:mx-0 lg:ml-auto">
             <div className="rounded-lg overflow-hidden" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
-              {/* Terminal bar */}
               <div className="flex items-center gap-3 px-4 py-2.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
                 <div className="terminal-dots">
                   <span className="dot-red" />
                   <span className="dot-yellow" />
                   <span className="dot-green" />
                 </div>
-                <span style={{ fontSize: '12px', color: 'var(--color-text-2)', fontFamily: 'var(--font-ui)' }}>Join Workspace</span>
+                <span style={{ fontSize: '12px', color: 'var(--color-text-2)', fontFamily: 'var(--font-ui)' }}>Join or Create Workspace</span>
               </div>
-              {/* Form body */}
-              <form onSubmit={handleJoin} className="p-5 space-y-4" style={{ fontFamily: 'var(--font-ui)' }}>
+              <form onSubmit={handleJoin} className="p-5 space-y-3.5" style={{ fontFamily: 'var(--font-ui)' }}>
                 <div className="space-y-1.5">
                   <label htmlFor="username-input" className="eyebrow" style={{ fontSize: '11px' }}>Your Name</label>
-                  <input id="username-input" type="text" name="username" defaultValue={localStorage.getItem('collabos-username') || ''} required autoComplete="off" placeholder="e.g. Ada Lovelace" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }} onFocus={e => e.target.style.borderColor = 'var(--color-accent-border)'} onBlur={e => e.target.style.borderColor = 'rgba(255,255,255,0.08)'} />
+                  <input id="username-input" type="text" name="username" defaultValue={savedUsername} required autoComplete="off" placeholder="e.g. Ada Lovelace" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }} />
                 </div>
                 <div className="space-y-1.5">
                   <label htmlFor="room-input" className="eyebrow" style={{ fontSize: '11px' }}>Room ID <span style={{ color: 'var(--color-text-3)', fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>— optional</span></label>
-                  <input id="room-input" type="text" name="room" defaultValue={roomIdFromUrl} autoComplete="off" placeholder="Leave empty for a new room" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }} onFocus={e => e.target.style.borderColor = 'var(--color-accent-border)'} onBlur={e => e.target.style.borderColor = 'rgba(255,255,255,0.08)'} />
+                  <input id="room-input" type="text" name="room" defaultValue={roomIdFromUrl} autoComplete="off" placeholder="Leave empty to create a new room" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }} />
                 </div>
                 <div className="space-y-1.5">
                   <label htmlFor="mode-select" className="eyebrow" style={{ fontSize: '11px' }}>Room Mode</label>
                   <select id="mode-select" name="mode" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }}>
-                    <option value="pairing">Pairing (Equal access)</option>
+                    <option value="pairing">Pairing (Equal collaborative access)</option>
                     <option value="teaching">Teaching (Broadcast & Read-only)</option>
-                    <option value="interview">Interview (Notes & Restrictions)</option>
+                    <option value="interview">Live Interview (WebRTC, Rubric & Restrictions)</option>
+                    <option value="exam">Exam (Timed Coding/MCQ & Auto-Grading)</option>
                   </select>
                 </div>
-                <button type="submit" className="w-full py-2.5 rounded-md font-semibold flex items-center justify-center gap-2 cursor-pointer" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px', fontFamily: 'var(--font-ui)', border: 'none' }} onMouseDown={e => { e.currentTarget.style.transform = 'scale(0.97)' }} onMouseUp={e => { e.currentTarget.style.transform = 'scale(1)' }} onMouseLeave={e => { e.currentTarget.style.transform = 'scale(1)' }}>
-                  Enter Workspace <ArrowRight size={14} />
+
+                <button
+                  type="button"
+                  onClick={() => setShowAdvanced(s => !s)}
+                  className="flex items-center gap-1.5 text-xs cursor-pointer bg-transparent border-none p-0"
+                  style={{ color: 'var(--color-text-3)' }}
+                >
+                  <Lock size={11} />
+                  Advanced room options (password, limit, language)
+                  {showAdvanced ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                </button>
+
+                {showAdvanced && (
+                  <div className="p-3 rounded-md space-y-2.5" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
+                    <div className="space-y-1">
+                      <label className="eyebrow" style={{ fontSize: '10px' }}>Workspace Name</label>
+                      <input type="text" name="roomName" placeholder="e.g. Backend Interview #4" className="w-full rounded px-2.5 py-1.5 outline-none" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }} />
+                    </div>
+                    <div className="space-y-1">
+                      <label className="eyebrow" style={{ fontSize: '10px' }}>Room Password (optional)</label>
+                      <input type="password" name="password" placeholder="Leave blank for open room" className="w-full rounded px-2.5 py-1.5 outline-none" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }} />
+                    </div>
+                    <div className="grid grid-cols-2 gap-2">
+                      <div className="space-y-1">
+                        <label className="eyebrow" style={{ fontSize: '10px' }}>Max Users</label>
+                        <input type="number" name="maxParticipants" defaultValue={10} min={2} max={100} className="w-full rounded px-2.5 py-1.5 outline-none" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }} />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="eyebrow" style={{ fontSize: '10px' }}>Default Lang</label>
+                        <select name="defaultLanguage" defaultValue="javascript" className="w-full rounded px-2.5 py-1.5 outline-none" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }}>
+                          <option value="javascript">JavaScript</option>
+                          <option value="typescript">TypeScript</option>
+                          <option value="python">Python</option>
+                          <option value="cpp">C++</option>
+                          <option value="c">C</option>
+                        </select>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {formError && (
+                  <div className="text-xs px-2.5 py-1.5 rounded" style={{ background: 'var(--color-error-muted)', border: '1px solid var(--color-error-border)', color: 'var(--color-error)' }}>
+                    {formError}
+                  </div>
+                )}
+
+                <button type="submit" disabled={creating} className="w-full py-2.5 rounded-md font-semibold flex items-center justify-center gap-2 cursor-pointer" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px', fontFamily: 'var(--font-ui)', border: 'none', opacity: creating ? 0.6 : 1 }}>
+                  {creating ? 'Creating Room...' : 'Enter Workspace'} <ArrowRight size={14} />
                 </button>
               </form>
             </div>
@@ -207,7 +297,6 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* ── Live Editor Preview ── */}
       <section id="preview" className="px-5 md:px-8 pb-16 md:pb-24">
         <div className="max-w-5xl mx-auto">
           <div className="section-heading mb-6">
@@ -218,7 +307,6 @@ export default function LandingPage() {
           </div>
 
           <div className="preview-panel rounded-lg overflow-hidden opacity-0" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
-            {/* Terminal bar */}
             <div className="flex items-center gap-3 px-4 py-2.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
               <div className="terminal-dots">
                 <span className="dot-red" />
@@ -233,15 +321,12 @@ export default function LandingPage() {
               </div>
             </div>
 
-            {/* Preview content */}
             <div className="flex" style={{ minHeight: 320 }}>
-              {/* File sidebar */}
               <div className="hidden md:flex flex-col shrink-0" style={{ width: 200, borderRight: '1px solid var(--color-border)' }}>
                 <div className="flex items-center justify-between px-3 py-2">
                   <span className="eyebrow" style={{ fontSize: '10px' }}>Files</span>
                   <span className="pill" style={{ fontSize: '9px', padding: '1px 6px' }}>4</span>
                 </div>
-                {/* Mock file tree */}
                 {[
                   { name: 'src/', isFolder: true, active: false },
                   { name: '  index.ts', isFolder: false, active: true },
@@ -253,7 +338,6 @@ export default function LandingPage() {
                     <span>{f.name.trim()}</span>
                   </div>
                 ))}
-                {/* Mock users */}
                 <div className="mt-auto px-3 py-2" style={{ borderTop: '1px solid var(--color-border)' }}>
                   <span className="eyebrow" style={{ fontSize: '10px' }}>Users</span>
                   {['Ada', 'Linus', 'Grace'].map((name, i) => (
@@ -265,9 +349,7 @@ export default function LandingPage() {
                 </div>
               </div>
 
-              {/* Code area */}
               <div className="flex-1 flex flex-col">
-                {/* Tab bar */}
                 <div className="flex items-center" style={{ borderBottom: '1px solid var(--color-border)', minHeight: 32 }}>
                   <div className="flex items-center gap-2 px-3 py-1.5" style={{ background: 'var(--color-surface-raised)', borderRight: '1px solid var(--color-border)', fontSize: '12px', color: 'var(--color-text)' }}>
                     <File size={11} style={{ color: 'var(--color-accent)' }} />
@@ -278,7 +360,6 @@ export default function LandingPage() {
                     utils.ts
                   </div>
                 </div>
-                {/* Mock code */}
                 <div className="flex-1 p-4 overflow-hidden" style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', lineHeight: 1.7 }}>
                   <div><span style={{ color: '#c792ea' }}>import</span> <span style={{ color: '#82aaff' }}>{'{ createRoom }'}</span> <span style={{ color: '#c792ea' }}>from</span> <span style={{ color: '#c3e88d' }}>'./server'</span></div>
                   <div><span style={{ color: '#c792ea' }}>import</span> <span style={{ color: '#82aaff' }}>{'{ broadcast }'}</span> <span style={{ color: '#c792ea' }}>from</span> <span style={{ color: '#c3e88d' }}>'./ws'</span></div>
@@ -289,7 +370,6 @@ export default function LandingPage() {
                   <div>{'})'}</div>
                 </div>
 
-                {/* Terminal output */}
                 <div style={{ borderTop: '1px solid var(--color-border)' }}>
                   <div className="flex items-center gap-3 px-3 py-1.5" style={{ borderBottom: '1px solid var(--color-border-subtle)' }}>
                     <Terminal size={11} style={{ color: 'var(--color-text-3)' }} />
@@ -297,7 +377,7 @@ export default function LandingPage() {
                     <span className="pill pill--success" style={{ fontSize: '9px', padding: '1px 5px', marginLeft: 'auto' }}>exit: 0</span>
                   </div>
                   <div className="px-3 py-2" style={{ fontFamily: 'var(--font-mono)', fontSize: '12px', lineHeight: 1.6, color: 'var(--color-text-3)' }}>
-                    <div style={{ color: 'var(--color-accent)' }}>$ npx ts-node index.ts</div>
+                    <div style={{ color: 'var(--color-accent)' }}>$ node index.ts</div>
                     <div style={{ color: 'var(--color-teal)' }}>✓ Room 'demo-session' created</div>
                     <div style={{ color: 'var(--color-teal)' }}>✓ Ada joined</div>
                     <div style={{ color: 'var(--color-text-3)' }}>Listening on ws://localhost:5000</div>
@@ -309,7 +389,6 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* ── How it Works ── */}
       <section className="px-5 md:px-8 pb-16 md:pb-24">
         <div className="max-w-5xl mx-auto">
           <div className="section-heading mb-16 text-center">
@@ -317,18 +396,17 @@ export default function LandingPage() {
               How it <span style={{ fontFamily: 'var(--font-serif-accent)', fontStyle: 'italic', color: 'var(--color-accent)', fontWeight: 400 }}>works</span>
             </h2>
             <p className="mt-4 max-w-xl mx-auto" style={{ color: 'var(--color-text-3)', fontSize: '15px' }}>
-              Jump into a session in seconds. No complex setup, no docker containers to spin up locally.
+              Jump into a session in seconds. No complex setup, no sign-up walls.
             </p>
           </div>
-          
+
           <div className="grid grid-cols-1 md:grid-cols-3 gap-8 md:gap-6 relative">
-            {/* Connecting line for desktop */}
             <div className="hidden md:block absolute top-[24px] left-[10%] right-[10%] h-px" style={{ background: 'linear-gradient(90deg, transparent, var(--color-border), transparent)' }}></div>
-            
+
             {[
-              { step: '01', title: 'Create Workspace', desc: 'Initialize a new room instantly. Your workspace gets a unique, shareable URL.' },
-              { step: '02', title: 'Share the Link', desc: 'Send the URL to your teammates. They can join immediately without signing up.' },
-              { step: '03', title: 'Start Shipping', desc: 'Write code, see live cursors, chat, and execute files all in real-time.' }
+              { step: '01', title: 'Create Workspace', desc: 'Pick Pairing, Teaching, Live Interview, or Exam mode with optional password & participant limits.' },
+              { step: '02', title: 'Share the Link', desc: 'Send the invite URL or QR code. Teammates, candidates, or students join right away.' },
+              { step: '03', title: 'Collaborate & Grade', desc: 'Code together with live cursors, WebRTC video, notes, whiteboard, and automated test execution.' }
             ].map((s, i) => (
               <div key={i} className="step-card relative pt-12 md:pt-16 opacity-0">
                 <div className="absolute top-0 left-1/2 md:left-0 -translate-x-1/2 md:translate-x-0 w-12 h-12 rounded-full flex items-center justify-center font-bold font-mono" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-accent)', fontSize: '14px', zIndex: 2 }}>
@@ -344,7 +422,6 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* ── Features ── */}
       <section id="features" className="px-5 md:px-8 pb-16 md:pb-24">
         <div className="max-w-5xl mx-auto">
           <div className="section-heading mb-8">
@@ -373,7 +450,6 @@ export default function LandingPage() {
         </div>
       </section>
 
-      {/* ── Footer ── */}
       <footer className="px-5 md:px-8 py-8" style={{ borderTop: '1px solid var(--color-border)' }}>
         <div className="max-w-5xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4">
           <div className="flex items-center gap-5">

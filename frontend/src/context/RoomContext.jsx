@@ -2,18 +2,11 @@ import { createContext, useContext, useReducer, useMemo, useCallback, useEffect,
 import * as Y from 'yjs'
 import { SocketIOProvider } from 'y-socket.io'
 import { io as socketIOClient } from 'socket.io-client'
-import { generateId, detectLanguage, getUserColor } from '../utils/helpers'
+import { generateId, detectLanguage, getUserColor, getSessionToken } from '../utils/helpers'
 
 const RoomContext = createContext(null)
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
-
-// Default file when creating a new room
-const DEFAULT_FILE = {
-  name: 'main.js',
-  language: 'javascript',
-  type: 'file',
-}
 
 export const ROOM_MODES = {
   pairing: {
@@ -22,6 +15,7 @@ export const ROOM_MODES = {
     showNotes: false,
     pasteBlocking: false,
     autoBroadcast: false,
+    proctoring: false,
   },
   teaching: {
     name: 'Teaching',
@@ -29,6 +23,7 @@ export const ROOM_MODES = {
     showNotes: false,
     pasteBlocking: false,
     autoBroadcast: true,
+    proctoring: false,
   },
   interview: {
     name: 'Interview',
@@ -36,10 +31,18 @@ export const ROOM_MODES = {
     showNotes: true,
     pasteBlocking: true,
     autoBroadcast: false,
-  }
+    proctoring: false,
+  },
+  exam: {
+    name: 'Exam',
+    defaultWriteAccess: true,
+    showNotes: false,
+    pasteBlocking: true,
+    autoBroadcast: false,
+    proctoring: true,
+  },
 }
 
-// ── Actions ──
 const ACTIONS = {
   SET_ACTIVE_FILE: 'SET_ACTIVE_FILE',
   OPEN_TAB: 'OPEN_TAB',
@@ -87,60 +90,160 @@ function reducer(state, action) {
 const initialState = {
   activeFileId: null,
   openTabs: [],
-  files: [], // Array of { id, name, type, parentId, language }
+  files: [],
   users: [],
   connected: false,
   followingId: null,
 }
 
-export function RoomProvider({ roomId, userName, children }) {
+export function RoomProvider({ roomId, userName, initialModeFromUrl = null, children }) {
   const [state, dispatch] = useReducer(reducer, initialState)
   const [provider, setProvider] = useState(null)
-  
+  const [mainSocket, setMainSocket] = useState(null)
+  const [sessionToken] = useState(() => getSessionToken())
+
   const [isHost, setIsHost] = useState(false)
-  const [roomMode, setRoomMode] = useState('pairing')
-  const [modeConfig, setModeConfig] = useState(ROOM_MODES.pairing)
-  const [publicEmbedEnabled, setPublicEmbedEnabled] = useState(false)
+  const [serverReadOnly, setServerReadOnly] = useState(false)
+  const [hasWriteAccess, setHasWriteAccess] = useState(false)
+  const [roomMode, setRoomModeState] = useState(initialModeFromUrl || 'pairing')
+  const [modeConfig, setModeConfig] = useState(ROOM_MODES[initialModeFromUrl] || ROOM_MODES.pairing)
+  const [publicEmbedEnabled, setPublicEmbedState] = useState(false)
+  const [forkedFrom, setForkedFrom] = useState(null)
   const [awaySummary, setAwaySummary] = useState(null)
-  
+
+  const [passwordRequired, setPasswordRequired] = useState(false)
+  const [passwordError, setPasswordError] = useState('')
+  const [roomPassword, setRoomPassword] = useState(() => sessionStorage.getItem(`collabos-pw-${roomId}`) || '')
+  const [authReady, setAuthReady] = useState(false)
+
+  const [roomError, setRoomError] = useState(null)
+  const [kickedMessage, setKickedMessage] = useState(null)
+  const [roomDeletedMessage, setRoomDeletedMessage] = useState(null)
+
+  const [serverUsers, setServerUsers] = useState([])
+  const [comments, setComments] = useState([])
+  const [unsyncedTabs, setUnsyncedTabs] = useState(new Set())
+  const [fontSize, setFontSizeState] = useState(() => parseInt(localStorage.getItem('collabos-font-size') || '15', 10))
+
+  const [examStatus, setExamStatus] = useState('draft')
+
   const awaySnapshotRef = useRef(null)
 
-  // Main-namespace socket for custom events (chat, execute, checkpoints, etc.)
-  // This is SEPARATE from the y-socket.io provider's socket, which lives on /yjs|{roomId}
-  const [mainSocket, setMainSocket] = useState(null)
-
-  // Stable Yjs doc
   const ydocRef = useRef(null)
   if (!ydocRef.current) {
     ydocRef.current = new Y.Doc()
   }
   const ydoc = ydocRef.current
 
-  // Yjs shared types
-  const yFiles = useMemo(() => ydoc.getMap('files'), [ydoc])       // fileId -> Y.Text
-  const yFileTree = useMemo(() => ydoc.getArray('fileTree'), [ydoc]) // array of file metadata
+  const yFiles = useMemo(() => ydoc.getMap('files'), [ydoc])
+  const yFileTree = useMemo(() => ydoc.getArray('fileTree'), [ydoc])
   const yMeta = useMemo(() => ydoc.getMap('metadata'), [ydoc])
   const yComments = useMemo(() => ydoc.getArray('comments'), [ydoc])
+  const yWhiteboard = useMemo(() => ydoc.getArray('whiteboard'), [ydoc])
 
-  // ── Connect Yjs provider + main socket ──
+  const setFontSize = useCallback((nextSize) => {
+    const clamped = Math.max(11, Math.min(24, Number(nextSize) || 15))
+    setFontSizeState(clamped)
+    localStorage.setItem('collabos-font-size', String(clamped))
+  }, [])
+
+  // Pre-check room password before connecting Yjs so protected files never leak
   useEffect(() => {
-    // 1. Yjs CRDT provider (connects on /yjs|{roomId} namespace)
+    let cancelled = false
+    const checkAccess = async () => {
+      try {
+        const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}`)
+        if (res.status === 404) {
+          if (!cancelled) {
+            setPasswordRequired(false)
+            setAuthReady(true)
+          }
+          return
+        }
+        const data = await res.json()
+        if (!cancelled) {
+          if (data.mode && !initialModeFromUrl) {
+            setRoomModeState(data.mode)
+            setModeConfig(ROOM_MODES[data.mode] || ROOM_MODES.pairing)
+          }
+          if (data.hasPassword) {
+            // Try verifying stored password or session token
+            const vRes = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/verify-password`, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ password: roomPassword || undefined, sessionToken }),
+            })
+            if (vRes.ok) {
+              setPasswordRequired(false)
+              setAuthReady(true)
+            } else {
+              setPasswordRequired(true)
+              setAuthReady(false)
+            }
+          } else {
+            setPasswordRequired(false)
+            setAuthReady(true)
+          }
+        }
+      } catch {
+        if (!cancelled) setAuthReady(true)
+      }
+    }
+    checkAccess()
+    return () => { cancelled = true }
+  }, [roomId, sessionToken])
+
+  const submitPassword = useCallback(async (pw) => {
+    setPasswordError('')
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/verify-password`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ password: pw, sessionToken }),
+      })
+      const data = await res.json()
+      if (!res.ok || !data.valid) {
+        setPasswordError(data.error || 'Incorrect password')
+        return false
+      }
+      sessionStorage.setItem(`collabos-pw-${roomId}`, pw)
+      setRoomPassword(pw)
+      setPasswordRequired(false)
+      setAuthReady(true)
+      return true
+    } catch {
+      setPasswordError('Could not verify password')
+      return false
+    }
+  }, [roomId, sessionToken])
+
+  // ── Connect Yjs provider + main socket once authorized ──
+  useEffect(() => {
+    if (!authReady) return
+
     const newProvider = new SocketIOProvider(
       BACKEND_URL,
       roomId,
       ydoc,
-      { autoConnect: true }
+      {
+        autoConnect: true,
+        auth: {
+          roomId,
+          username: userName,
+          sessionToken,
+          password: roomPassword || undefined,
+        },
+      }
     )
 
     newProvider.on('sync', (synced) => {
-      if (synced) {
-        dispatch({ type: ACTIONS.SET_CONNECTED, payload: true })
-      }
+      dispatch({ type: ACTIONS.SET_CONNECTED, payload: !!synced })
     })
 
     newProvider.awareness.setLocalStateField('user', {
       username: userName,
       color: getUserColor(userName),
+      sessionToken,
       currentFileId: null,
       status: 'idle',
       lastActivity: Date.now(),
@@ -148,74 +251,128 @@ export function RoomProvider({ roomId, userName, children }) {
       handRaised: false,
     })
 
-    const updatePresence = (updates) => {
-      const state = newProvider.awareness.getLocalState()
-      newProvider.awareness.setLocalStateField('user', { ...state?.user, ...updates })
-    }
-
-    // Track users
-    const updateUsers = () => {
+    const updateAwarenessUsers = () => {
       const states = Array.from(newProvider.awareness.getStates().entries())
-      const userList = states
-        .map(([clientId, state]) => ({ ...state.user, clientId }))
-        .filter(u => u?.username)
-      dispatch({ type: ACTIONS.SET_USERS, payload: userList })
+      const awarenessList = states
+        .map(([clientId, s]) => ({ ...s.user, clientId }))
+        .filter(u => u?.username && !u.isEmbed)
+      dispatch({ type: ACTIONS.SET_USERS, payload: awarenessList })
     }
-    updateUsers()
-    newProvider.awareness.on('change', updateUsers)
+    updateAwarenessUsers()
+    newProvider.awareness.on('change', updateAwarenessUsers)
 
     const handleBeforeUnload = () => {
       newProvider.awareness.setLocalStateField('user', null)
     }
     window.addEventListener('beforeunload', handleBeforeUnload)
-
-    // Make awareness available to the window for debugging
     window.__AWARENESS__ = newProvider.awareness
-
     setProvider(newProvider)
 
-    // 2. Main-namespace socket for custom features (chat, execution, checkpoints, host controls)
     const sock = socketIOClient(BACKEND_URL, {
       transports: ['websocket'],
       reconnection: true,
-      reconnectionAttempts: 10,
+      reconnectionAttempts: 15,
       reconnectionDelay: 1000,
     })
+
+    const applyInitialMode = () => {
+      if (initialModeFromUrl && ROOM_MODES[initialModeFromUrl] && !yMeta.get('roomMode')) {
+        yMeta.set('roomMode', initialModeFromUrl)
+      }
+    }
 
     sock.on('connect', () => {
       sock.emit('join-room', {
         roomId,
         username: userName,
+        password: roomPassword || undefined,
         color: getUserColor(userName),
+        sessionToken,
+        initialMode: initialModeFromUrl || undefined,
       })
     })
 
-    const applyInitialMode = () => {
-      const urlParams = new URLSearchParams(window.location.search)
-      const initialMode = urlParams.get('mode') || 'pairing'
-      if (!yMeta.get('roomMode')) {
-        yMeta.set('roomMode', initialMode)
-      }
-    }
+    sock.on('password-required', () => {
+      setPasswordRequired(true)
+      setAuthReady(false)
+    })
+
+    sock.on('password-invalid', ({ message }) => {
+      setPasswordError(message || 'Incorrect password')
+      setPasswordRequired(true)
+      setAuthReady(false)
+    })
+
+    sock.on('room-error', ({ message }) => {
+      setRoomError(message)
+      window.dispatchEvent(new CustomEvent('toast', { detail: { message, type: 'error' } }))
+    })
+
+    sock.on('kicked', ({ message }) => {
+      setKickedMessage(message || 'You have been removed from the room')
+    })
+
+    sock.on('room-deleted', ({ message }) => {
+      setRoomDeletedMessage(message || 'Room has been deleted by the host')
+    })
 
     sock.on('host-assigned', (data) => {
-      setIsHost(data.isHost)
+      setIsHost(!!data.isHost)
       if (data.isHost) applyInitialMode()
     })
 
     sock.on('room-joined', (data) => {
-      setIsHost(data.isHost)
+      setIsHost(!!data.isHost)
+      setServerReadOnly(!!data.readOnly)
+      setHasWriteAccess(!!data.hasWriteAccess)
+      if (data.users) setServerUsers(data.users)
       if (data.isHost) applyInitialMode()
     })
 
+    sock.on('users-updated', ({ users: srvUsers }) => {
+      if (srvUsers) {
+        setServerUsers(srvUsers)
+        const me = srvUsers.find(u => u.socketId === sock.id)
+        if (me) {
+          setIsHost(!!me.isHost)
+          setServerReadOnly(!!me.readOnly)
+          setHasWriteAccess(!!me.hasWriteAccess)
+        }
+      }
+    })
+
+    sock.on('readonly-changed', ({ readOnly }) => {
+      setServerReadOnly(!!readOnly)
+      window.dispatchEvent(new CustomEvent('toast', {
+        detail: { message: readOnly ? 'You are now in read-only mode' : 'Write access restored', type: readOnly ? 'info' : 'success' }
+      }))
+    })
+
+    sock.on('write-access-changed', ({ hasWriteAccess: granted }) => {
+      setHasWriteAccess(!!granted)
+      window.dispatchEvent(new CustomEvent('toast', {
+        detail: { message: granted ? 'Host granted you write access' : 'Host revoked your write access', type: granted ? 'success' : 'info' }
+      }))
+    })
+
     sock.on('force-spotlight', ({ clientId }) => {
-      dispatch({ type: ACTIONS.SET_FOLLOWING, payload: clientId })
+      if (newProvider.awareness.clientID !== clientId) {
+        dispatch({ type: ACTIONS.SET_FOLLOWING, payload: clientId })
+      }
+    })
+
+    sock.on('exam:state', (exData) => {
+      if (exData?.exam?.status) setExamStatus(exData.exam.status)
+    })
+
+    sock.on('exam:ended', () => {
+      setExamStatus('ended')
     })
 
     setMainSocket(sock)
 
     return () => {
-      newProvider.awareness.off('change', updateUsers)
+      newProvider.awareness.off('change', updateAwarenessUsers)
       newProvider.disconnect()
       window.removeEventListener('beforeunload', handleBeforeUnload)
       if (window.__AWARENESS__ === newProvider.awareness) {
@@ -223,46 +380,63 @@ export function RoomProvider({ roomId, userName, children }) {
       }
       sock.disconnect()
     }
-  }, [roomId, userName, ydoc])
+  }, [authReady, roomId, userName, ydoc, sessionToken, roomPassword])
+
+  // Merge awareness users with server authoritative roles (isHost, socketId, readOnly, hasWriteAccess)
+  const mergedUsers = useMemo(() => {
+    return state.users.map(u => {
+      const srv = serverUsers.find(s => s.username === u.username)
+      return {
+        ...u,
+        socketId: srv?.socketId || u.socketId,
+        isHost: srv ? !!srv.isHost : false,
+        readOnly: srv ? !!srv.readOnly : false,
+        hasWriteAccess: srv ? !!srv.hasWriteAccess : false,
+      }
+    })
+  }, [state.users, serverUsers])
+
+  const isReadOnly = useMemo(() => {
+    if (isHost) return false
+    if (serverReadOnly) return true
+    if (modeConfig.defaultWriteAccess === false && !hasWriteAccess) return true
+    if (roomMode === 'exam' && examStatus === 'ended') return true
+    return false
+  }, [isHost, serverReadOnly, modeConfig.defaultWriteAccess, hasWriteAccess, roomMode, examStatus])
 
   // Idle/Away logic
   useEffect(() => {
     const interval = setInterval(() => {
       if (!provider) return
-      const state = provider.awareness.getLocalState()
-      if (!state || !state.user) return
+      const lState = provider.awareness.getLocalState()
+      if (!lState || !lState.user) return
 
       const now = Date.now()
       const isHidden = document.hidden
-      const timeSinceActivity = now - state.user.lastActivity
-      
-      let newStatus = state.user.status
+      const timeSinceActivity = now - lState.user.lastActivity
+
+      let newStatus = lState.user.status
       if (timeSinceActivity > 120000 || (isHidden && timeSinceActivity > 30000)) {
         newStatus = 'away'
       } else if (newStatus === 'away' && !isHidden) {
         newStatus = 'idle'
       }
 
-      if (newStatus !== state.user.status) {
-        // Handle transitions
+      if (newStatus !== lState.user.status) {
         if (newStatus === 'away') {
           const snapshot = new Map()
           yFiles.forEach((yText, id) => snapshot.set(id, yText.toString()))
           awaySnapshotRef.current = { timestamp: now, files: snapshot }
-        } else if (state.user.status === 'away') {
+        } else if (lState.user.status === 'away') {
           if (awaySnapshotRef.current) {
             const timeAway = now - awaySnapshotRef.current.timestamp
-            // Trigger summary if away for > 60s
             if (timeAway > 60000) {
               const summary = []
               yFiles.forEach((yText, id) => {
                 const oldText = awaySnapshotRef.current.files.get(id) || ''
                 const newText = yText.toString()
                 if (oldText !== newText) {
-                  const oldLines = oldText.split('\n').length
-                  const newLines = newText.split('\n').length
-                  const deltaLines = newLines - oldLines
-                  
+                  const deltaLines = newText.split('\n').length - oldText.split('\n').length
                   const delta = yText.toDelta()
                   const authors = new Set()
                   delta.forEach(op => {
@@ -270,9 +444,7 @@ export function RoomProvider({ roomId, userName, children }) {
                       authors.add(op.attributes.author)
                     }
                   })
-                  
-                  // Only add if someone else made changes
-                  if (authors.size > 0 || oldText.length !== newText.length) {
+                  if (authors.size > 0 || oldText !== newText) {
                     const fileMeta = yFileTree.toArray().find(f => f.id === id)
                     summary.push({
                       fileId: id,
@@ -281,12 +453,11 @@ export function RoomProvider({ roomId, userName, children }) {
                       authors: Array.from(authors),
                       originalText: oldText,
                       modifiedText: newText,
-                      language: fileMeta?.language || 'plaintext'
+                      language: fileMeta?.language || 'plaintext',
                     })
                   }
                 }
               })
-              
               if (summary.length > 0) {
                 setAwaySummary({ timeAway, files: summary })
               }
@@ -296,33 +467,40 @@ export function RoomProvider({ roomId, userName, children }) {
         }
 
         provider.awareness.setLocalStateField('user', {
-          ...state.user,
-          status: newStatus
+          ...lState.user,
+          status: newStatus,
         })
       }
     }, 5000)
     return () => clearInterval(interval)
   }, [provider, yFiles, yFileTree, userName])
 
-  // Sync yMeta for roomMode and publicEmbedEnabled
+  // Sync yMeta for roomMode, publicEmbedEnabled, forkedFrom
   useEffect(() => {
     const updateMeta = () => {
       const mode = yMeta.get('roomMode') || 'pairing'
-      setRoomMode(mode)
+      setRoomModeState(mode)
       setModeConfig(ROOM_MODES[mode] || ROOM_MODES.pairing)
-      setPublicEmbedEnabled(!!yMeta.get('publicEmbedEnabled'))
+      setPublicEmbedState(!!yMeta.get('publicEmbedEnabled'))
+      setForkedFrom(yMeta.get('forkedFrom') || null)
     }
     updateMeta()
     yMeta.observe(updateMeta)
     return () => yMeta.unobserve(updateMeta)
   }, [yMeta])
 
-  // Broadcast if Teaching mode automatically
+  // Sync inline comments from Yjs
   useEffect(() => {
-    if (isHost && modeConfig.autoBroadcast && mainSocket) {
-      if (provider && provider.awareness.clientID) {
-        mainSocket.emit('host:force-spotlight', { clientId: provider.awareness.clientID })
-      }
+    const updateComments = () => setComments(yComments.toArray())
+    updateComments()
+    yComments.observe(updateComments)
+    return () => yComments.unobserve(updateComments)
+  }, [yComments])
+
+  // Auto-broadcast in Teaching mode
+  useEffect(() => {
+    if (isHost && modeConfig.autoBroadcast && mainSocket && provider?.awareness?.clientID) {
+      mainSocket.emit('host:force-spotlight', { clientId: provider.awareness.clientID })
     }
   }, [isHost, modeConfig.autoBroadcast, mainSocket, provider])
 
@@ -332,7 +510,6 @@ export function RoomProvider({ roomId, userName, children }) {
       const files = yFileTree.toArray()
       dispatch({ type: ACTIONS.SET_FILES, payload: files })
 
-      // Auto-open first file if nothing is open
       if (files.length > 0 && !state.activeFileId) {
         const firstFile = files.find(f => f.type === 'file')
         if (firstFile) {
@@ -366,12 +543,13 @@ export function RoomProvider({ roomId, userName, children }) {
   }, [state.followingId, provider, state.activeFileId])
 
   // ── File operations ──
-  const createFile = useCallback((name, parentId = null) => {
+  const createFile = useCallback((name, parentId = null, initialContent = '') => {
+    if (isReadOnly) return null
     const fileId = generateId()
     const language = detectLanguage(name)
     ydoc.transact(() => {
-      // Create Y.Text inside the doc context so it's properly linked
-      const yText = ydoc.getText(`file-${fileId}`)
+      // Nested Y.Text must be created with `new Y.Text()`, NOT `ydoc.getText(...)`
+      const yText = new Y.Text(initialContent)
       yFiles.set(fileId, yText)
       yFileTree.push([{
         id: fileId,
@@ -383,9 +561,10 @@ export function RoomProvider({ roomId, userName, children }) {
     })
     dispatch({ type: ACTIONS.OPEN_TAB, payload: { fileId } })
     return fileId
-  }, [ydoc, yFiles, yFileTree])
+  }, [ydoc, yFiles, yFileTree, isReadOnly])
 
   const createFolder = useCallback((name, parentId = null) => {
+    if (isReadOnly) return null
     const folderId = generateId()
     yFileTree.push([{
       id: folderId,
@@ -394,39 +573,49 @@ export function RoomProvider({ roomId, userName, children }) {
       parentId,
     }])
     return folderId
-  }, [yFileTree])
+  }, [yFileTree, isReadOnly])
 
   const deleteFile = useCallback((fileId) => {
+    if (isReadOnly) return
     const files = yFileTree.toArray()
-    const idx = files.findIndex(f => f.id === fileId)
-    if (idx === -1) return
+    const target = files.find(f => f.id === fileId)
+    if (!target) return
 
-    const file = files[idx]
-    ydoc.transact(() => {
-      // Delete the file entry
-      yFileTree.delete(idx, 1)
-      // Delete content if it's a file
-      if (file.type === 'file') {
-        yFiles.delete(fileId)
-      }
-      // Delete children if it's a folder
-      if (file.type === 'folder') {
-        const children = files.filter(f => f.parentId === fileId)
-        children.forEach(child => {
-          const childIdx = yFileTree.toArray().findIndex(f => f.id === child.id)
-          if (childIdx !== -1) {
-            yFileTree.delete(childIdx, 1)
-            if (child.type === 'file') yFiles.delete(child.id)
+    // Collect target + all recursive descendants
+    const idsToDelete = new Set([fileId])
+    if (target.type === 'folder') {
+      let added = true
+      while (added) {
+        added = false
+        for (const item of files) {
+          if (item.parentId && idsToDelete.has(item.parentId) && !idsToDelete.has(item.id)) {
+            idsToDelete.add(item.id)
+            added = true
           }
-        })
+        }
+      }
+    }
+
+    ydoc.transact(() => {
+      // Delete backwards by index so indices stay valid
+      const current = yFileTree.toArray()
+      for (let i = current.length - 1; i >= 0; i--) {
+        if (idsToDelete.has(current[i].id)) {
+          yFileTree.delete(i, 1)
+          if (current[i].type === 'file') {
+            yFiles.delete(current[i].id)
+          }
+        }
       }
     })
 
-    // Close tab if open
-    dispatch({ type: ACTIONS.CLOSE_TAB, payload: { fileId } })
-  }, [ydoc, yFiles, yFileTree])
+    idsToDelete.forEach(id => {
+      dispatch({ type: ACTIONS.CLOSE_TAB, payload: { fileId: id } })
+    })
+  }, [ydoc, yFiles, yFileTree, isReadOnly])
 
   const renameFile = useCallback((fileId, newName) => {
+    if (isReadOnly) return
     const files = yFileTree.toArray()
     const idx = files.findIndex(f => f.id === fileId)
     if (idx === -1) return
@@ -440,27 +629,52 @@ export function RoomProvider({ roomId, userName, children }) {
       yFileTree.delete(idx, 1)
       yFileTree.insert(idx, [file])
     })
-  }, [ydoc, yFileTree])
+  }, [ydoc, yFileTree, isReadOnly])
+
+  const setFileLanguage = useCallback((fileId, language) => {
+    if (isReadOnly) return
+    const files = yFileTree.toArray()
+    const idx = files.findIndex(f => f.id === fileId)
+    if (idx === -1) return
+    const updated = { ...files[idx], language }
+    ydoc.transact(() => {
+      yFileTree.delete(idx, 1)
+      yFileTree.insert(idx, [updated])
+    })
+  }, [ydoc, yFileTree, isReadOnly])
 
   const getFileContent = useCallback((fileId) => {
-    // Try the yFiles map first (for files created in this session)
     let yText = yFiles.get(fileId)
     if (yText) return yText
-    // Fallback: try getText with the prefixed key (for newly created files)
-    yText = ydoc.getText(`file-${fileId}`)
-    return yText
+    // Legacy fallback if a room created root-level text previously
+    const fallback = ydoc.getText(`file-${fileId}`)
+    return fallback
   }, [yFiles, ydoc])
+
+  const markTabSyncing = useCallback((fileId) => {
+    setUnsyncedTabs(prev => {
+      const next = new Set(prev)
+      next.add(fileId)
+      return next
+    })
+    setTimeout(() => {
+      setUnsyncedTabs(prev => {
+        const next = new Set(prev)
+        next.delete(fileId)
+        return next
+      })
+    }, 500)
+  }, [])
 
   const openTab = useCallback((fileId) => {
     dispatch({ type: ACTIONS.OPEN_TAB, payload: { fileId } })
-    // Update awareness
     if (provider) {
-      const state = provider.awareness.getLocalState()
+      const lState = provider.awareness.getLocalState()
       provider.awareness.setLocalStateField('user', {
-        ...(state?.user || { username: userName, color: getUserColor(userName) }),
+        ...(lState?.user || { username: userName, color: getUserColor(userName) }),
         currentFileId: fileId,
         lastActivity: Date.now(),
-        status: state?.user?.status === 'away' ? 'idle' : (state?.user?.status || 'idle')
+        status: lState?.user?.status === 'away' ? 'idle' : (lState?.user?.status || 'idle'),
       })
     }
   }, [provider, userName])
@@ -472,29 +686,123 @@ export function RoomProvider({ roomId, userName, children }) {
   const setActiveFile = useCallback((fileId) => {
     dispatch({ type: ACTIONS.SET_ACTIVE_FILE, payload: fileId })
     if (provider) {
-      const state = provider.awareness.getLocalState()
+      const lState = provider.awareness.getLocalState()
       provider.awareness.setLocalStateField('user', {
-        ...(state?.user || { username: userName, color: getUserColor(userName) }),
+        ...(lState?.user || { username: userName, color: getUserColor(userName) }),
         currentFileId: fileId,
         lastActivity: Date.now(),
-        status: state?.user?.status === 'away' ? 'idle' : (state?.user?.status || 'idle')
+        status: lState?.user?.status === 'away' ? 'idle' : (lState?.user?.status || 'idle'),
       })
     }
   }, [provider, userName])
 
   const toggleHand = useCallback(() => {
     if (provider) {
-      const state = provider.awareness.getLocalState()
+      const lState = provider.awareness.getLocalState()
       provider.awareness.setLocalStateField('user', {
-        ...(state?.user || { username: userName, color: getUserColor(userName) }),
-        handRaised: !state?.user?.handRaised,
-        lastActivity: Date.now()
+        ...(lState?.user || { username: userName, color: getUserColor(userName) }),
+        handRaised: !lState?.user?.handRaised,
+        lastActivity: Date.now(),
       })
     }
   }, [provider, userName])
 
+  // ── Inline Comments operations (synced via yComments) ──
+  const addComment = useCallback(({ fileId, fileName, lineNumber, text }) => {
+    if (!text?.trim()) return
+    const comment = {
+      id: generateId(),
+      fileId,
+      fileName,
+      lineNumber: Number(lineNumber) || 1,
+      author: userName,
+      color: getUserColor(userName),
+      text: text.trim(),
+      resolved: false,
+      createdAt: new Date().toISOString(),
+      replies: [],
+    }
+    yComments.push([comment])
+  }, [yComments, userName])
+
+  const replyComment = useCallback((commentId, text) => {
+    if (!text?.trim()) return
+    const list = yComments.toArray()
+    const idx = list.findIndex(c => c.id === commentId)
+    if (idx === -1) return
+    const item = {
+      ...list[idx],
+      replies: [
+        ...(list[idx].replies || []),
+        {
+          id: generateId(),
+          author: userName,
+          color: getUserColor(userName),
+          text: text.trim(),
+          createdAt: new Date().toISOString(),
+        },
+      ],
+    }
+    ydoc.transact(() => {
+      yComments.delete(idx, 1)
+      yComments.insert(idx, [item])
+    })
+  }, [yComments, ydoc, userName])
+
+  const toggleResolveComment = useCallback((commentId) => {
+    const list = yComments.toArray()
+    const idx = list.findIndex(c => c.id === commentId)
+    if (idx === -1) return
+    const item = { ...list[idx], resolved: !list[idx].resolved }
+    ydoc.transact(() => {
+      yComments.delete(idx, 1)
+      yComments.insert(idx, [item])
+    })
+  }, [yComments, ydoc])
+
+  const deleteComment = useCallback((commentId) => {
+    const list = yComments.toArray()
+    const idx = list.findIndex(c => c.id === commentId)
+    if (idx === -1) return
+    yComments.delete(idx, 1)
+  }, [yComments])
+
+  // ── Host controls ──
+  const setRoomMode = useCallback((mode) => {
+    if (!isHost) return
+    yMeta.set('roomMode', mode)
+    if (mainSocket) mainSocket.emit('host:set-mode', { mode })
+  }, [isHost, yMeta, mainSocket])
+
+  const setPublicEmbedEnabled = useCallback((enabled) => {
+    if (!isHost) return
+    yMeta.set('publicEmbedEnabled', !!enabled)
+    if (mainSocket) mainSocket.emit('host:set-embed', { enabled: !!enabled })
+  }, [isHost, yMeta, mainSocket])
+
+  const kickUser = useCallback((targetSocketId) => {
+    if (!isHost || !mainSocket || !targetSocketId) return
+    mainSocket.emit('host:kick', { targetSocketId })
+  }, [isHost, mainSocket])
+
+  const toggleUserReadOnly = useCallback((targetSocketId, readOnly) => {
+    if (!isHost || !mainSocket || !targetSocketId) return
+    mainSocket.emit('host:set-readonly', { targetSocketId, readOnly })
+  }, [isHost, mainSocket])
+
+  const grantWriteAccess = useCallback((targetSocketId, grant) => {
+    if (!isHost || !mainSocket || !targetSocketId) return
+    mainSocket.emit('host:grant-write', { targetSocketId, grant })
+  }, [isHost, mainSocket])
+
+  const transferHost = useCallback((targetSocketId) => {
+    if (!isHost || !mainSocket || !targetSocketId) return
+    mainSocket.emit('host:transfer', { targetSocketId })
+  }, [isHost, mainSocket])
+
   const value = useMemo(() => ({
     ...state,
+    users: mergedUsers,
     provider,
     mainSocket,
     ydoc,
@@ -502,29 +810,62 @@ export function RoomProvider({ roomId, userName, children }) {
     yFileTree,
     yMeta,
     yComments,
+    yWhiteboard,
+    comments,
     roomId,
     userName,
+    sessionToken,
     isHost,
+    isReadOnly,
+    serverReadOnly,
+    hasWriteAccess,
     roomMode,
     modeConfig,
     publicEmbedEnabled,
-    setRoomMode: (mode) => yMeta.set('roomMode', mode),
-    setPublicEmbedEnabled: (enabled) => yMeta.set('publicEmbedEnabled', enabled),
+    forkedFrom,
+    awaySummary,
+    unsyncedTabs,
+    fontSize,
+    setFontSize,
+    passwordRequired,
+    passwordError,
+    submitPassword,
+    roomError,
+    kickedMessage,
+    roomDeletedMessage,
+    examStatus,
+    setRoomMode,
+    setPublicEmbedEnabled,
+    kickUser,
+    toggleUserReadOnly,
+    grantWriteAccess,
+    transferHost,
     setFollowingId: (id) => dispatch({ type: ACTIONS.SET_FOLLOWING, payload: id }),
     createFile,
     createFolder,
     deleteFile,
     renameFile,
+    setFileLanguage,
     getFileContent,
+    markTabSyncing,
     openTab,
     closeTab,
     setActiveFile,
     toggleHand,
     setAwaySummary,
-  }), [state, provider, mainSocket, ydoc, yFiles, yFileTree, yMeta, yComments, roomId, userName,
-       isHost, roomMode, modeConfig, publicEmbedEnabled,
-       createFile, createFolder, deleteFile, renameFile, getFileContent,
-       openTab, closeTab, setActiveFile, toggleHand, awaySummary])
+    addComment,
+    replyComment,
+    toggleResolveComment,
+    deleteComment,
+  }), [
+    state, mergedUsers, provider, mainSocket, ydoc, yFiles, yFileTree, yMeta, yComments, yWhiteboard, comments,
+    roomId, userName, sessionToken, isHost, isReadOnly, serverReadOnly, hasWriteAccess,
+    roomMode, modeConfig, publicEmbedEnabled, forkedFrom, awaySummary, unsyncedTabs, fontSize, setFontSize,
+    passwordRequired, passwordError, submitPassword, roomError, kickedMessage, roomDeletedMessage, examStatus,
+    setRoomMode, setPublicEmbedEnabled, kickUser, toggleUserReadOnly, grantWriteAccess, transferHost,
+    createFile, createFolder, deleteFile, renameFile, setFileLanguage, getFileContent, markTabSyncing,
+    openTab, closeTab, setActiveFile, toggleHand, addComment, replyComment, toggleResolveComment, deleteComment,
+  ])
 
   return (
     <RoomContext.Provider value={value}>

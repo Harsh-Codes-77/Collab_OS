@@ -13,11 +13,11 @@ const TOAST_ICONS = {
 }
 
 const TOAST_COLORS = {
-  success: { bg: 'rgba(34, 197, 94, 0.10)', border: 'rgba(34, 197, 94, 0.18)', icon: '#22c55e' },
-  error: { bg: 'rgba(229, 72, 77, 0.10)', border: 'rgba(229, 72, 77, 0.18)', icon: '#e5484d' },
-  info: { bg: 'rgba(130, 170, 255, 0.10)', border: 'rgba(130, 170, 255, 0.18)', icon: '#82aaff' },
-  join: { bg: 'rgba(34, 197, 94, 0.10)', border: 'rgba(34, 197, 94, 0.18)', icon: '#22c55e' },
-  leave: { bg: 'rgba(100, 106, 115, 0.10)', border: 'rgba(100, 106, 115, 0.18)', icon: '#646a73' },
+  success: { bg: 'rgba(34, 197, 94, 0.12)', border: 'rgba(34, 197, 94, 0.25)', icon: '#22c55e' },
+  error: { bg: 'rgba(229, 72, 77, 0.12)', border: 'rgba(229, 72, 77, 0.25)', icon: '#e5484d' },
+  info: { bg: 'rgba(130, 170, 255, 0.12)', border: 'rgba(130, 170, 255, 0.25)', icon: '#82aaff' },
+  join: { bg: 'rgba(34, 197, 94, 0.12)', border: 'rgba(34, 197, 94, 0.25)', icon: '#22c55e' },
+  leave: { bg: 'rgba(100, 106, 115, 0.12)', border: 'rgba(100, 106, 115, 0.25)', icon: '#646a73' },
 }
 
 let toastIdCounter = 0
@@ -34,6 +34,16 @@ export function ToastProvider({ children }) {
   const removeToast = useCallback((id) => {
     setToasts(prev => prev.filter(t => t.id !== id))
   }, [])
+
+  // Support global 'toast' CustomEvent from non-React helpers / Monaco handlers
+  useEffect(() => {
+    const handler = (e) => {
+      const { message, type = 'info', duration = 3500 } = e.detail || {}
+      if (message) addToast(message, type, duration)
+    }
+    window.addEventListener('toast', handler)
+    return () => window.removeEventListener('toast', handler)
+  }, [addToast])
 
   return (
     <ToastContext.Provider value={{ addToast, removeToast }}>
@@ -82,7 +92,6 @@ function ToastItem({ toast, onRemove }) {
     const el = ref.current
     if (!el) return
 
-    // Snappy slide in
     gsap.fromTo(el,
       { x: 80, opacity: 0, scale: 0.95 },
       { x: 0, opacity: 1, scale: 1, duration: 0.3, ease: 'power2.out' }
@@ -121,7 +130,8 @@ function ToastItem({ toast, onRemove }) {
         alignItems: 'center',
         gap: '8px',
         padding: '10px 12px',
-        background: colors.bg,
+        background: '#111111',
+        backgroundImage: `linear-gradient(${colors.bg}, ${colors.bg})`,
         border: `1px solid ${colors.border}`,
         borderRadius: 'var(--radius-md)',
         pointerEvents: 'auto',
@@ -134,7 +144,7 @@ function ToastItem({ toast, onRemove }) {
       <div style={{ flex: 1, lineHeight: 1.4, display: 'flex', flexDirection: 'column', gap: '4px' }}>
         <span>{message}</span>
         {action && (
-          <button 
+          <button
             onClick={() => { action.onClick(); handleDismiss() }}
             style={{ alignSelf: 'flex-start', background: colors.icon, color: '#fff', border: 'none', borderRadius: '4px', padding: '2px 8px', fontSize: '10px', cursor: 'pointer', fontWeight: 600 }}
           >

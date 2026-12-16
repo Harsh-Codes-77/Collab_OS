@@ -1,10 +1,12 @@
 import { useEffect, useState, useCallback, useRef } from 'react'
 import { useParams, useSearchParams, useNavigate } from 'react-router-dom'
 import gsap from 'gsap'
-import { Code2, Copy, Check, Download, Trash2, MessageSquare, History, Search, Share2, Menu, Hand, Bell, Settings, FileText, GitFork, StickyNote } from 'lucide-react'
-import { RoomProvider, useRoom } from '../context/RoomContext'
-
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
+import {
+  Code2, Copy, Check, Download, Trash2, MessageSquare, History, Search,
+  Share2, Hand, Bell, Settings, FileText, GitFork, StickyNote, GraduationCap,
+  Video, PenTool, MessageSquarePlus, Lock, UserX, Crown, ShieldOff, ClipboardList, Upload
+} from 'lucide-react'
+import { RoomProvider, useRoom, ROOM_MODES } from '../context/RoomContext'
 import { useToast } from '../components/Toast'
 import FileTree from '../components/FileTree'
 import TabBar from '../components/TabBar'
@@ -15,16 +17,25 @@ import HistoryPanel from '../components/HistoryPanel'
 import CommandPalette from '../components/CommandPalette'
 import ExportMenu from '../components/ExportMenu'
 import AwaySummaryPanel from '../components/AwaySummaryPanel'
-import PrivateNotesPanel from '../components/PrivateNotesPanel'
 import RoomSettingsModal from '../components/RoomSettingsModal'
 import ScratchPadPanel from '../components/ScratchPadPanel'
+import NotesHubPanel from '../components/NotesHubPanel'
+import ExamPanel from '../components/ExamPanel'
+import InterviewPanel from '../components/InterviewPanel'
+import WhiteboardPanel from '../components/WhiteboardPanel'
+import CommentsPanel from '../components/CommentsPanel'
+import AssignmentsPanel from '../components/AssignmentsPanel'
+import DocumentImportModal from '../components/DocumentImportModal'
 import { getUserColor } from '../utils/helpers'
+
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 export default function EditorPage() {
   const { roomId } = useParams()
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
   const userName = searchParams.get('username')
+  const modeParam = searchParams.get('mode')
 
   useEffect(() => {
     if (!userName) navigate(`/?room=${encodeURIComponent(roomId)}`)
@@ -33,33 +44,55 @@ export default function EditorPage() {
   if (!userName) return null
 
   return (
-    <RoomProvider roomId={roomId} userName={userName}>
+    <RoomProvider roomId={roomId} userName={userName} initialModeFromUrl={modeParam}>
       <EditorLayout />
     </RoomProvider>
   )
 }
 
 function EditorLayout() {
+  const navigate = useNavigate()
   const room = useRoom()
-  const { users, roomId, userName, files, activeFileId, getFileContent, awaySummary, setAwaySummary } = room
+  const {
+    users, roomId, userName, files, activeFileId, getFileContent, awaySummary,
+    setAwaySummary, isHost, isReadOnly, roomMode, forkedFrom, sessionToken,
+    passwordRequired, passwordError, submitPassword, kickedMessage, roomDeletedMessage,
+    comments
+  } = room
   const { addToast } = useToast()
+
   const [copied, setCopied] = useState(false)
-  const [chatOpen, setChatOpen] = useState(false)
-  const [historyOpen, setHistoryOpen] = useState(false)
+  const [activePanel, setActivePanel] = useState(null) // 'chat' | 'history' | 'scratch' | 'notes' | 'exam' | 'interview' | 'whiteboard' | 'comments'
+  const [commentTarget, setCommentTarget] = useState(null)
   const [consoleOpen, setConsoleOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [notesOpen, setNotesOpen] = useState(false)
-  const [scratchOpen, setScratchOpen] = useState(false)
+  const [importDocOpen, setImportDocOpen] = useState(false)
+  const [pwInput, setPwInput] = useState('')
+  const [pwChecking, setPwChecking] = useState(false)
   const sidebarRef = useRef(null)
+  const autoOpenedModeRef = useRef(false)
+
+  const togglePanel = useCallback((panel) => {
+    setActivePanel(prev => prev === panel ? null : panel)
+  }, [])
+
+  // Auto-open mode-specific panel once on entering Exam or Interview mode
+  useEffect(() => {
+    if (autoOpenedModeRef.current) return
+    if (roomMode === 'exam') {
+      setActivePanel('exam')
+      autoOpenedModeRef.current = true
+    } else if (roomMode === 'interview') {
+      setActivePanel('interview')
+      autoOpenedModeRef.current = true
+    }
+  }, [roomMode])
 
   useEffect(() => {
-    // Page load animation
     gsap.to('.editor-container', { opacity: 1, duration: 0.3 })
-    
-    // Sidebar stagger animation
     if (sidebarRef.current) {
       const sections = sidebarRef.current.querySelectorAll('.sidebar-section')
       gsap.fromTo(sections, { y: 12, opacity: 0 }, { y: 0, opacity: 1, duration: 0.25, stagger: 0.04, ease: 'power2.out', delay: 0.1 })
@@ -78,7 +111,17 @@ function EditorLayout() {
     return () => window.removeEventListener('keydown', handler)
   }, [])
 
-  // Join toast
+  // Line comment shortcut event from EditorPane
+  useEffect(() => {
+    const handler = (e) => {
+      setCommentTarget(e.detail)
+      setActivePanel('comments')
+    }
+    window.addEventListener('collabos-add-comment', handler)
+    return () => window.removeEventListener('collabos-add-comment', handler)
+  }, [])
+
+  // Room Socket notifications
   useEffect(() => {
     if (!room.mainSocket) return
     const socket = room.mainSocket
@@ -91,12 +134,11 @@ function EditorLayout() {
     }
 
     let flashInterval
-    let originalTitle = document.title
+    const originalTitle = document.title
 
     const onPing = ({ targetClientId, fromUsername }) => {
       if (room.provider?.awareness?.clientID === targetClientId) {
         addToast(`${fromUsername} pinged you!`, 'info')
-        
         if (document.hidden) {
           let isFlashing = false
           clearInterval(flashInterval)
@@ -104,7 +146,7 @@ function EditorLayout() {
             document.title = isFlashing ? '🔔 Ping!' : originalTitle
             isFlashing = !isFlashing
           }, 500)
-          
+
           const onVis = () => {
             if (!document.hidden) {
               clearInterval(flashInterval)
@@ -116,7 +158,7 @@ function EditorLayout() {
         }
       }
     }
-    
+
     const onForkCreated = ({ newRoomId, byUsername }) => {
       if (byUsername !== userName) {
         addToast(`${byUsername} forked this session`, 'info', 10000, {
@@ -127,15 +169,10 @@ function EditorLayout() {
         })
       }
     }
-    
-    const onCheckpointRestored = () => {
-      addToast('Checkpoint restored successfully', 'success')
-    }
-    
+
+    const onCheckpointRestored = () => addToast('Checkpoint restored successfully', 'success')
     const onCheckpointSaved = ({ label, author }) => {
-      if (author !== userName) {
-        addToast(`${author} created save point "${label}"`, 'info')
-      }
+      if (author !== userName) addToast(`${author} created save point "${label}"`, 'info')
     }
 
     socket.on('user-joined', onJoin)
@@ -145,8 +182,8 @@ function EditorLayout() {
     socket.on('fork:created', onForkCreated)
     socket.on('checkpoint:restored', onCheckpointRestored)
     socket.on('checkpoint:saved', onCheckpointSaved)
-    
-    return () => { 
+
+    return () => {
       socket.off('user-joined', onJoin)
       socket.off('user-left', onLeave)
       socket.off('spotlight:request', onSpotlightRequest)
@@ -160,13 +197,14 @@ function EditorLayout() {
   }, [room.mainSocket, room.provider, userName, addToast, room])
 
   const handleCopyLink = async () => {
-    await navigator.clipboard.writeText(roomId)
+    const inviteUrl = `${window.location.origin}/?room=${encodeURIComponent(roomId)}`
+    await navigator.clipboard.writeText(inviteUrl)
     setCopied(true)
-    addToast('Room ID copied', 'success')
+    addToast('Invite link copied to clipboard', 'success')
     setTimeout(() => setCopied(false), 2000)
   }
 
-  const handleDownload = () => {
+  const handleDownload = useCallback(() => {
     const f = files.find(f => f.id === activeFileId)
     if (!f) return
     const yText = getFileContent(activeFileId)
@@ -174,32 +212,34 @@ function EditorLayout() {
     const blob = new Blob([yText.toString()], { type: 'text/plain' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
-    a.href = url; a.download = f.name
-    document.body.appendChild(a); a.click(); document.body.removeChild(a)
+    a.href = url
+    a.download = f.name
+    document.body.appendChild(a)
+    a.click()
+    document.body.removeChild(a)
     URL.revokeObjectURL(url)
     addToast(`Downloaded ${f.name}`, 'success')
-  }
+  }, [files, activeFileId, getFileContent, addToast])
 
-  const handleFork = async () => {
+  const handleFork = useCallback(async () => {
     try {
       addToast('Creating fork...', 'info')
-      const res = await fetch(`${BACKEND_URL}/api/rooms/${roomId}/fork`, {
+      const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/fork`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username: userName })
+        body: JSON.stringify({ username: userName, sessionToken })
       })
       if (!res.ok) throw new Error('Fork failed')
       const data = await res.json()
-      
-      window.open(`/room/${encodeURIComponent(data.newRoomId)}?username=${encodeURIComponent(userName)}&mode=${room.roomMode}`, '_blank')
+      window.open(`/room/${encodeURIComponent(data.newRoomId)}?username=${encodeURIComponent(userName)}&mode=${roomMode}`, '_blank')
       addToast('Fork created successfully', 'success')
-    } catch (err) {
+    } catch {
       addToast('Failed to fork room', 'error')
     }
-  }
+  }, [roomId, userName, sessionToken, roomMode, addToast])
 
   const handleClear = () => {
-    if (!activeFileId) return
+    if (isReadOnly || !activeFileId) return
     const yText = getFileContent(activeFileId)
     if (!yText) return
     if (confirm('Clear this file for everyone?')) {
@@ -209,33 +249,117 @@ function EditorLayout() {
   }
 
   const handlePaletteAction = useCallback((action) => {
-    if (action === 'chat') setChatOpen(p => !p)
-    else if (action === 'history') setHistoryOpen(p => !p)
+    if (['chat', 'history', 'scratch', 'notes', 'exam', 'interview', 'whiteboard', 'comments', 'assignments'].includes(action)) {
+      togglePanel(action)
+    } else if (action === 'import-doc') setImportDocOpen(true)
     else if (action === 'console') setConsoleOpen(p => !p)
     else if (action === 'download') handleDownload()
-    else if (action === 'copied') addToast('Link copied', 'success')
-    else if (action === 'run') setConsoleOpen(true)
-  }, [activeFileId, files, getFileContent, addToast])
+    else if (action === 'copied') addToast('Invite link copied', 'success')
+    else if (action === 'run') {
+      setConsoleOpen(true)
+      setTimeout(() => window.dispatchEvent(new CustomEvent('collabos-run-code')), 50)
+    } else if (action === 'format') window.dispatchEvent(new CustomEvent('collabos-format-code'))
+    else if (action === 'settings') setSettingsOpen(true)
+    else if (action === 'fork') handleFork()
+  }, [togglePanel, handleDownload, handleFork, addToast])
 
-  const fileCount = files.filter(f => f.type === 'file').length
+  const handlePasswordSubmit = async (e) => {
+    e.preventDefault()
+    if (!pwInput.trim()) return
+    setPwChecking(true)
+    await submitPassword(pwInput.trim())
+    setPwChecking(false)
+  }
+
+  // Kicked or Room Deleted Blocking Screen
+  if (kickedMessage || roomDeletedMessage) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
+        <div className="max-w-sm w-full p-6 rounded-lg text-center space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+          <ShieldOff size={32} className="mx-auto" style={{ color: 'var(--color-error)' }} />
+          <h2 style={{ fontSize: '16px', fontWeight: 600 }}>{kickedMessage || roomDeletedMessage}</h2>
+          <button onClick={() => navigate('/')} className="px-4 py-2 rounded-md cursor-pointer border-none font-semibold" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px' }}>
+            Return Home
+          </button>
+        </div>
+      </div>
+    )
+  }
+
+  // Password Prompt Gate
+  if (passwordRequired) {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-4" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
+        <form onSubmit={handlePasswordSubmit} className="max-w-sm w-full p-6 rounded-lg space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+          <div className="flex items-center gap-2.5">
+            <Lock size={18} style={{ color: 'var(--color-accent)' }} />
+            <h2 style={{ fontSize: '15px', fontWeight: 600 }}>Password Protected Room</h2>
+          </div>
+          <p style={{ fontSize: '12px', color: 'var(--color-text-3)' }}>
+            Enter the room password for <code style={{ color: 'var(--color-text)' }}>{roomId}</code> to access the workspace.
+          </p>
+          <input
+            type="password"
+            autoFocus
+            value={pwInput}
+            onChange={(e) => setPwInput(e.target.value)}
+            placeholder="Room password"
+            className="w-full px-3 py-2 rounded-md outline-none"
+            style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '13px' }}
+          />
+          {passwordError && (
+            <div className="text-xs px-2.5 py-1.5 rounded" style={{ background: 'var(--color-error-muted)', color: 'var(--color-error)' }}>
+              {passwordError}
+            </div>
+          )}
+          <div className="flex gap-2">
+            <button type="button" onClick={() => navigate('/')} className="px-3 py-2 rounded-md cursor-pointer" style={{ background: 'transparent', border: '1px solid var(--color-border)', color: 'var(--color-text-3)', fontSize: '12px' }}>
+              Back
+            </button>
+            <button type="submit" disabled={pwChecking} className="flex-1 py-2 rounded-md cursor-pointer border-none font-semibold" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px' }}>
+              {pwChecking ? 'Verifying...' : 'Unlock Room'}
+            </button>
+          </div>
+        </form>
+      </div>
+    )
+  }
+
+  const openCommentCount = (comments || []).filter(c => !c.resolved).length
+
+  const toolButtons = [
+    { id: 'chat', label: 'Chat', icon: MessageSquare },
+    { id: 'notes', label: 'Notes', icon: FileText },
+    { id: 'exam', label: 'Exam', icon: GraduationCap, badge: roomMode === 'exam' },
+    { id: 'assignments', label: 'Tasks', icon: ClipboardList },
+    { id: 'interview', label: 'Interview', icon: Video, badge: roomMode === 'interview' },
+    { id: 'whiteboard', label: 'Board', icon: PenTool },
+    { id: 'comments', label: 'Comments', icon: MessageSquarePlus, count: openCommentCount },
+    { id: 'history', label: 'History', icon: History },
+    { id: 'scratch', label: 'Scratch', icon: StickyNote },
+  ]
 
   return (
     <>
       <main className="editor-container h-screen w-full flex overflow-hidden opacity-0 relative" style={{ background: 'var(--color-bg)' }}>
-        
-        {/* Mobile sidebar overlay */}
         {sidebarOpen && (
           <div className="fixed inset-0 z-40 bg-black/50 md:hidden" onClick={() => setSidebarOpen(false)} />
         )}
 
         {/* Sidebar */}
-        <aside ref={sidebarRef} className={`sidebar w-56 flex flex-col shrink-0 ${sidebarOpen ? 'absolute inset-y-0 left-0 z-50' : 'hidden md:flex relative z-20'}`} style={{ background: 'var(--color-bg)', borderRight: '1px solid var(--color-border)' }}>
-          <div className="flex items-center gap-2 px-3 py-2.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
-            <div className="flex items-center justify-center w-6 h-6 rounded" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)' }}>
-              <Code2 size={12} style={{ color: 'var(--color-accent)' }} />
+        <aside ref={sidebarRef} className={`sidebar w-60 flex flex-col shrink-0 ${sidebarOpen ? 'absolute inset-y-0 left-0 z-50' : 'hidden md:flex relative z-20'}`} style={{ background: 'var(--color-bg)', borderRight: '1px solid var(--color-border)' }}>
+          <div className="flex items-center justify-between px-3 py-2.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
+            <div className="flex items-center gap-2 cursor-pointer" onClick={() => navigate('/')}>
+              <div className="flex items-center justify-center w-6 h-6 rounded" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)' }}>
+                <Code2 size={12} style={{ color: 'var(--color-accent)' }} />
+              </div>
+              <span style={{ fontFamily: 'var(--font-display)', fontWeight: 600, fontSize: '13px', color: 'var(--color-text-6)' }}>CollabOS</span>
             </div>
-            <span style={{ fontFamily: 'var(--font-display)', fontWeight: 600, fontSize: '13px', color: 'var(--color-text-6)' }}>CollabOS</span>
+            <span className="pill pill--accent uppercase" style={{ fontSize: '9px', padding: '1px 6px' }}>
+              {ROOM_MODES[roomMode]?.name || roomMode}
+            </span>
           </div>
+
           <div className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-3" style={{ fontFamily: 'var(--font-ui)' }}>
             {/* Quick search */}
             <button onClick={() => setPaletteOpen(true)} className="sidebar-section w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md cursor-pointer transition-all hover:bg-white/5 active:scale-95" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text-3)', fontSize: '12px' }}>
@@ -251,15 +375,15 @@ function EditorLayout() {
               </div>
               <div className="flex flex-col rounded-md px-2.5 py-1.5" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
                 <div className="flex items-center justify-between">
-                  <span className="truncate" style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--color-text-4)' }}>{roomId}</span>
-                  <button onClick={handleCopyLink} className="p-0.5 rounded cursor-pointer" style={{ color: copied ? 'var(--color-teal)' : 'var(--color-text-3)' }} aria-label="Copy Room ID">
+                  <span className="truncate" style={{ fontFamily: 'var(--font-mono)', fontSize: '11px', color: 'var(--color-text-4)' }} title={roomId}>{roomId}</span>
+                  <button onClick={handleCopyLink} className="p-0.5 rounded cursor-pointer bg-transparent border-none" style={{ color: copied ? 'var(--color-teal)' : 'var(--color-text-3)' }} aria-label="Copy Invite Link" title="Copy Invite Link">
                     {copied ? <Check size={12} /> : <Copy size={12} />}
                   </button>
                 </div>
-                {room.yMeta && room.yMeta.get('forkedFrom') && (
+                {forkedFrom && (
                   <div className="mt-1 flex items-center gap-1" style={{ fontSize: '9px', color: 'var(--color-text-3)' }}>
                     <GitFork size={9} />
-                    <span className="truncate">forked from {room.yMeta.get('forkedFrom').slice(0, 15)}...</span>
+                    <span className="truncate">forked from {forkedFrom}</span>
                   </div>
                 )}
               </div>
@@ -273,52 +397,65 @@ function EditorLayout() {
               <FileTree />
             </div>
 
-            {/* Actions */}
+            {/* Workspace Tools */}
             <div className="sidebar-section space-y-1.5">
               <div className="flex items-center gap-2">
-                <span className="eyebrow" style={{ fontSize: '10px' }}>Actions</span>
+                <span className="eyebrow" style={{ fontSize: '10px' }}>Tools & Modes</span>
                 <div className="flex-1 h-px" style={{ background: 'var(--color-border)' }} />
               </div>
-              <div className="flex gap-1.5">
-                <button onClick={handleDownload} className="flex-1 rounded-md py-2 flex flex-col items-center gap-1 cursor-pointer transition-all hover:bg-white/5 active:scale-95" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }} aria-label="Download">
-                  <Download size={13} style={{ color: 'var(--color-text-3)' }} />
-                  <span style={{ fontSize: '9px', color: 'var(--color-text-3)' }}>Export</span>
+              <div className="grid grid-cols-3 gap-1">
+                {toolButtons.map(btn => {
+                  const isActive = activePanel === btn.id
+                  const Icon = btn.icon
+                  return (
+                    <button
+                      key={btn.id}
+                      onClick={() => togglePanel(btn.id)}
+                      className="relative rounded-md py-1.5 flex flex-col items-center gap-0.5 cursor-pointer transition-all hover:bg-white/5 active:scale-95"
+                      style={{
+                        background: isActive ? 'var(--color-accent-muted)' : 'var(--color-surface)',
+                        border: `1px solid ${isActive ? 'var(--color-accent-border)' : btn.badge ? 'rgba(130,170,255,0.35)' : 'rgba(255,255,255,0.08)'}`,
+                        color: isActive ? 'var(--color-accent)' : 'var(--color-text-3)',
+                      }}
+                      title={btn.label}
+                    >
+                      <Icon size={12} />
+                      <span style={{ fontSize: '9px' }}>{btn.label}</span>
+                      {btn.count > 0 && (
+                        <span className="absolute -top-1 -right-1 px-1 rounded-full text-[8px] font-bold" style={{ background: '#f0c35a', color: '#0a0a0a' }}>
+                          {btn.count}
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+
+              <div className="flex gap-1.5 pt-0.5">
+                <button onClick={handleDownload} className="flex-1 rounded-md py-1.5 flex flex-col items-center gap-0.5 cursor-pointer transition-all hover:bg-white/5" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text-3)' }} title="Download active file">
+                  <Download size={12} />
+                  <span style={{ fontSize: '9px' }}>File</span>
                 </button>
-                <button onClick={handleFork} className="flex-1 rounded-md py-2 flex flex-col items-center gap-1 cursor-pointer transition-all hover:bg-white/5 active:scale-95" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }} aria-label="Fork">
-                  <GitFork size={13} style={{ color: 'var(--color-text-3)' }} />
-                  <span style={{ fontSize: '9px', color: 'var(--color-text-3)' }}>Fork</span>
+                <button onClick={handleFork} className="flex-1 rounded-md py-1.5 flex flex-col items-center gap-0.5 cursor-pointer transition-all hover:bg-white/5" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text-3)' }} title="Fork room">
+                  <GitFork size={12} />
+                  <span style={{ fontSize: '9px' }}>Fork</span>
                 </button>
-                <button onClick={handleClear} className="flex-1 rounded-md py-2 flex flex-col items-center gap-1 cursor-pointer transition-all hover:bg-white/5 active:scale-95" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }} aria-label="Clear">
-                  <Trash2 size={13} style={{ color: 'var(--color-text-3)' }} />
-                  <span style={{ fontSize: '9px', color: 'var(--color-text-3)' }}>Clear</span>
+                <button onClick={handleClear} disabled={isReadOnly} className="flex-1 rounded-md py-1.5 flex flex-col items-center gap-0.5 cursor-pointer transition-all hover:bg-white/5 disabled:opacity-30" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text-3)' }} title="Clear file">
+                  <Trash2 size={12} />
+                  <span style={{ fontSize: '9px' }}>Clear</span>
                 </button>
               </div>
-              <div className="flex gap-1.5 flex-wrap">
-                <button onClick={() => setChatOpen(p => !p)} className="flex-1 min-w-[60px] rounded-md py-2 flex flex-col items-center gap-1 cursor-pointer transition-all hover:bg-white/5 active:scale-95" style={{ background: chatOpen ? 'var(--color-accent-muted)' : 'var(--color-surface)', border: `1px solid ${chatOpen ? 'var(--color-accent-border)' : 'rgba(255,255,255,0.08)'}`, color: chatOpen ? 'var(--color-accent)' : 'var(--color-text-3)' }} aria-label="Toggle chat">
-                  <MessageSquare size={13} />
-                  <span style={{ fontSize: '9px' }}>Chat</span>
-                </button>
-                <button onClick={() => setHistoryOpen(p => !p)} className="flex-1 min-w-[60px] rounded-md py-2 flex flex-col items-center gap-1 cursor-pointer transition-all hover:bg-white/5 active:scale-95" style={{ background: historyOpen ? 'var(--color-accent-muted)' : 'var(--color-surface)', border: `1px solid ${historyOpen ? 'var(--color-accent-border)' : 'rgba(255,255,255,0.08)'}`, color: historyOpen ? 'var(--color-accent)' : 'var(--color-text-3)' }} aria-label="Toggle history">
-                  <History size={13} />
-                  <span style={{ fontSize: '9px' }}>History</span>
-                </button>
-                <button onClick={() => setScratchOpen(p => !p)} className="flex-1 min-w-[60px] rounded-md py-2 flex flex-col items-center gap-1 cursor-pointer transition-all hover:bg-white/5 active:scale-95" style={{ background: scratchOpen ? 'var(--color-accent-muted)' : 'var(--color-surface)', border: `1px solid ${scratchOpen ? 'var(--color-accent-border)' : 'rgba(255,255,255,0.08)'}`, color: scratchOpen ? 'var(--color-accent)' : 'var(--color-text-3)' }} aria-label="Toggle scratchpad">
-                  <StickyNote size={13} />
-                  <span style={{ fontSize: '9px' }}>Scratch</span>
-                </button>
-                {room.isHost && room.roomMode === 'interview' && (
-                  <button onClick={() => setNotesOpen(p => !p)} className="flex-1 min-w-[60px] rounded-md py-2 flex flex-col items-center gap-1 cursor-pointer transition-all hover:bg-white/5 active:scale-95" style={{ background: notesOpen ? 'var(--color-accent-muted)' : 'var(--color-surface)', border: `1px solid ${notesOpen ? 'var(--color-accent-border)' : 'rgba(255,255,255,0.08)'}`, color: notesOpen ? 'var(--color-accent)' : 'var(--color-text-3)' }} aria-label="Toggle notes">
-                    <FileText size={13} />
-                    <span style={{ fontSize: '9px' }}>Notes</span>
-                  </button>
-                )}
-              </div>
-              <button onClick={() => setExportOpen(true)} className="w-full rounded-md py-2 flex items-center justify-center gap-1.5 cursor-pointer transition-all hover:bg-white/5 active:scale-95" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text-3)', fontSize: '10px' }} aria-label="Export & share">
-                <Share2 size={12} /> Export & Share
+
+              <button onClick={() => setImportDocOpen(true)} className="w-full rounded-md py-1.5 flex items-center justify-center gap-1.5 cursor-pointer transition-all hover:bg-white/5" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)', color: 'var(--color-accent)', fontSize: '10px', fontWeight: 500 }}>
+                <Upload size={11} /> Upload Notes → Exam
+              </button>
+
+              <button onClick={() => setExportOpen(true)} className="w-full rounded-md py-1.5 flex items-center justify-center gap-1.5 cursor-pointer transition-all hover:bg-white/5" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text-3)', fontSize: '10px' }}>
+                <Share2 size={11} /> Export, PR & QR
               </button>
             </div>
 
-            {/* Users */}
+            {/* Users & Host Moderation */}
             <div className="sidebar-section space-y-1.5">
               <div className="flex items-center gap-2">
                 <span className="eyebrow" style={{ fontSize: '10px' }}>Users</span>
@@ -326,7 +463,7 @@ function EditorLayout() {
                 <div className="flex-1 h-px" style={{ background: 'var(--color-border)' }} />
               </div>
               <ul className="space-y-0.5">
-                {users.map((user, i) => {
+                {users.map((user) => {
                   const color = user.color || getUserColor(user.username)
                   const isUserHost = user.isHost
                   const isMe = user.username === userName
@@ -334,11 +471,11 @@ function EditorLayout() {
 
                   const handleSpotlight = () => {
                     if (isMe) {
-                      if (room.isHost) {
-                        room.mainSocket.emit('host:force-spotlight', { clientId })
+                      if (isHost) {
+                        room.mainSocket?.emit('host:force-spotlight', { clientId })
                         addToast('Forced everyone to follow you', 'success')
                       } else {
-                        room.mainSocket.emit('spotlight:request', { clientId })
+                        room.mainSocket?.emit('spotlight:request', { clientId })
                         addToast('Requested others to follow you', 'info')
                       }
                     } else {
@@ -349,67 +486,95 @@ function EditorLayout() {
 
                   const handlePing = (e) => {
                     e.stopPropagation()
-                    room.mainSocket.emit('ping:send', { targetClientId: clientId })
+                    room.mainSocket?.emit('ping:send', { targetClientId: clientId })
                     addToast(`Pinged ${user.username}`, 'info')
                   }
 
                   return (
-                    <li key={i} className="group flex items-center gap-2 px-2 py-1 rounded-md transition-colors" onMouseEnter={e => e.currentTarget.style.background = 'var(--color-surface)'} onMouseLeave={e => e.currentTarget.style.background = 'transparent'}>
-                      <div className="relative">
+                    <li key={user.clientId} className="group flex items-center gap-2 px-1.5 py-1 rounded-md transition-colors hover:bg-white/5">
+                      <div className="relative shrink-0">
                         {user.status === 'typing' && (
                           <div className="absolute inset-0 rounded-full animate-ping" style={{ background: color, opacity: 0.2, animationDuration: '2s' }} />
                         )}
-                        <div className="w-5 h-5 rounded-full flex items-center justify-center text-[9px] font-semibold relative z-10" style={{ background: color + '18', color, border: `1.5px solid ${color}33` }}>{user.username.charAt(0).toUpperCase()}</div>
+                        <div className="w-5 h-5 rounded-full flex items-center justify-center text-[9px] font-semibold relative z-10" style={{ background: color + '18', color, border: `1.5px solid ${color}33` }}>
+                          {user.username.charAt(0).toUpperCase()}
+                        </div>
                         <span className={`status-dot absolute -bottom-0.5 -right-0.5 z-20 ${user.status === 'away' ? 'bg-orange-400' : 'status-dot--online'}`} style={{ border: '1.5px solid var(--color-bg)' }} />
                       </div>
-                      <div className="flex-1 flex flex-col justify-center min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate block" style={{ fontSize: '11px', color: 'var(--color-text)', fontWeight: isMe ? 500 : 400 }}>
-                            {user.username} {isMe && <span style={{ color: 'var(--color-text-3)' }}>(You)</span>}
+
+                      <div className="flex-1 min-w-0">
+                        <div className="flex items-center gap-1">
+                          <span className="truncate" style={{ fontSize: '11px', color: 'var(--color-text)', fontWeight: isMe ? 500 : 400 }}>
+                            {user.username}
                           </span>
-                          {isUserHost && <span className="pill pill--info" style={{ fontSize: '8px', padding: '1px 4px' }}>HOST</span>}
+                          {isMe && <span style={{ fontSize: '9px', color: 'var(--color-text-3)' }}>(You)</span>}
+                          {isUserHost && <span className="pill pill--accent" style={{ fontSize: '8px', padding: '0px 4px' }}>HOST</span>}
+                          {user.readOnly && <span className="pill pill--danger" style={{ fontSize: '8px', padding: '0px 4px' }}>RO</span>}
                         </div>
                       </div>
-                      
-                      <div className="ml-auto flex items-center gap-1">
-                        {user.handRaised && <Hand size={12} style={{ color: 'var(--color-orange, #f97316)' }} className="group-hover:hidden" />}
-                        {user.status === 'typing' && !user.handRaised && (
-                          <div className="flex gap-0.5 items-center group-hover:hidden">
-                            <span className="typing-dot w-1 h-1 rounded-full animate-bounce" style={{ background: 'var(--color-text-3)' }} />
-                            <span className="typing-dot w-1 h-1 rounded-full animate-bounce" style={{ background: 'var(--color-text-3)', animationDelay: '0.1s' }} />
-                            <span className="typing-dot w-1 h-1 rounded-full animate-bounce" style={{ background: 'var(--color-text-3)', animationDelay: '0.2s' }} />
-                          </div>
-                        )}
-                        
-                        <div className="hidden group-hover:flex items-center gap-1">
-                          {room.isHost && room.roomMode === 'teaching' && !isMe && (
-                            <button 
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                const current = room.yMeta.get(`write_access_${clientId}`)
-                                room.yMeta.set(`write_access_${clientId}`, !current)
-                              }} 
-                              className="px-1.5 py-0.5 rounded transition-colors hover:bg-white/10" 
-                              style={{ fontSize: '9px', color: 'var(--color-text-3)', border: '1px solid var(--color-border)' }}
+
+                      <div className="ml-auto flex items-center gap-0.5">
+                        {user.handRaised && <Hand size={11} style={{ color: '#f97316' }} className="group-hover:hidden" />}
+                        <div className="hidden group-hover:flex items-center gap-0.5">
+                          {isHost && roomMode === 'teaching' && !isMe && user.socketId && (
+                            <button
+                              onClick={(e) => { e.stopPropagation(); room.grantWriteAccess(user.socketId, !user.hasWriteAccess) }}
+                              className="px-1 py-0.5 rounded text-[9px] cursor-pointer bg-transparent"
+                              style={{ color: user.hasWriteAccess ? 'var(--color-teal)' : 'var(--color-text-3)', border: '1px solid var(--color-border)' }}
+                              title={user.hasWriteAccess ? 'Revoke Write' : 'Grant Write'}
                             >
-                              {room.yMeta.get(`write_access_${clientId}`) ? 'Revoke Write' : 'Grant Write'}
+                              {user.hasWriteAccess ? 'Write✓' : '+Write'}
                             </button>
+                          )}
+                          {isHost && !isMe && user.socketId && (
+                            <>
+                              <button
+                                onClick={(e) => { e.stopPropagation(); room.toggleUserReadOnly(user.socketId, !user.readOnly) }}
+                                className="p-0.5 rounded cursor-pointer bg-transparent border-none hover:bg-white/10"
+                                style={{ color: user.readOnly ? 'var(--color-error)' : 'var(--color-text-3)' }}
+                                title={user.readOnly ? 'Restore Write' : 'Set Read-Only'}
+                              >
+                                <Lock size={10} />
+                              </button>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  if (confirm(`Transfer host role to ${user.username}?`)) room.transferHost(user.socketId)
+                                }}
+                                className="p-0.5 rounded cursor-pointer bg-transparent border-none hover:bg-white/10"
+                                style={{ color: 'var(--color-text-3)' }}
+                                title="Transfer Host"
+                              >
+                                <Crown size={10} />
+                              </button>
+                              <button
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  if (confirm(`Kick ${user.username}?`)) room.kickUser(user.socketId)
+                                }}
+                                className="p-0.5 rounded cursor-pointer bg-transparent border-none hover:bg-white/10"
+                                style={{ color: 'var(--color-error)' }}
+                                title="Kick User"
+                              >
+                                <UserX size={10} />
+                              </button>
+                            </>
                           )}
                           {isMe ? (
                             <>
-                              <button onClick={() => room.toggleHand()} className="flex items-center justify-center px-1 py-0.5 rounded transition-colors hover:bg-white/10" title={user.handRaised ? "Lower hand" : "Raise hand"}>
-                                <Hand size={12} style={{ color: user.handRaised ? 'var(--color-orange, #f97316)' : 'var(--color-text-3)' }} />
+                              <button onClick={() => room.toggleHand()} className="p-0.5 rounded cursor-pointer bg-transparent border-none hover:bg-white/10" title={user.handRaised ? 'Lower hand' : 'Raise hand'}>
+                                <Hand size={11} style={{ color: user.handRaised ? '#f97316' : 'var(--color-text-3)' }} />
                               </button>
-                              <button onClick={handleSpotlight} className="px-1.5 py-0.5 rounded transition-colors hover:bg-white/10" style={{ fontSize: '9px', color: 'var(--color-text-3)', border: '1px solid var(--color-border)' }}>
-                                {room.isHost ? 'Force Follow' : 'Spotlight'}
+                              <button onClick={handleSpotlight} className="px-1 py-0.5 rounded text-[9px] cursor-pointer bg-transparent" style={{ color: 'var(--color-text-3)', border: '1px solid var(--color-border)' }}>
+                                {isHost ? 'Broadcast' : 'Spotlight'}
                               </button>
                             </>
                           ) : (
                             <>
-                              <button onClick={handlePing} className="flex items-center justify-center px-1 py-0.5 rounded transition-colors hover:bg-white/10" title="Ping user">
-                                <Bell size={12} style={{ color: 'var(--color-text-3)' }} />
+                              <button onClick={handlePing} className="p-0.5 rounded cursor-pointer bg-transparent border-none hover:bg-white/10" title="Ping user">
+                                <Bell size={11} style={{ color: 'var(--color-text-3)' }} />
                               </button>
-                              <button onClick={handleSpotlight} className="px-1.5 py-0.5 rounded transition-colors hover:bg-white/10" style={{ fontSize: '9px', color: 'var(--color-text-3)', border: '1px solid var(--color-border)' }}>
+                              <button onClick={handleSpotlight} className="px-1 py-0.5 rounded text-[9px] cursor-pointer bg-transparent" style={{ color: 'var(--color-text-3)', border: '1px solid var(--color-border)' }}>
                                 Follow
                               </button>
                             </>
@@ -433,17 +598,24 @@ function EditorLayout() {
           </div>
         </div>
 
-        {/* Right panels */}
-        {chatOpen && <ChatPanel isOpen={chatOpen} onClose={() => setChatOpen(false)} />}
-        {historyOpen && <HistoryPanel isOpen={historyOpen} onClose={() => setHistoryOpen(false)} />}
-        {scratchOpen && <ScratchPadPanel isOpen={scratchOpen} onClose={() => setScratchOpen(false)} />}
-        {notesOpen && room.isHost && room.roomMode === 'interview' && <PrivateNotesPanel isOpen={notesOpen} onClose={() => setNotesOpen(false)} />}
+        {/* Right Panels */}
+        <ChatPanel isOpen={activePanel === 'chat'} onClose={() => setActivePanel(null)} />
+        <HistoryPanel isOpen={activePanel === 'history'} onClose={() => setActivePanel(null)} />
+        <ScratchPadPanel isOpen={activePanel === 'scratch'} onClose={() => setActivePanel(null)} />
+        <NotesHubPanel isOpen={activePanel === 'notes'} onClose={() => setActivePanel(null)} />
+        <ExamPanel isOpen={activePanel === 'exam'} onClose={() => setActivePanel(null)} />
+        <InterviewPanel isOpen={activePanel === 'interview'} onClose={() => setActivePanel(null)} />
+        <WhiteboardPanel isOpen={activePanel === 'whiteboard'} onClose={() => setActivePanel(null)} />
+        <CommentsPanel isOpen={activePanel === 'comments'} onClose={() => setActivePanel(null)} initialTarget={commentTarget} />
+        <AssignmentsPanel isOpen={activePanel === 'assignments'} onClose={() => setActivePanel(null)} />
+
         {awaySummary && <AwaySummaryPanel summary={awaySummary} onClose={() => setAwaySummary(null)} />}
       </main>
 
       <CommandPalette isOpen={paletteOpen} onClose={() => setPaletteOpen(false)} onAction={handlePaletteAction} />
       <ExportMenu isOpen={exportOpen} onClose={() => setExportOpen(false)} />
       <RoomSettingsModal isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <DocumentImportModal isOpen={importDocOpen} onClose={() => setImportDocOpen(false)} />
     </>
   )
 }

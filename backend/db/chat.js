@@ -18,11 +18,14 @@ export function saveMessage(roomId, username, message, userColor = null) {
 export function loadMessages(roomId, limit = 100) {
   const db = getDb()
   return db.prepare(`
-    SELECT id, username, message, user_color, created_at || 'Z' as created_at
-    FROM chat_messages
-    WHERE room_id = ?
-    ORDER BY created_at ASC
-    LIMIT ?
+    SELECT id, username, message, user_color, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as created_at
+    FROM (
+      SELECT * FROM chat_messages
+      WHERE room_id = ?
+      ORDER BY id DESC
+      LIMIT ?
+    )
+    ORDER BY id ASC
   `).all(roomId, limit)
 }
 
@@ -43,10 +46,10 @@ export function saveCheckpoint(id, roomId, snapshotBuffer, label = null, author 
 export function loadCheckpoints(roomId) {
   const db = getDb()
   return db.prepare(`
-    SELECT id, label, author, created_at
+    SELECT id, label, author, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as created_at
     FROM checkpoints
     WHERE room_id = ?
-    ORDER BY created_at DESC
+    ORDER BY rowid DESC
   `).all(roomId)
 }
 

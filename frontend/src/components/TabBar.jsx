@@ -1,9 +1,8 @@
 import { useRoom } from '../context/RoomContext'
-import { X, File, Menu, FileJson, FileCode, FileType, FileText, Image, FileBox } from 'lucide-react'
-import { useEffect, useRef, useState } from 'react'
+import { X, Menu, FileJson, FileCode, FileType, FileText, Image, FileBox } from 'lucide-react'
+import { useEffect, useRef, useCallback } from 'react'
 import gsap from 'gsap'
 
-// simple file icon helper
 const getFileIcon = (filename) => {
   const ext = filename.split('.').pop().toLowerCase()
   switch (ext) {
@@ -24,43 +23,43 @@ const getFileIcon = (filename) => {
 }
 
 export default function TabBar({ onToggleSidebar }) {
-  const { openTabs, activeFileId, files, openTab, closeTab } = useRoom()
+  const { openTabs, activeFileId, files, openTab, closeTab, unsyncedTabs } = useRoom()
   const indicatorRef = useRef(null)
   const tabsContainerRef = useRef(null)
   const tabRefs = useRef({})
-  
-  // Track local edits loosely for the unsaved dot (mocked as synced for now since Yjs handles it)
-  const [unsyncedTabs, setUnsyncedTabs] = useState(new Set())
 
-  useEffect(() => {
+  const updateIndicator = useCallback(() => {
     if (!activeFileId || !tabRefs.current[activeFileId] || !indicatorRef.current) {
       if (indicatorRef.current) {
-        gsap.to(indicatorRef.current, { opacity: 0, duration: 0.2 })
+        gsap.to(indicatorRef.current, { opacity: 0, duration: 0.15 })
       }
       return
     }
-
     const activeTabEl = tabRefs.current[activeFileId]
     const containerEl = tabsContainerRef.current
     if (!activeTabEl || !containerEl) return
 
-    const scrollLeft = containerEl.scrollLeft
-    const offsetLeft = activeTabEl.offsetLeft - scrollLeft
+    const offsetLeft = activeTabEl.offsetLeft - containerEl.scrollLeft
     const width = activeTabEl.offsetWidth
 
     gsap.to(indicatorRef.current, {
       opacity: 1,
       x: offsetLeft,
-      width: width,
+      width,
       duration: 0.2,
       ease: 'power2.out',
-      overwrite: 'auto'
+      overwrite: 'auto',
     })
-  }, [activeFileId, openTabs.length])
+  }, [activeFileId])
+
+  useEffect(() => {
+    updateIndicator()
+  }, [activeFileId, openTabs.length, files, updateIndicator])
 
   return (
     <div
       ref={tabsContainerRef}
+      onScroll={updateIndicator}
       className="flex items-center overflow-x-auto relative"
       style={{
         background: 'var(--color-bg)',
@@ -69,8 +68,8 @@ export default function TabBar({ onToggleSidebar }) {
         fontFamily: 'var(--font-ui)',
       }}
     >
-      <button 
-        className="md:hidden p-2 ml-1 cursor-pointer shrink-0" 
+      <button
+        className="md:hidden p-2 ml-1 cursor-pointer shrink-0"
         style={{ color: 'var(--color-text-3)', background: 'none', border: 'none' }}
         onClick={onToggleSidebar}
         aria-label="Toggle sidebar"
@@ -78,8 +77,7 @@ export default function TabBar({ onToggleSidebar }) {
         <Menu size={15} />
       </button>
 
-      {/* GSAP animated sliding indicator */}
-      <div 
+      <div
         ref={indicatorRef}
         className="absolute bottom-0 h-[2px] opacity-0 pointer-events-none z-10"
         style={{ background: 'var(--color-text-7)', left: 0 }}
@@ -94,6 +92,7 @@ export default function TabBar({ onToggleSidebar }) {
         if (!file) return null
         const isActive = tabId === activeFileId
         const Icon = getFileIcon(file.name)
+        const isSyncing = unsyncedTabs?.has(tabId)
 
         return (
           <div
@@ -118,13 +117,13 @@ export default function TabBar({ onToggleSidebar }) {
             <Icon size={13} style={{ color: isActive ? 'var(--color-text-7)' : 'var(--color-text-5)', flexShrink: 0 }} />
             <span className="truncate font-medium">{file.name}</span>
 
-            {/* Unsaved Dot */}
-            <div 
-              className="w-1.5 h-1.5 rounded-full ml-1"
-              style={{ 
-                background: 'var(--color-accent)', 
-                opacity: unsyncedTabs.has(tabId) ? 1 : 0,
-                transition: 'opacity 0.2s'
+            <div
+              className="w-1.5 h-1.5 rounded-full ml-1 shrink-0"
+              title={isSyncing ? 'Syncing...' : 'Synced'}
+              style={{
+                background: 'var(--color-accent)',
+                opacity: isSyncing ? 1 : 0,
+                transition: 'opacity 0.2s',
               }}
             />
 

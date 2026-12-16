@@ -1,6 +1,5 @@
 /**
  * Utility: assign a stable color to a user based on their session/client ID.
- * Uses a simple hash to index into the 8-color palette defined in design-tokens.
  */
 
 const USER_COLORS = [
@@ -14,9 +13,6 @@ const USER_COLORS = [
   '#f472b6', // pink
 ]
 
-/**
- * DJB2 hash — fast, decent distribution for short strings.
- */
 function hashString(str) {
   let hash = 5381
   for (let i = 0; i < str.length; i++) {
@@ -25,30 +21,36 @@ function hashString(str) {
   return hash
 }
 
-/**
- * Get a stable color for a user ID.
- * @param {string} userId — session ID, client ID, or username
- * @returns {string} hex color from the palette
- */
 export function getUserColor(userId) {
   if (!userId) return USER_COLORS[0]
   const index = hashString(String(userId)) % USER_COLORS.length
   return USER_COLORS[index]
 }
 
-/**
- * Get the full palette (useful for legends/previews).
- */
 export function getUserColorPalette() {
   return [...USER_COLORS]
 }
 
-/**
- * Detect Monaco language from file extension.
- */
+export function getSessionToken() {
+  let token = localStorage.getItem('collabos-session-token')
+  if (!token) {
+    token = typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 12)}`
+    localStorage.setItem('collabos-session-token', token)
+  }
+  return token
+}
+
+export function escapeCssString(str) {
+  return String(str || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, ' ')
+}
+
 const EXT_TO_LANGUAGE = {
   js: 'javascript',
   jsx: 'javascript',
+  mjs: 'javascript',
+  cjs: 'javascript',
   ts: 'typescript',
   tsx: 'typescript',
   py: 'python',
@@ -71,6 +73,7 @@ const EXT_TO_LANGUAGE = {
   php: 'php',
   c: 'c',
   cpp: 'cpp',
+  cc: 'cpp',
   h: 'c',
   hpp: 'cpp',
   txt: 'plaintext',
@@ -98,29 +101,35 @@ const LANGUAGE_TO_EXT = {
   plaintext: 'txt',
 }
 
-/**
- * Detect language from filename.
- * @param {string} filename
- * @returns {string} Monaco language ID
- */
+export const SUPPORTED_LANGUAGES = [
+  'javascript',
+  'typescript',
+  'python',
+  'c',
+  'cpp',
+  'shell',
+  'html',
+  'css',
+  'json',
+  'markdown',
+  'sql',
+  'java',
+  'go',
+  'rust',
+  'yaml',
+  'plaintext',
+]
+
 export function detectLanguage(filename) {
   if (!filename) return 'plaintext'
   const ext = filename.split('.').pop()?.toLowerCase()
   return EXT_TO_LANGUAGE[ext] || 'plaintext'
 }
 
-/**
- * Get file extension for a language.
- * @param {string} language
- * @returns {string}
- */
 export function getExtension(language) {
   return LANGUAGE_TO_EXT[language] || 'txt'
 }
 
-/**
- * Generate a short random ID.
- */
 export function generateId() {
   return Math.random().toString(36).substring(2, 11)
 }
