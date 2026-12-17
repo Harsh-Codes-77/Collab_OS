@@ -3,7 +3,8 @@ import { MonacoBinding } from 'y-monaco'
 import { useRef, useEffect, useState, useCallback } from 'react'
 import { useRoom } from '../context/RoomContext'
 import { escapeCssString } from '../utils/helpers'
-import { MessageSquarePlus } from 'lucide-react'
+import { initLocalMonaco } from '../utils/monacoSetup'
+import { MessageSquarePlus, RefreshCw, AlertTriangle } from 'lucide-react'
 
 import prettier from 'prettier/standalone'
 import babelPlugin from 'prettier/plugins/babel'
@@ -23,9 +24,25 @@ export default function EditorPane() {
   const bindingRef = useRef(null)
   const wrapperRef = useRef(null)
   const [editorReady, setEditorReady] = useState(false)
+  const [monacoLoaded, setMonacoLoaded] = useState(false)
+  const [editorError, setEditorError] = useState(null)
+  const [retryCount, setRetryCount] = useState(0)
   const [isEmpty, setIsEmpty] = useState(true)
   const [showHeatmap, setShowHeatmap] = useState(false)
   const [currentLine, setCurrentLine] = useState(1)
+
+  useEffect(() => {
+    let active = true
+    setEditorError(null)
+    initLocalMonaco()
+      .then(() => {
+        if (active) setMonacoLoaded(true)
+      })
+      .catch((err) => {
+        if (active) setEditorError(err?.message || 'Failed to load code editor engine')
+      })
+    return () => { active = false }
+  }, [retryCount])
 
   const showHeatmapRef = useRef(showHeatmap)
   useEffect(() => { showHeatmapRef.current = showHeatmap }, [showHeatmap])
@@ -638,89 +655,121 @@ export default function EditorPane() {
         </div>
       )}
 
-      <div ref={wrapperRef} className="flex-1 relative editor-wrapper-bg min-h-0">
-        <style>{cursorCss}</style>
-        <style>{globalCss}</style>
-
-        {isEmpty && (
-          <div
-            className="absolute top-[20px] left-[65px] pointer-events-none z-10 italic"
-            style={{ color: 'var(--color-text-4)', fontFamily: "'JetBrains Mono', 'Fira Code', monospace", fontSize: `${fontSize}px` }}
+      <div className="flex items-center justify-end gap-1.5 px-3 py-1.5 shrink-0" style={{ borderBottom: '1px solid var(--color-border-subtle)', background: 'var(--color-surface)' }}>
+        {!isReadOnly && (
+          <button
+            type="button"
+            onClick={() => window.dispatchEvent(new CustomEvent('collabos-add-comment', { detail: { fileId: activeFileId, fileName: activeFile?.name, lineNumber: currentLine } }))}
+            className="px-2 py-1 rounded-md transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap"
+            style={{
+              background: 'var(--color-bg)',
+              border: '1px solid var(--color-border)',
+              color: 'var(--color-text-3)',
+              fontSize: '11px',
+              fontFamily: 'var(--font-ui)',
+            }}
+            title={`Comment on line ${currentLine}`}
           >
-            // start typing, or invite someone to join you
-          </div>
+            <MessageSquarePlus size={12} />
+            <span className="hidden sm:inline">Line {currentLine}</span>
+          </button>
         )}
 
-        {/* Top-right Editor Quick Controls */}
-        <div className="absolute top-[14px] right-[18px] z-30 flex items-center gap-1.5">
-          {!isReadOnly && (
-            <button
-              onClick={() => window.dispatchEvent(new CustomEvent('collabos-add-comment', { detail: { fileId: activeFileId, fileName: activeFile?.name, lineNumber: currentLine } }))}
-              className="px-2 py-1 rounded-md transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap"
-              style={{
-                background: 'var(--color-surface)',
-                border: '1px solid var(--color-border)',
-                color: 'var(--color-text-3)',
-                fontSize: '11px',
-                fontFamily: 'var(--font-ui)',
-              }}
-              title={`Comment on line ${currentLine}`}
-            >
-              <MessageSquarePlus size={12} />
-              <span className="hidden sm:inline">Line {currentLine}</span>
-            </button>
-          )}
-
         <button
+          type="button"
           onClick={() => setShowHeatmap(p => !p)}
           className="px-2.5 py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap"
           style={{
-            background: showHeatmap ? 'var(--color-accent-muted)' : 'var(--color-surface)',
+            background: showHeatmap ? 'var(--color-accent-muted)' : 'var(--color-bg)',
             border: `1px solid ${showHeatmap ? 'var(--color-accent-border)' : 'var(--color-border)'}`,
             color: showHeatmap ? 'var(--color-accent)' : 'var(--color-text-3)',
             fontSize: '11px',
-            fontFamily: 'var(--font-ui)'
+            fontFamily: 'var(--font-ui)',
           }}
         >
           Heatmap {showHeatmap ? 'On' : 'Off'}
         </button>
       </div>
 
-      <Editor
-        height="100%"
-        language={language}
-        theme="collabos-dark"
-        beforeMount={(monaco) => {
-          monaco.editor.defineTheme('collabos-dark', {
-            base: 'vs-dark',
-            inherit: true,
-            rules: [],
-            colors: {
-              'editor.background': '#00000000',
-              'editor.lineHighlightBackground': '#14141400',
-              'editorLineNumber.activeForeground': '#ffffff',
-            }
-          })
-        }}
-        onMount={handleMount}
-        options={{
-          readOnly: isReadOnly,
-          minimap: { enabled: false },
-          glyphMargin: true,
-          fontSize,
-          fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
-          padding: { top: 20 },
-          smoothScrolling: true,
-          cursorBlinking: 'smooth',
-          cursorSmoothCaretAnimation: 'on',
-          renderLineHighlight: 'gutter',
-          scrollBeyondLastLine: false,
-          lineHeight: 1.7,
-          letterSpacing: 0.3,
-          multiCursorModifier: 'alt',
-          automaticLayout: true,
-        }}
-      />
+      <div ref={wrapperRef} className="flex-1 relative editor-wrapper-bg min-h-0">
+        <style>{cursorCss}</style>
+        <style>{globalCss}</style>
+
+        {isEmpty && monacoLoaded && !editorError && (
+          <div
+            className="absolute top-[20px] left-[65px] right-4 pointer-events-none z-10 italic truncate"
+            style={{ color: 'var(--color-text-4)', fontFamily: "'JetBrains Mono', 'Fira Code', monospace", fontSize: `${fontSize}px` }}
+          >
+            // start typing, or invite someone to join you
+          </div>
+        )}
+
+        {editorError ? (
+          <div className="h-full flex items-center justify-center p-6">
+            <div className="max-w-sm w-full rounded-lg p-5 text-center space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+              <AlertTriangle size={20} className="mx-auto" style={{ color: 'var(--color-error)' }} />
+              <div className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>
+                Editor failed to load
+              </div>
+              <p className="text-xs" style={{ color: 'var(--color-text-3)' }}>
+                {editorError}
+              </p>
+              <button
+                type="button"
+                onClick={() => {
+                  setMonacoLoaded(false)
+                  setRetryCount(c => c + 1)
+                }}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-md text-xs font-semibold cursor-pointer border-none"
+                style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)' }}
+              >
+                <RefreshCw size={12} /> Retry
+              </button>
+            </div>
+          </div>
+        ) : !monacoLoaded ? (
+          <div className="h-full flex items-center justify-center text-xs" style={{ color: 'var(--color-text-3)', fontFamily: 'var(--font-ui)' }}>
+            Initializing local editor...
+          </div>
+        ) : (
+          <Editor
+            key={`monaco-${retryCount}`}
+            height="100%"
+            language={language}
+            theme="collabos-dark"
+            loading={<div className="h-full flex items-center justify-center text-xs" style={{ color: 'var(--color-text-3)' }}>Preparing editor...</div>}
+            beforeMount={(monaco) => {
+              monaco.editor.defineTheme('collabos-dark', {
+                base: 'vs-dark',
+                inherit: true,
+                rules: [],
+                colors: {
+                  'editor.background': '#00000000',
+                  'editor.lineHighlightBackground': '#14141400',
+                  'editorLineNumber.activeForeground': '#ffffff',
+                }
+              })
+            }}
+            onMount={handleMount}
+            options={{
+              readOnly: isReadOnly,
+              minimap: { enabled: false },
+              glyphMargin: true,
+              fontSize,
+              fontFamily: "'JetBrains Mono', 'Fira Code', monospace",
+              padding: { top: 20 },
+              smoothScrolling: true,
+              cursorBlinking: 'smooth',
+              cursorSmoothCaretAnimation: 'on',
+              renderLineHighlight: 'gutter',
+              scrollBeyondLastLine: false,
+              lineHeight: 1.7,
+              letterSpacing: 0.3,
+              multiCursorModifier: 'alt',
+              automaticLayout: true,
+            }}
+          />
+        )}
       </div>
     </div>
   )

@@ -63,8 +63,7 @@ function formatDuration(ms) {
 
 export default function ExamPanel({ isOpen, onClose }) {
   const {
-    mainSocket, isHost, userRole, files, activeFileId, getFileContent,
-    createFile, openTab, roomMode, roomId, sessionToken
+    mainSocket, isHost, userRole, roomMode, roomId
   } = useRoom()
   const { addToast } = useToast()
 
@@ -646,8 +645,8 @@ export default function ExamPanel({ isOpen, onClose }) {
                 </div>
                 <input type="text" value={cfgTitle} onChange={e => setCfgTitle(e.target.value)} placeholder="Exam Title" className="w-full px-2.5 py-1.5 rounded outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }} />
                 <div className="flex items-center gap-2">
-                  <label className="text-xs" style={{ color: 'var(--color-text-3)' }}>Duration (mins):</label>
-                  <input type="number" min={1} max={300} value={cfgDuration} onChange={e => setCfgDuration(e.target.value)} className="w-20 px-2 py-1 rounded outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }} />
+                  <label htmlFor="exam-duration-input" className="text-xs" style={{ color: 'var(--color-text-3)' }}>Duration (mins):</label>
+                  <input id="exam-duration-input" type="number" min={1} max={300} value={cfgDuration} onChange={e => setCfgDuration(e.target.value)} className="w-20 px-2 py-1 rounded outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }} />
                   <label className="flex items-center gap-1.5 text-xs ml-auto cursor-pointer" style={{ color: 'var(--color-text-3)' }}>
                     <input type="checkbox" checked={cfgStrict} onChange={e => setCfgStrict(e.target.checked)} />
                     Record Activity Signals
@@ -780,8 +779,9 @@ export default function ExamPanel({ isOpen, onClose }) {
                   {userRole === 'admin' ? (
                     <div className="space-y-2">
                       <div className="flex items-center gap-2">
-                        <label className="text-[11px]" style={{ color: 'var(--color-text-3)' }}>Admin Override (max {inspectSub.max_score}):</label>
+                        <label htmlFor="exam-admin-override-input" className="text-[11px]" style={{ color: 'var(--color-text-3)' }}>Admin Override (max {inspectSub.max_score}):</label>
                         <input
+                          id="exam-admin-override-input"
                           type="number"
                           min={0}
                           max={inspectSub.max_score}

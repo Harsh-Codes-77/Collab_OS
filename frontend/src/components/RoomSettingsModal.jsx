@@ -33,9 +33,10 @@ export default function RoomSettingsModal({ isOpen, onClose }) {
 
         <div className="p-4 space-y-4">
           <div className="space-y-1.5">
-            <label className="eyebrow" style={{ fontSize: '11px' }}>Room Mode</label>
+            <label htmlFor="settings-room-mode" className="eyebrow" style={{ fontSize: '11px' }}>Room Mode</label>
             {isHost ? (
               <select
+                id="settings-room-mode"
                 value={roomMode}
                 onChange={(e) => {
                   setRoomMode(e.target.value)
@@ -65,11 +66,12 @@ export default function RoomSettingsModal({ isOpen, onClose }) {
           <div className="space-y-1.5 pt-2" style={{ borderTop: '1px solid var(--color-border)' }}>
             <div className="flex items-center justify-between">
               <div>
-                <label className="eyebrow block" style={{ fontSize: '11px', color: 'var(--color-text)' }}>Editor Font Size</label>
+                <label htmlFor="settings-font-size" className="eyebrow block" style={{ fontSize: '11px', color: 'var(--color-text)' }}>Editor Font Size</label>
                 <p style={{ fontSize: '12px', color: 'var(--color-text-3)' }}>Saved locally in your browser.</p>
               </div>
               <div className="flex items-center gap-2">
                 <input
+                  id="settings-font-size"
                   type="range"
                   min={11}
                   max={24}
@@ -85,11 +87,13 @@ export default function RoomSettingsModal({ isOpen, onClose }) {
           <div className="space-y-3 pt-2" style={{ borderTop: '1px solid var(--color-border)' }}>
             <div className="flex items-center justify-between">
               <div>
-                <label className="eyebrow block" style={{ fontSize: '11px', color: 'var(--color-text)' }}>Public Embed</label>
+                <label htmlFor="settings-public-embed" className="eyebrow block" style={{ fontSize: '11px', color: 'var(--color-text)' }}>Public Embed</label>
                 <p style={{ fontSize: '12px', color: 'var(--color-text-3)' }}>Allow read-only iframe embedding of this room.</p>
               </div>
               {isHost ? (
                 <button
+                  id="settings-public-embed"
+                  type="button"
                   onClick={() => setPublicEmbedEnabled(!publicEmbedEnabled)}
                   className="w-10 h-5 rounded-full relative cursor-pointer transition-colors"
                   style={{ background: publicEmbedEnabled ? 'var(--color-accent)' : 'var(--color-surface)', border: `1px solid ${publicEmbedEnabled ? 'var(--color-accent-border)' : 'var(--color-border)'}` }}

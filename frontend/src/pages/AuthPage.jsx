@@ -188,8 +188,9 @@ export default function AuthPage({ adminOnly = false }) {
             <form onSubmit={handleSubmit} className="space-y-3.5">
               {mode === 'register' && (
                 <div className="space-y-1">
-                  <label className="eyebrow" style={{ fontSize: '10px' }}>Full Name / Username</label>
+                  <label htmlFor="auth-username-input" className="eyebrow" style={{ fontSize: '10px' }}>Full Name / Username</label>
                   <input
+                    id="auth-username-input"
                     type="text"
                     required
                     value={username}
@@ -202,10 +203,11 @@ export default function AuthPage({ adminOnly = false }) {
               )}
 
               <div className="space-y-1">
-                <label className="eyebrow" style={{ fontSize: '10px' }}>
+                <label htmlFor="auth-email-input" className="eyebrow" style={{ fontSize: '10px' }}>
                   {mode === 'register' ? 'Email Address' : 'Email or Username'}
                 </label>
                 <input
+                  id="auth-email-input"
                   type={mode === 'register' ? 'email' : 'text'}
                   required
                   value={email}
@@ -217,8 +219,9 @@ export default function AuthPage({ adminOnly = false }) {
               </div>
 
               <div className="space-y-1">
-                <label className="eyebrow" style={{ fontSize: '10px' }}>Password</label>
+                <label htmlFor="auth-password-input" className="eyebrow" style={{ fontSize: '10px' }}>Password</label>
                 <input
+                  id="auth-password-input"
                   type="password"
                   required
                   minLength={6}

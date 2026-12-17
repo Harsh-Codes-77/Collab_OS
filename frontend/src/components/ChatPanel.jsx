@@ -1,11 +1,9 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { useRoom } from '../context/RoomContext'
-import { useToast } from './Toast'
 import { Send, MessageSquare, X } from 'lucide-react'
 
 export default function ChatPanel({ isOpen, onClose }) {
-  const { mainSocket, roomId, userName } = useRoom()
-  const { addToast } = useToast()
+  const { mainSocket, roomId } = useRoom()
   const [messages, setMessages] = useState([])
   const [input, setInput] = useState('')
   const messagesEndRef = useRef(null)
@@ -78,9 +76,7 @@ export default function ChatPanel({ isOpen, onClose }) {
             <p className="mt-1" style={{ fontSize: '11px', color: 'var(--color-text-2)' }}>Start the conversation</p>
           </div>
         )}
-        {messages.map((msg, i) => {
-          const isOwn = msg.username === userName
-          return (
+        {messages.map((msg, i) => (
             <div
               key={msg.id || i}
               className="rounded-md px-2.5 py-2"
@@ -103,8 +99,7 @@ export default function ChatPanel({ isOpen, onClose }) {
                 {renderMessageContent(msg.message)}
               </div>
             </div>
-          )
-        })}
+        ))}
         <div ref={messagesEndRef} />
       </div>
 

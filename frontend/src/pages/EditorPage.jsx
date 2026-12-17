@@ -1,33 +1,34 @@
-import { useEffect, useState, useCallback, useRef } from 'react'
+import { useEffect, useState, useCallback, useRef, lazy, Suspense } from 'react'
 import { useParams, useSearchParams, useNavigate } from 'react-router-dom'
 import gsap from 'gsap'
 import {
   Code2, Copy, Check, Download, Trash2, MessageSquare, History, Search,
   Share2, Hand, Bell, Settings, FileText, GitFork, StickyNote, GraduationCap,
-  Video, PenTool, MessageSquarePlus, Lock, UserX, Crown, ShieldOff, ClipboardList, Upload, Users, X
+  Video, PenTool, MessageSquarePlus, Lock, UserX, Crown, ShieldOff, ClipboardList, Upload, Users, X, MoreHorizontal
 } from 'lucide-react'
 import { RoomProvider, useRoom, ROOM_MODES } from '../context/RoomContext'
 import { useToast } from '../components/Toast'
 import FileTree from '../components/FileTree'
 import TabBar from '../components/TabBar'
-import EditorPane from '../components/EditorPane'
-import ChatPanel from '../components/ChatPanel'
 import OutputConsole from '../components/OutputConsole'
-import HistoryPanel from '../components/HistoryPanel'
-import CommandPalette from '../components/CommandPalette'
-import ExportMenu from '../components/ExportMenu'
-import AwaySummaryPanel from '../components/AwaySummaryPanel'
-import RoomSettingsModal from '../components/RoomSettingsModal'
-import ScratchPadPanel from '../components/ScratchPadPanel'
-import NotesHubPanel from '../components/NotesHubPanel'
-import ExamPanel from '../components/ExamPanel'
-import InterviewPanel from '../components/InterviewPanel'
-import WhiteboardPanel from '../components/WhiteboardPanel'
-import CommentsPanel from '../components/CommentsPanel'
-import AssignmentsPanel from '../components/AssignmentsPanel'
-import DocumentImportModal from '../components/DocumentImportModal'
-import SquadPanel from '../components/SquadPanel'
 import { getUserColor, parseRoomInput } from '../utils/helpers'
+
+const EditorPane = lazy(() => import('../components/EditorPane'))
+const ChatPanel = lazy(() => import('../components/ChatPanel'))
+const HistoryPanel = lazy(() => import('../components/HistoryPanel'))
+const CommandPalette = lazy(() => import('../components/CommandPalette'))
+const ExportMenu = lazy(() => import('../components/ExportMenu'))
+const AwaySummaryPanel = lazy(() => import('../components/AwaySummaryPanel'))
+const RoomSettingsModal = lazy(() => import('../components/RoomSettingsModal'))
+const ScratchPadPanel = lazy(() => import('../components/ScratchPadPanel'))
+const NotesHubPanel = lazy(() => import('../components/NotesHubPanel'))
+const ExamPanel = lazy(() => import('../components/ExamPanel'))
+const InterviewPanel = lazy(() => import('../components/InterviewPanel'))
+const WhiteboardPanel = lazy(() => import('../components/WhiteboardPanel'))
+const CommentsPanel = lazy(() => import('../components/CommentsPanel'))
+const AssignmentsPanel = lazy(() => import('../components/AssignmentsPanel'))
+const DocumentImportModal = lazy(() => import('../components/DocumentImportModal'))
+const SquadPanel = lazy(() => import('../components/SquadPanel'))
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
@@ -38,7 +39,7 @@ export default function EditorPage() {
   const authUsername = (() => {
     try { return JSON.parse(localStorage.getItem('collabos-auth-user') || 'null')?.username || null } catch { return null }
   })()
-  const userName = searchParams.get('username') || authUsername
+  const userName = authUsername || searchParams.get('username')
   const modeParam = searchParams.get('mode')
   const parsed = parseRoomInput(roomId)
 
@@ -69,7 +70,7 @@ function EditorLayout() {
   const room = useRoom()
   const {
     users, roomId, userName, userRole, files, activeFileId, getFileContent, awaySummary,
-    setAwaySummary, isHost, isReadOnly, roomMode, forkedFrom, sessionToken,
+    setAwaySummary, isHost, isReadOnly, roomMode, forkedFrom,
     passwordRequired, passwordError, submitPassword, kickedMessage, roomDeletedMessage,
     comments
   } = room
@@ -84,6 +85,7 @@ function EditorLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [importDocOpen, setImportDocOpen] = useState(false)
+  const [openUserMenuId, setOpenUserMenuId] = useState(null)
   const [pwInput, setPwInput] = useState('')
   const [pwChecking, setPwChecking] = useState(false)
   const sidebarRef = useRef(null)
@@ -260,7 +262,7 @@ function EditorLayout() {
     } catch (err) {
       addToast(err.message || 'Failed to fork room', 'error')
     }
-  }, [roomId, userName, sessionToken, roomMode, addToast])
+  }, [roomId, userName, roomMode, addToast])
 
   const handleClear = () => {
     if (isReadOnly || !activeFileId) return
@@ -631,28 +633,6 @@ function EditorLayout() {
                   const isMe = (myClientId != null && user.clientId != null)
                     ? Number(user.clientId) === Number(myClientId)
                     : user.username === userName
-                  const clientId = user.clientId
-
-                  const handleSpotlight = () => {
-                    if (isMe) {
-                      if (isHost) {
-                        room.mainSocket?.emit('host:force-spotlight', { clientId })
-                        addToast('Forced everyone to follow you', 'success')
-                      } else {
-                        room.mainSocket?.emit('spotlight:request', { clientId })
-                        addToast('Requested others to follow you', 'info')
-                      }
-                    } else {
-                      room.setFollowingId(clientId)
-                      addToast(`Following ${user.username}`, 'info')
-                    }
-                  }
-
-                  const handlePing = (e) => {
-                    e.stopPropagation()
-                    room.mainSocket?.emit('ping:send', { targetClientId: clientId })
-                    addToast(`Pinged ${user.username}`, 'info')
-                  }
 
                   return (
                     <li key={user.clientId} className="group flex items-center gap-2 px-1.5 py-1 rounded-md transition-colors hover:bg-white/5">
@@ -690,74 +670,149 @@ function EditorLayout() {
                         </div>
                       </div>
 
-                      <div className="ml-auto flex items-center gap-0.5">
-                        {user.handRaised && <Hand size={11} style={{ color: '#f97316' }} className="group-hover:hidden" />}
-                        <div className="hidden group-hover:flex items-center gap-0.5">
-                          {isHost && roomMode === 'teaching' && !isMe && user.socketId && (
-                            <button
-                              onClick={(e) => { e.stopPropagation(); room.grantWriteAccess(user.socketId, !user.hasWriteAccess) }}
-                              className="px-1 py-0.5 rounded text-[9px] cursor-pointer bg-transparent"
-                              style={{ color: user.hasWriteAccess ? 'var(--color-teal)' : 'var(--color-text-3)', border: '1px solid var(--color-border)' }}
-                              title={user.hasWriteAccess ? 'Revoke Write' : 'Grant Write'}
-                            >
-                              {user.hasWriteAccess ? 'Write✓' : '+Write'}
-                            </button>
-                          )}
-                          {isHost && !isMe && user.socketId && (
-                            <>
-                              <button
-                                onClick={(e) => { e.stopPropagation(); room.toggleUserReadOnly(user.socketId, !user.readOnly) }}
-                                className="p-0.5 rounded cursor-pointer bg-transparent border-none hover:bg-white/10"
-                                style={{ color: user.readOnly ? 'var(--color-error)' : 'var(--color-text-3)' }}
-                                title={user.readOnly ? 'Restore Write' : 'Set Read-Only'}
-                              >
-                                <Lock size={10} />
-                              </button>
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  if (confirm(`Transfer host role to ${user.username}?`)) room.transferHost(user.socketId)
-                                }}
-                                className="p-0.5 rounded cursor-pointer bg-transparent border-none hover:bg-white/10"
-                                style={{ color: 'var(--color-text-3)' }}
-                                title="Transfer Host"
-                              >
-                                <Crown size={10} />
-                              </button>
-                              <button
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  if (confirm(`Kick ${user.username}?`)) room.kickUser(user.socketId)
-                                }}
-                                className="p-0.5 rounded cursor-pointer bg-transparent border-none hover:bg-white/10"
-                                style={{ color: 'var(--color-error)' }}
-                                title="Kick User"
-                              >
-                                <UserX size={10} />
-                              </button>
-                            </>
-                          )}
-                          {isMe ? (
-                            <>
-                              <button onClick={() => room.toggleHand()} className="p-0.5 rounded cursor-pointer bg-transparent border-none hover:bg-white/10" title={user.handRaised ? 'Lower hand' : 'Raise hand'}>
-                                <Hand size={11} style={{ color: user.handRaised ? '#f97316' : 'var(--color-text-3)' }} />
-                              </button>
-                              <button onClick={handleSpotlight} className="px-1 py-0.5 rounded text-[9px] cursor-pointer bg-transparent" style={{ color: 'var(--color-text-3)', border: '1px solid var(--color-border)' }}>
-                                {isHost ? 'Broadcast' : 'Spotlight'}
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <button onClick={handlePing} className="p-0.5 rounded cursor-pointer bg-transparent border-none hover:bg-white/10" title="Ping user">
-                                <Bell size={11} style={{ color: 'var(--color-text-3)' }} />
-                              </button>
-                              <button onClick={handleSpotlight} className="px-1 py-0.5 rounded text-[9px] cursor-pointer bg-transparent" style={{ color: 'var(--color-text-3)', border: '1px solid var(--color-border)' }}>
-                                Follow
-                              </button>
-                            </>
-                          )}
-                        </div>
+                      <div className="ml-auto flex items-center gap-0.5 shrink-0">
+                        {user.handRaised && <Hand size={11} style={{ color: '#f97316' }} />}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation()
+                            const key = user.socketId || String(user.clientId || user.username)
+                            setOpenUserMenuId(prev => prev === key ? null : key)
+                          }}
+                          className="p-1 rounded cursor-pointer bg-transparent border-none hover:bg-white/10"
+                          style={{ color: 'var(--color-text-3)' }}
+                          aria-label={`User actions for ${user.username}`}
+                          title="User actions"
+                        >
+                          <MoreHorizontal size={12} />
+                        </button>
                       </div>
+                    </li>
+                  )
+                })}
+                {users.map((user) => {
+                  const key = user.socketId || String(user.clientId || user.username)
+                  if (openUserMenuId !== key) return null
+                  const myClientId = room.provider?.awareness?.clientID
+                  const isMe = (myClientId != null && user.clientId != null)
+                    ? Number(user.clientId) === Number(myClientId)
+                    : user.username === userName
+                  const clientId = user.clientId
+
+                  const handleSpotlight = () => {
+                    if (isMe) {
+                      if (isHost) {
+                        room.mainSocket?.emit('host:force-spotlight', { clientId })
+                        addToast('Forced everyone to follow you', 'success')
+                      } else {
+                        room.mainSocket?.emit('spotlight:request', { clientId })
+                        addToast('Requested others to follow you', 'info')
+                      }
+                    } else {
+                      room.setFollowingId(clientId)
+                      addToast(`Following ${user.username}`, 'info')
+                    }
+                    setOpenUserMenuId(null)
+                  }
+
+                  const handlePing = (e) => {
+                    e.stopPropagation()
+                    room.mainSocket?.emit('ping:send', { targetClientId: clientId })
+                    addToast(`Pinged ${user.username}`, 'info')
+                    setOpenUserMenuId(null)
+                  }
+
+                  return (
+                    <li
+                      key={`${key}-actions`}
+                      className="flex flex-wrap items-center gap-1 px-2 py-1.5 rounded-md mb-1"
+                      style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
+                    >
+                      {isHost && roomMode === 'teaching' && !isMe && user.socketId && (
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); room.grantWriteAccess(user.socketId, !user.hasWriteAccess); setOpenUserMenuId(null) }}
+                          className="px-1.5 py-0.5 rounded text-[10px] cursor-pointer bg-transparent"
+                          style={{ color: user.hasWriteAccess ? 'var(--color-teal)' : 'var(--color-text-3)', border: '1px solid var(--color-border)' }}
+                        >
+                          {user.hasWriteAccess ? 'Write✓' : '+Write'}
+                        </button>
+                      )}
+                      {isHost && !isMe && user.socketId && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={(e) => { e.stopPropagation(); room.toggleUserReadOnly(user.socketId, !user.readOnly); setOpenUserMenuId(null) }}
+                            className="px-1.5 py-0.5 rounded text-[10px] flex items-center gap-1 cursor-pointer bg-transparent"
+                            style={{ color: user.readOnly ? 'var(--color-error)' : 'var(--color-text-3)', border: '1px solid var(--color-border)' }}
+                          >
+                            <Lock size={10} /> {user.readOnly ? 'Unfreeze' : 'Read-Only'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              if (confirm(`Transfer host role to ${user.username}?`)) room.transferHost(user.socketId)
+                              setOpenUserMenuId(null)
+                            }}
+                            className="px-1.5 py-0.5 rounded text-[10px] flex items-center gap-1 cursor-pointer bg-transparent"
+                            style={{ color: 'var(--color-text-3)', border: '1px solid var(--color-border)' }}
+                          >
+                            <Crown size={10} /> Host
+                          </button>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              if (confirm(`Kick ${user.username}?`)) room.kickUser(user.socketId)
+                              setOpenUserMenuId(null)
+                            }}
+                            className="px-1.5 py-0.5 rounded text-[10px] flex items-center gap-1 cursor-pointer bg-transparent"
+                            style={{ color: 'var(--color-error)', border: '1px solid var(--color-border)' }}
+                          >
+                            <UserX size={10} /> Kick
+                          </button>
+                        </>
+                      )}
+                      {isMe ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => { room.toggleHand(); setOpenUserMenuId(null) }}
+                            className="px-1.5 py-0.5 rounded text-[10px] flex items-center gap-1 cursor-pointer bg-transparent"
+                            style={{ color: user.handRaised ? '#f97316' : 'var(--color-text-3)', border: '1px solid var(--color-border)' }}
+                          >
+                            <Hand size={10} /> {user.handRaised ? 'Lower Hand' : 'Raise Hand'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSpotlight}
+                            className="px-1.5 py-0.5 rounded text-[10px] cursor-pointer bg-transparent"
+                            style={{ color: 'var(--color-text-3)', border: '1px solid var(--color-border)' }}
+                          >
+                            {isHost ? 'Broadcast' : 'Spotlight'}
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={handlePing}
+                            className="px-1.5 py-0.5 rounded text-[10px] flex items-center gap-1 cursor-pointer bg-transparent"
+                            style={{ color: 'var(--color-text-3)', border: '1px solid var(--color-border)' }}
+                          >
+                            <Bell size={10} /> Ping
+                          </button>
+                          <button
+                            type="button"
+                            onClick={handleSpotlight}
+                            className="px-1.5 py-0.5 rounded text-[10px] cursor-pointer bg-transparent"
+                            style={{ color: 'var(--color-text-3)', border: '1px solid var(--color-border)' }}
+                          >
+                            Follow
+                          </button>
+                        </>
+                      )}
                     </li>
                   )
                 })}
@@ -770,30 +825,37 @@ function EditorLayout() {
         <div className="flex-1 flex flex-col min-w-0 h-full" style={{ background: 'var(--color-bg)' }}>
           <TabBar onToggleSidebar={() => setSidebarOpen(p => !p)} />
           <div className="flex-1 min-h-0 flex flex-col relative">
-            <div className="flex-1 min-h-0 flex flex-col w-full"><EditorPane /></div>
+            <div className="flex-1 min-h-0 flex flex-col w-full">
+              <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs" style={{ color: 'var(--color-text-3)' }}>Loading editor...</div>}>
+                <EditorPane />
+              </Suspense>
+            </div>
             <OutputConsole isOpen={consoleOpen} onClose={() => setConsoleOpen(false)} onToggle={() => setConsoleOpen(p => !p)} />
           </div>
         </div>
 
         {/* Right Panels */}
-        <ChatPanel isOpen={activePanel === 'chat'} onClose={() => setActivePanel(null)} />
-        <HistoryPanel isOpen={activePanel === 'history'} onClose={() => setActivePanel(null)} />
-        <ScratchPadPanel isOpen={activePanel === 'scratch'} onClose={() => setActivePanel(null)} />
-        <NotesHubPanel isOpen={activePanel === 'notes'} onClose={() => setActivePanel(null)} />
-        <ExamPanel isOpen={activePanel === 'exam'} onClose={() => setActivePanel(null)} />
-        <InterviewPanel isOpen={activePanel === 'interview'} onClose={() => setActivePanel(null)} />
-        <WhiteboardPanel isOpen={activePanel === 'whiteboard'} onClose={() => setActivePanel(null)} />
-        <CommentsPanel isOpen={activePanel === 'comments'} onClose={() => setActivePanel(null)} initialTarget={commentTarget} />
-        <AssignmentsPanel isOpen={activePanel === 'assignments'} onClose={() => setActivePanel(null)} />
-        <SquadPanel isOpen={activePanel === 'squad'} onClose={() => setActivePanel(null)} />
-
-        {awaySummary && <AwaySummaryPanel summary={awaySummary} onClose={() => setAwaySummary(null)} />}
+        <Suspense fallback={null}>
+          {activePanel === 'chat' && <ChatPanel isOpen onClose={() => setActivePanel(null)} />}
+          {activePanel === 'history' && <HistoryPanel isOpen onClose={() => setActivePanel(null)} />}
+          {activePanel === 'scratch' && <ScratchPadPanel isOpen onClose={() => setActivePanel(null)} />}
+          {activePanel === 'notes' && <NotesHubPanel isOpen onClose={() => setActivePanel(null)} />}
+          {activePanel === 'exam' && <ExamPanel isOpen onClose={() => setActivePanel(null)} />}
+          {activePanel === 'interview' && <InterviewPanel isOpen onClose={() => setActivePanel(null)} />}
+          {activePanel === 'whiteboard' && <WhiteboardPanel isOpen onClose={() => setActivePanel(null)} />}
+          {activePanel === 'comments' && <CommentsPanel isOpen onClose={() => setActivePanel(null)} initialTarget={commentTarget} />}
+          {activePanel === 'assignments' && <AssignmentsPanel isOpen onClose={() => setActivePanel(null)} />}
+          {activePanel === 'squad' && <SquadPanel isOpen onClose={() => setActivePanel(null)} />}
+          {awaySummary && <AwaySummaryPanel summary={awaySummary} onClose={() => setAwaySummary(null)} />}
+        </Suspense>
       </main>
 
-      <CommandPalette isOpen={paletteOpen} onClose={() => setPaletteOpen(false)} onAction={handlePaletteAction} />
-      <ExportMenu isOpen={exportOpen} onClose={() => setExportOpen(false)} />
-      <RoomSettingsModal isOpen={settingsOpen} onClose={() => setSettingsOpen(false)} />
-      <DocumentImportModal isOpen={importDocOpen} onClose={() => setImportDocOpen(false)} />
+      <Suspense fallback={null}>
+        {paletteOpen && <CommandPalette isOpen onClose={() => setPaletteOpen(false)} onAction={handlePaletteAction} />}
+        {exportOpen && <ExportMenu isOpen onClose={() => setExportOpen(false)} />}
+        {settingsOpen && <RoomSettingsModal isOpen onClose={() => setSettingsOpen(false)} />}
+        {importDocOpen && <DocumentImportModal isOpen onClose={() => setImportDocOpen(false)} />}
+      </Suspense>
     </>
   )
 }

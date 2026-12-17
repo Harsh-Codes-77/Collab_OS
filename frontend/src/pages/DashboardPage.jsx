@@ -3,8 +3,6 @@ import { useNavigate } from 'react-router-dom'
 import { Code2, ArrowLeft, Clock, Users, Search, Play, Lock, Trash2, Plus } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 
-import { getSessionToken } from '../utils/helpers'
-
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 export default function DashboardPage() {
@@ -106,7 +104,9 @@ export default function DashboardPage() {
             </p>
           </div>
           <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:w-auto">
+            <label htmlFor="dashboard-mode-filter" className="sr-only">Filter sessions by mode</label>
             <select
+              id="dashboard-mode-filter"
               value={modeFilter}
               onChange={(e) => setModeFilter(e.target.value)}
               className="px-2.5 py-2 rounded-md outline-none"
@@ -114,13 +114,16 @@ export default function DashboardPage() {
             >
               <option value="all">All Modes</option>
               <option value="pairing">Pairing</option>
+              <option value="friends">Friends Squad</option>
               <option value="teaching">Teaching</option>
               <option value="interview">Interview</option>
               <option value="exam">Exam</option>
             </select>
             <div className="relative flex-1 md:w-64">
               <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: 'var(--color-text-4)' }} />
+              <label htmlFor="dashboard-search" className="sr-only">Search rooms</label>
               <input
+                id="dashboard-search"
                 type="text"
                 placeholder="Search rooms..."
                 value={search}

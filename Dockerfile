@@ -1,0 +1,36 @@
+# Multi-stage Dockerfile for CollabOS
+FROM node:22-bookworm-slim AS frontend-builder
+WORKDIR /app/frontend
+COPY frontend/package*.json ./
+RUN npm ci
+COPY frontend/ ./
+RUN npm run build
+
+FROM node:22-bookworm-slim AS runtime
+WORKDIR /app/backend
+
+# Install build tools for better-sqlite3 native build, poppler-utils (pdftotext), and docker CLI
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    python3 \
+    make \
+    g++ \
+    poppler-utils \
+    ca-certificates \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY backend/package*.json ./
+RUN npm ci --omit=dev
+
+COPY backend/ ./
+COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist
+
+ENV NODE_ENV=production
+ENV PORT=5000
+ENV DB_PATH=/data/collabos.db
+
+RUN mkdir -p /data && chown -R node:node /data /app
+USER node
+
+EXPOSE 5000
+CMD ["node", "server.js"]

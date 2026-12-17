@@ -7,7 +7,6 @@ import {
   GraduationCap, LogOut, Plus, Lock, ArrowRight, ShieldAlert,
   Users, Send, CheckCircle2, Clock, Video, BookOpen
 } from 'lucide-react'
-import { formatDistanceToNow } from 'date-fns'
 
 export default function TeacherPanel() {
   const navigate = useNavigate()
@@ -125,12 +124,12 @@ export default function TeacherPanel() {
         {/* Create Classroom / Exam / Interview */}
         <form onSubmit={handleCreateRoom} className="p-4 rounded-lg grid grid-cols-1 md:grid-cols-5 gap-3 items-end" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
           <div className="md:col-span-2 space-y-1">
-            <label className="eyebrow" style={{ fontSize: '10px' }}>Session Title</label>
-            <input type="text" value={roomName} onChange={e => setRoomName(e.target.value)} placeholder="e.g. CS101 Midterm Exam" className="w-full px-3 py-2 rounded-md outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
+            <label htmlFor="teacher-session-title" className="eyebrow" style={{ fontSize: '10px' }}>Session Title</label>
+            <input id="teacher-session-title" type="text" value={roomName} onChange={e => setRoomName(e.target.value)} placeholder="e.g. CS101 Midterm Exam" className="w-full px-3 py-2 rounded-md outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
           </div>
           <div className="space-y-1">
-            <label className="eyebrow" style={{ fontSize: '10px' }}>Mode</label>
-            <select value={roomMode} onChange={e => setRoomMode(e.target.value)} className="w-full px-3 py-2 rounded-md outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}>
+            <label htmlFor="teacher-session-mode" className="eyebrow" style={{ fontSize: '10px' }}>Mode</label>
+            <select id="teacher-session-mode" value={roomMode} onChange={e => setRoomMode(e.target.value)} className="w-full px-3 py-2 rounded-md outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}>
               <option value="exam">Exam (Timed + Activity Signals)</option>
               <option value="teaching">Teaching (Broadcast)</option>
               <option value="interview">Live Interview (WebRTC)</option>
@@ -138,8 +137,8 @@ export default function TeacherPanel() {
             </select>
           </div>
           <div className="space-y-1">
-            <label className="eyebrow" style={{ fontSize: '10px' }}>Password (Optional)</label>
-            <input type="password" value={roomPassword} onChange={e => setRoomPassword(e.target.value)} placeholder="Open room" className="w-full px-3 py-2 rounded-md outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
+            <label htmlFor="teacher-session-pw" className="eyebrow" style={{ fontSize: '10px' }}>Password (Optional)</label>
+            <input id="teacher-session-pw" type="password" value={roomPassword} onChange={e => setRoomPassword(e.target.value)} placeholder="Open room" className="w-full px-3 py-2 rounded-md outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
           </div>
           <button type="submit" disabled={creating} className="py-2 px-4 rounded-md cursor-pointer border-none font-semibold text-xs flex items-center justify-center gap-1.5" style={{ background: 'var(--color-accent)', color: '#0a0a0a' }}>
             <Plus size={14} /> {creating ? 'Launching...' : 'Create Session'}
@@ -265,12 +264,12 @@ export default function TeacherPanel() {
               Teachers cannot directly modify locked marks. Submit a justification for <strong>{reqTarget.student_username}</strong> ({reqTarget.item_title}).
             </p>
             <div className="space-y-1">
-              <label className="eyebrow" style={{ fontSize: '10px' }}>Proposed Score (max {reqTarget.max_score})</label>
-              <input type="number" min={0} max={reqTarget.max_score} required value={reqScore} onChange={e => setReqScore(e.target.value)} className="w-full px-3 py-2 rounded outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
+              <label htmlFor="teacher-proposed-score" className="eyebrow" style={{ fontSize: '10px' }}>Proposed Score (max {reqTarget.max_score})</label>
+              <input id="teacher-proposed-score" type="number" min={0} max={reqTarget.max_score} required value={reqScore} onChange={e => setReqScore(e.target.value)} className="w-full px-3 py-2 rounded outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
             </div>
             <div className="space-y-1">
-              <label className="eyebrow" style={{ fontSize: '10px' }}>Justification Reason</label>
-              <textarea rows={3} required value={reqReason} onChange={e => setReqReason(e.target.value)} placeholder="Explain why the mark should be updated..." className="w-full px-3 py-2 rounded outline-none text-xs resize-y" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
+              <label htmlFor="teacher-grade-reason" className="eyebrow" style={{ fontSize: '10px' }}>Justification Reason</label>
+              <textarea id="teacher-grade-reason" rows={3} required value={reqReason} onChange={e => setReqReason(e.target.value)} placeholder="Explain why the mark should be updated..." className="w-full px-3 py-2 rounded outline-none text-xs resize-y" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
             </div>
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setReqTarget(null)} className="px-3 py-1.5 rounded text-xs cursor-pointer bg-transparent" style={{ border: '1px solid var(--color-border)', color: 'var(--color-text-3)' }}>Cancel</button>

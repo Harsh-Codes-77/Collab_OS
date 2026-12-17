@@ -35,7 +35,27 @@ CollabOS goes beyond a simple synced text box. It includes a suite of differenti
 
 ## 🚀 Getting Started
 
-To run CollabOS locally, you will need to start both the backend server and the frontend development server.
+### Prerequisites
+
+- **Node.js 20+** and npm
+- **`pdftotext` (`poppler-utils`)** for PDF document extraction (Notes / Exam Auto-Importer):
+  - Ubuntu / Debian: `sudo apt-get install -y poppler-utils`
+  - macOS (Homebrew): `brew install poppler`
+  - Windows: install Poppler for Windows and ensure `pdftotext` is on your `PATH`
+- **Docker** (required for server-side code execution, sample tests, exam grading, and interview tests). Pull/build sandbox images:
+  ```bash
+  docker pull node:22-alpine
+  docker pull python:3.12-slim
+  docker build -t collabos-sandbox-cpp:latest -f backend/docker/Dockerfile.cpp backend/docker
+  ```
+
+### Environment Variables
+
+Copy `.env.example` to `backend/.env` and set strong values before running in production:
+- `JWT_SECRET` (required in production, minimum 32 characters)
+- `ADMIN_PASSWORD` (required in production for seeding/bootstrapping the admin user)
+- `ALLOWED_ORIGINS` (comma-separated frontend origins allowed by CORS and Socket.IO)
+- `DB_PATH` (optional SQLite file path; keep outside git)
 
 ### 1. Start the Backend
 
@@ -57,12 +77,20 @@ npm run dev
 ```
 The frontend application will start running on `http://localhost:5173`.
 
-### 3. Collaborate!
+### 3. Docker Setup
 
-- Open your browser and go to `http://localhost:5173`.
-- Enter your name and optionally specify a Room ID (if left blank, a random one will be generated).
-- Share the URL from your browser's address bar with a friend or colleague.
-- Start coding together!
+Build the production image from the repository root:
+```bash
+docker build -t collabos .
+```
+Mount a persistent volume for `/data` and the Docker socket if running containerized code execution, and pass `JWT_SECRET`, `ADMIN_PASSWORD`, and `ALLOWED_ORIGINS`.
+
+### 4. Tests & Linting
+
+```bash
+cd backend && npm test
+cd frontend && npm run lint && npm run build
+```
 
 ## 💡 How It Works
 

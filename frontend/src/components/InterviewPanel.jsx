@@ -659,8 +659,9 @@ export default function InterviewPanel({ isOpen, onClose }) {
               ))}
 
               <div className="space-y-1">
-                <label className="eyebrow" style={{ fontSize: '10px' }}>Hiring Recommendation</label>
+                <label htmlFor="interview-recommendation" className="eyebrow" style={{ fontSize: '10px' }}>Hiring Recommendation</label>
                 <select
+                  id="interview-recommendation"
                   value={evalForm.recommendation}
                   onChange={e => handleSaveEvaluation({ recommendation: e.target.value })}
                   className="w-full px-2.5 py-1.5 rounded outline-none text-xs"

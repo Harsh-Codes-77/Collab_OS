@@ -2,7 +2,7 @@ import { createContext, useContext, useReducer, useMemo, useCallback, useEffect,
 import * as Y from 'yjs'
 import { SocketIOProvider } from 'y-socket.io'
 import { io as socketIOClient } from 'socket.io-client'
-import { generateId, detectLanguage, getUserColor, getSessionToken, getCsrfToken, authHeaders } from '../utils/helpers'
+import { generateId, detectLanguage, getUserColor, getSessionToken, authHeaders } from '../utils/helpers'
 
 const RoomContext = createContext(null)
 
@@ -308,7 +308,9 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
             guestTokenMem = gData.guestToken || ''
           }
         }
-      } catch {}
+      } catch (err) {
+        void err
+      }
       if (!cancelled) {
         sock.connect()
       }

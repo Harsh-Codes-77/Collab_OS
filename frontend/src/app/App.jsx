@@ -1,38 +1,58 @@
 import './App.css'
+import { lazy, Suspense } from 'react'
 import { BrowserRouter, Routes, Route } from 'react-router-dom'
 import { ToastProvider } from '../components/Toast'
 import { AuthProvider } from '../context/AuthContext'
+import ErrorBoundary from '../components/ErrorBoundary'
 import LandingPage from '../pages/LandingPage'
-import EditorPage from '../pages/EditorPage'
-import DashboardPage from '../pages/DashboardPage'
-import EmbedPage from '../pages/EmbedPage'
-import AuthPage from '../pages/AuthPage'
-import StudentPanel from '../pages/StudentPanel'
-import TeacherPanel from '../pages/TeacherPanel'
-import FriendsPanel from '../pages/FriendsPanel'
-import AdminPanel from '../pages/AdminPanel'
+import NotFoundPage from '../pages/NotFoundPage'
+
+const EditorPage = lazy(() => import('../pages/EditorPage'))
+const DashboardPage = lazy(() => import('../pages/DashboardPage'))
+const EmbedPage = lazy(() => import('../pages/EmbedPage'))
+const AuthPage = lazy(() => import('../pages/AuthPage'))
+const StudentPanel = lazy(() => import('../pages/StudentPanel'))
+const TeacherPanel = lazy(() => import('../pages/TeacherPanel'))
+const FriendsPanel = lazy(() => import('../pages/FriendsPanel'))
+const AdminPanel = lazy(() => import('../pages/AdminPanel'))
+
+function RouteFallback() {
+  return (
+    <div
+      className="min-h-screen flex items-center justify-center"
+      style={{ background: 'var(--color-bg)', color: 'var(--color-text-3)', fontFamily: 'var(--font-ui)', fontSize: '13px' }}
+    >
+      Loading workspace...
+    </div>
+  )
+}
 
 function App() {
   return (
-    <ToastProvider>
-      <AuthProvider>
-        <BrowserRouter>
-          <Routes>
-            <Route path="/" element={<LandingPage />} />
-            <Route path="/login" element={<AuthPage />} />
-            <Route path="/register" element={<AuthPage />} />
-            <Route path="/student" element={<StudentPanel />} />
-            <Route path="/teacher" element={<TeacherPanel />} />
-            <Route path="/friends" element={<FriendsPanel />} />
-            <Route path="/admin" element={<AdminPanel />} />
-            <Route path="/admin/login" element={<AuthPage adminOnly />} />
-            <Route path="/dashboard" element={<DashboardPage />} />
-            <Route path="/embed/:roomId" element={<EmbedPage />} />
-            <Route path="/room/:roomId" element={<EditorPage />} />
-          </Routes>
-        </BrowserRouter>
-      </AuthProvider>
-    </ToastProvider>
+    <ErrorBoundary>
+      <ToastProvider>
+        <AuthProvider>
+          <BrowserRouter>
+            <Suspense fallback={<RouteFallback />}>
+              <Routes>
+                <Route path="/" element={<LandingPage />} />
+                <Route path="/login" element={<AuthPage />} />
+                <Route path="/register" element={<AuthPage />} />
+                <Route path="/student" element={<StudentPanel />} />
+                <Route path="/teacher" element={<TeacherPanel />} />
+                <Route path="/friends" element={<FriendsPanel />} />
+                <Route path="/admin" element={<AdminPanel />} />
+                <Route path="/admin/login" element={<AuthPage adminOnly />} />
+                <Route path="/dashboard" element={<DashboardPage />} />
+                <Route path="/embed/:roomId" element={<EmbedPage />} />
+                <Route path="/room/:roomId" element={<EditorPage />} />
+                <Route path="*" element={<NotFoundPage />} />
+              </Routes>
+            </Suspense>
+          </BrowserRouter>
+        </AuthProvider>
+      </ToastProvider>
+    </ErrorBoundary>
   )
 }
 

@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { useRoom } from '../context/RoomContext'
 import { useToast } from './Toast'
 import { authHeaders } from '../utils/helpers'
@@ -19,7 +19,7 @@ export default function DocumentImportModal({ isOpen, onClose, initialText = '',
   const [summary, setSummary] = useState('')
   const [extractMode, setExtractMode] = useState('')
 
-  const runTextExtraction = async (textToExtract, name = 'notes.txt') => {
+  const runTextExtraction = useCallback(async (textToExtract, name = 'notes.txt') => {
     if (!textToExtract.trim()) return
     setExtracting(true)
     try {
@@ -40,7 +40,7 @@ export default function DocumentImportModal({ isOpen, onClose, initialText = '',
     } finally {
       setExtracting(false)
     }
-  }
+  }, [roomId, addToast])
 
   useEffect(() => {
     if (isOpen) {
@@ -56,7 +56,7 @@ export default function DocumentImportModal({ isOpen, onClose, initialText = '',
         setExtractMode('')
       }
     }
-  }, [isOpen, initialText, initialFilename])
+  }, [isOpen, initialText, initialFilename, runTextExtraction])
 
   const handleFileUpload = async (file) => {
     if (!file) return

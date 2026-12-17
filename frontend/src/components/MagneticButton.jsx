@@ -15,11 +15,12 @@ export default function MagneticButton({
   children,
   className = '',
   strength = 0.3,
-  as: Component = 'button',
+  as = 'button',
   onMouseMove,
   onMouseLeave,
   ...props
 }) {
+  const Tag = as
   const ref = useRef(null)
 
   const handleMouseMove = useCallback((e) => {
@@ -59,7 +60,7 @@ export default function MagneticButton({
   }, [onMouseLeave])
 
   return (
-    <Component
+    <Tag
       ref={ref}
       className={className || 'inline-block'}
       onMouseMove={handleMouseMove}
@@ -67,6 +68,6 @@ export default function MagneticButton({
       {...props}
     >
       {children}
-    </Component>
+    </Tag>
   )
 }

@@ -89,7 +89,9 @@ export function AuthProvider({ children }) {
         credentials: 'include',
         headers: csrf ? { 'X-CSRF-Token': csrf } : undefined,
       })
-    } catch {}
+    } catch (err) {
+      void err
+    }
     persistUser(null)
     setCsrfToken('')
   }, [csrfToken, persistUser])

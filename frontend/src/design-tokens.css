@@ -8,9 +8,9 @@
 :root {
   /* ── Colors: Text Scale ── */
   --color-text: #f5f5f4;          /* primary text, near-white */
-  --color-text-2: #79796f;        /* muted label text */
-  --color-text-3: #646a73;        /* secondary body text */
-  --color-text-4: #9b9b98;        /* tertiary / disabled text */
+  --color-text-2: #98988e;        /* muted label text (WCAG AA on dark surfaces) */
+  --color-text-3: #8e949d;        /* secondary body text (WCAG AA on dark surfaces) */
+  --color-text-4: #a8a8a4;        /* tertiary / alt text */
   --color-text-5: #9ba1aa;        /* alt muted text */
   --color-text-6: #f4f5f7;        /* bright heading white */
   --color-text-7: #82aaff;        /* accent — links, primary actions, active states */
@@ -32,9 +32,9 @@
   --color-surface-raised: #161616;
   --color-border-subtle: rgba(255, 255, 255, 0.06);
   --color-text-primary: #f5f5f4;
-  --color-text-secondary: #9b9b98;
-  --color-text-muted: #79796f;
-  --color-text-faint: #646a73;
+  --color-text-secondary: #a8a8a4;
+  --color-text-muted: #98988e;
+  --color-text-faint: #8e949d;
 
   /* Accent mapped to blue instead of amber */
   --color-accent: #82aaff;

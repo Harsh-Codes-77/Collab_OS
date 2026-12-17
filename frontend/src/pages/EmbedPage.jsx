@@ -4,6 +4,9 @@ import * as Y from 'yjs'
 import { SocketIOProvider } from 'y-socket.io'
 import * as monaco from 'monaco-editor'
 import { File, Code2 } from 'lucide-react'
+import { configureLocalMonaco } from '../utils/monacoSetup'
+
+configureLocalMonaco()
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
@@ -16,7 +19,6 @@ export default function EmbedPage() {
   const [editorReady, setEditorReady] = useState(false)
 
   const ydoc = useRef(new Y.Doc()).current
-  const yMeta = useRef(ydoc.getMap('metadata')).current
   const yFileTree = useRef(ydoc.getArray('fileTree')).current
   const yFiles = useRef(ydoc.getMap('files')).current
 

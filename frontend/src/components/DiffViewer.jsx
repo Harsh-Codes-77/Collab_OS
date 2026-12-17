@@ -1,5 +1,8 @@
 import { DiffEditor } from '@monaco-editor/react'
 import { X } from 'lucide-react'
+import { configureLocalMonaco } from '../utils/monacoSetup'
+
+configureLocalMonaco()
 
 export default function DiffViewer({ original, modified, language, filename, onClose }) {
   return (

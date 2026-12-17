@@ -8,7 +8,7 @@ import {
   FolderTree, Shield, Terminal, File, Folder, GraduationCap,
   Video, FileText, ChevronDown, ChevronUp, Lock, Menu, X
 } from 'lucide-react'
-import { getSessionToken, parseRoomInput } from '../utils/helpers'
+import { parseRoomInput } from '../utils/helpers'
 import { useAuth } from '../context/AuthContext'
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
@@ -38,7 +38,6 @@ export default function LandingPage() {
   const navigate = useNavigate()
   const { user } = useAuth()
   const containerRef = useRef(null)
-  const [roomIdFromUrl] = useState(() => new URLSearchParams(window.location.search).get('room') || '')
   const [roomInputVal, setRoomInputVal] = useState(() => new URLSearchParams(window.location.search).get('room') || '')
   const [savedUsername] = useState(() => localStorage.getItem('collabos-username') || '')
   const [showAdvanced, setShowAdvanced] = useState(false)
@@ -144,10 +143,6 @@ export default function LandingPage() {
     } finally {
       setCreating(false)
     }
-  }
-
-  const scrollTo = (id) => {
-    document.querySelector(id)?.scrollIntoView({ behavior: 'smooth' })
   }
 
   return (
@@ -346,21 +341,21 @@ export default function LandingPage() {
                 {showAdvanced && (
                   <div className="p-3 rounded-md space-y-2.5" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
                     <div className="space-y-1">
-                      <label className="eyebrow" style={{ fontSize: '10px' }}>Workspace Name</label>
-                      <input type="text" name="roomName" placeholder="e.g. Backend Interview #4" className="w-full rounded px-2.5 py-1.5 outline-none" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }} />
+                      <label htmlFor="adv-room-name" className="eyebrow" style={{ fontSize: '10px' }}>Workspace Name</label>
+                      <input id="adv-room-name" type="text" name="roomName" placeholder="e.g. Backend Interview #4" className="w-full rounded px-2.5 py-1.5 outline-none" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }} />
                     </div>
                     <div className="space-y-1">
-                      <label className="eyebrow" style={{ fontSize: '10px' }}>Room Password (optional)</label>
-                      <input type="password" name="password" placeholder="Leave blank for open room" className="w-full rounded px-2.5 py-1.5 outline-none" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }} />
+                      <label htmlFor="adv-room-password" className="eyebrow" style={{ fontSize: '10px' }}>Room Password (optional)</label>
+                      <input id="adv-room-password" type="password" name="password" placeholder="Leave blank for open room" className="w-full rounded px-2.5 py-1.5 outline-none" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }} />
                     </div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <div className="space-y-1">
-                        <label className="eyebrow" style={{ fontSize: '10px' }}>Max Users</label>
-                        <input type="number" name="maxParticipants" defaultValue={10} min={2} max={100} className="w-full rounded px-2.5 py-1.5 outline-none" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }} />
+                        <label htmlFor="adv-max-users" className="eyebrow" style={{ fontSize: '10px' }}>Max Users</label>
+                        <input id="adv-max-users" type="number" name="maxParticipants" defaultValue={10} min={2} max={100} className="w-full rounded px-2.5 py-1.5 outline-none" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }} />
                       </div>
                       <div className="space-y-1">
-                        <label className="eyebrow" style={{ fontSize: '10px' }}>Default Lang</label>
-                        <select name="defaultLanguage" defaultValue="javascript" className="w-full rounded px-2.5 py-1.5 outline-none" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }}>
+                        <label htmlFor="adv-default-lang" className="eyebrow" style={{ fontSize: '10px' }}>Default Lang</label>
+                        <select id="adv-default-lang" name="defaultLanguage" defaultValue="javascript" className="w-full rounded px-2.5 py-1.5 outline-none" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }}>
                           <option value="javascript">JavaScript</option>
                           <option value="typescript">TypeScript</option>
                           <option value="python">Python</option>

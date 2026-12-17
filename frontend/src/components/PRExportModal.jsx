@@ -10,9 +10,13 @@ export default function PRExportModal({ isOpen, onClose }) {
 
   const [markdown, setMarkdown] = useState('')
   const [copied, setCopied] = useState(false)
-  const [githubPat, setGithubPat] = useState(() => localStorage.getItem('collabos-github-pat') || '')
+  const [githubPat, setGithubPat] = useState('')
   const [creatingGist, setCreatingGist] = useState(false)
   const [gistUrl, setGistUrl] = useState('')
+
+  useEffect(() => {
+    try { localStorage.removeItem('collabos-github-pat') } catch { /* noop */ }
+  }, [])
 
   const generateMarkdown = useCallback(() => {
     const fileItems = files.filter(f => f.type === 'file')
@@ -98,7 +102,6 @@ export default function PRExportModal({ isOpen, onClose }) {
 
   const handleCreateGist = async () => {
     if (!githubPat.trim()) return
-    localStorage.setItem('collabos-github-pat', githubPat.trim())
     setCreatingGist(true)
     try {
       const gistFiles = {
@@ -160,12 +163,14 @@ export default function PRExportModal({ isOpen, onClose }) {
 
           <div className="flex items-end gap-3 p-3 rounded-md" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)' }}>
             <div className="flex-1 space-y-1.5">
-              <label className="eyebrow" style={{ fontSize: '10px' }}>GitHub PAT (creates real private Gist)</label>
+              <label htmlFor="github-pat-input" className="eyebrow" style={{ fontSize: '10px' }}>GitHub PAT (in-memory only, creates private Gist)</label>
               <input
+                id="github-pat-input"
                 type="password"
                 placeholder="ghp_... (gist scope)"
                 value={githubPat}
                 onChange={e => setGithubPat(e.target.value)}
+                autoComplete="off"
                 className="w-full rounded-md px-3 py-2 outline-none"
                 style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }}
               />

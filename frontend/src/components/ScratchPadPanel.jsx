@@ -2,6 +2,9 @@ import { useEffect, useState } from 'react'
 import { Editor } from '@monaco-editor/react'
 import { X } from 'lucide-react'
 import { useRoom } from '../context/RoomContext'
+import { configureLocalMonaco } from '../utils/monacoSetup'
+
+configureLocalMonaco()
 
 export default function ScratchPadPanel({ isOpen, onClose }) {
   const { roomId, userName } = useRoom()
