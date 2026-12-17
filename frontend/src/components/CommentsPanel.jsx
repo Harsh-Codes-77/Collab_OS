@@ -5,7 +5,7 @@ import { MessageSquarePlus, Check, RotateCcw, Trash2, X, Send, MapPin } from 'lu
 export default function CommentsPanel({ isOpen, onClose, initialTarget = null }) {
   const {
     comments, addComment, replyComment, toggleResolveComment, deleteComment,
-    files, activeFileId, openTab
+    files, activeFileId, openTab, isReadOnly
   } = useRoom()
 
   const [filter, setFilter] = useState('open') // 'open' | 'resolved' | 'all'
@@ -70,34 +70,40 @@ export default function CommentsPanel({ isOpen, onClose, initialTarget = null })
         </button>
       </div>
 
-      {/* Add Comment Form */}
-      <form onSubmit={handleAdd} className="p-2.5 space-y-2 shrink-0" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)' }}>
-        <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--color-text-3)' }}>
-          <span className="truncate font-mono">{activeFile?.name || 'No file'}</span>
-          <span className="ml-auto">Line:</span>
-          <input
-            type="number"
-            min={1}
-            value={lineNumber}
-            onChange={(e) => setLineNumber(Number(e.target.value) || 1)}
-            className="w-14 px-1.5 py-0.5 rounded outline-none font-mono"
-            style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '11px' }}
-          />
+      {/* Add Comment Form (writable participants only) */}
+      {!isReadOnly ? (
+        <form onSubmit={handleAdd} className="p-2.5 space-y-2 shrink-0" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)' }}>
+          <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--color-text-3)' }}>
+            <span className="truncate font-mono">{activeFile?.name || 'No file'}</span>
+            <span className="ml-auto">Line:</span>
+            <input
+              type="number"
+              min={1}
+              value={lineNumber}
+              onChange={(e) => setLineNumber(Number(e.target.value) || 1)}
+              className="w-14 px-1.5 py-0.5 rounded outline-none font-mono"
+              style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '11px' }}
+            />
+          </div>
+          <div className="flex gap-1.5">
+            <input
+              type="text"
+              value={newText}
+              onChange={(e) => setNewText(e.target.value)}
+              placeholder="Add line comment..."
+              className="flex-1 px-2.5 py-1.5 rounded outline-none"
+              style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }}
+            />
+            <button type="submit" disabled={!newText.trim() || !activeFile} className="px-2.5 py-1.5 rounded cursor-pointer border-none disabled:opacity-30" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)' }}>
+              <Send size={12} />
+            </button>
+          </div>
+        </form>
+      ) : (
+        <div className="px-3 py-2 text-[11px]" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-3)' }}>
+          Read-only view — commenting disabled.
         </div>
-        <div className="flex gap-1.5">
-          <input
-            type="text"
-            value={newText}
-            onChange={(e) => setNewText(e.target.value)}
-            placeholder="Add line comment..."
-            className="flex-1 px-2.5 py-1.5 rounded outline-none"
-            style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }}
-          />
-          <button type="submit" disabled={!newText.trim() || !activeFile} className="px-2.5 py-1.5 rounded cursor-pointer border-none disabled:opacity-30" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)' }}>
-            <Send size={12} />
-          </button>
-        </div>
-      </form>
+      )}
 
       {/* Filter Tabs */}
       <div className="flex gap-1 px-2.5 py-1.5 shrink-0" style={{ borderBottom: '1px solid var(--color-border)' }}>
@@ -130,14 +136,16 @@ export default function CommentsPanel({ isOpen, onClose, initialTarget = null })
                 <button onClick={() => jumpToComment(c)} className="flex items-center gap-1 text-[11px] font-mono cursor-pointer bg-transparent border-none p-0 hover:underline" style={{ color: 'var(--color-accent)' }}>
                   <MapPin size={10} /> {c.fileName}:L{c.lineNumber}
                 </button>
-                <div className="flex items-center gap-1">
-                  <button onClick={() => toggleResolveComment(c.id)} className="p-1 rounded cursor-pointer bg-transparent border-none hover:bg-white/10" style={{ color: c.resolved ? 'var(--color-teal)' : 'var(--color-text-3)' }} title={c.resolved ? 'Reopen' : 'Resolve'}>
-                    {c.resolved ? <RotateCcw size={11} /> : <Check size={11} />}
-                  </button>
-                  <button onClick={() => deleteComment(c.id)} className="p-1 rounded cursor-pointer bg-transparent border-none hover:bg-white/10" style={{ color: 'var(--color-error)' }} title="Delete">
-                    <Trash2 size={11} />
-                  </button>
-                </div>
+                {!isReadOnly && (
+                  <div className="flex items-center gap-1">
+                    <button onClick={() => toggleResolveComment(c.id)} className="p-1 rounded cursor-pointer bg-transparent border-none hover:bg-white/10" style={{ color: c.resolved ? 'var(--color-teal)' : 'var(--color-text-3)' }} title={c.resolved ? 'Reopen' : 'Resolve'}>
+                      {c.resolved ? <RotateCcw size={11} /> : <Check size={11} />}
+                    </button>
+                    <button onClick={() => deleteComment(c.id)} className="p-1 rounded cursor-pointer bg-transparent border-none hover:bg-white/10" style={{ color: 'var(--color-error)' }} title="Delete">
+                      <Trash2 size={11} />
+                    </button>
+                  </div>
+                )}
               </div>
 
               <div className="text-xs">
@@ -156,20 +164,22 @@ export default function CommentsPanel({ isOpen, onClose, initialTarget = null })
                 </div>
               )}
 
-              <div className="flex gap-1 pt-1">
-                <input
-                  type="text"
-                  value={replyTexts[c.id] || ''}
-                  onChange={(e) => setReplyTexts(prev => ({ ...prev, [c.id]: e.target.value }))}
-                  onKeyDown={(e) => e.key === 'Enter' && handleReply(c.id)}
-                  placeholder="Reply..."
-                  className="flex-1 px-2 py-1 rounded outline-none text-[11px]"
-                  style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
-                />
-                <button onClick={() => handleReply(c.id)} className="px-2 py-1 rounded cursor-pointer border-none" style={{ background: 'var(--color-surface-raised)', color: 'var(--color-text-3)' }}>
-                  <Send size={10} />
-                </button>
-              </div>
+              {!isReadOnly && (
+                <div className="flex gap-1 pt-1">
+                  <input
+                    type="text"
+                    value={replyTexts[c.id] || ''}
+                    onChange={(e) => setReplyTexts(prev => ({ ...prev, [c.id]: e.target.value }))}
+                    onKeyDown={(e) => e.key === 'Enter' && handleReply(c.id)}
+                    placeholder="Reply..."
+                    className="flex-1 px-2 py-1 rounded outline-none text-[11px]"
+                    style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+                  />
+                  <button onClick={() => handleReply(c.id)} className="px-2 py-1 rounded cursor-pointer border-none" style={{ background: 'var(--color-surface-raised)', color: 'var(--color-text-3)' }}>
+                    <Send size={10} />
+                  </button>
+                </div>
+              )}
             </div>
           ))
         )}

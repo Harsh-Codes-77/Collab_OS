@@ -10,8 +10,8 @@ const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 export default function AssignmentsPanel({ isOpen, onClose }) {
   const {
-    mainSocket, isHost, roomId, userName, files, activeFileId,
-    getFileContent, createFile, openTab
+    mainSocket, isHost, userRole, roomId, userName, files, activeFileId,
+    getFileContent, createFile, openTab, isReadOnly
   } = useRoom()
   const { addToast } = useToast()
   const briefInputRef = useRef(null)
@@ -40,6 +40,7 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
   const [inspectSub, setInspectSub] = useState(null)
   const [gradeScore, setGradeScore] = useState('')
   const [gradeFeedback, setGradeFeedback] = useState('')
+  const [gradeReqReason, setGradeReqReason] = useState('')
 
   useEffect(() => {
     if (!mainSocket) return
@@ -126,6 +127,8 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
     if (existing) {
       openTab(existing.id)
       addToast(`Opened ${fname}`, 'info')
+    } else if (isReadOnly) {
+      addToast('Write access required to create starter file in this room', 'info')
     } else {
       createFile(fname, null, assignment.starterCode || `// ${assignment.title}\n`)
       addToast(`Created ${fname}`, 'success')
@@ -157,9 +160,27 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
       submissionId: sub.id,
       score: Number(gradeScore),
       feedback: gradeFeedback,
+      reason: gradeReqReason.trim() || undefined,
     })
     setInspectSub(null)
+    setGradeReqReason('')
     addToast(`Graded ${sub.username}`, 'success')
+  }
+
+  const handleRequestGradeChange = (sub) => {
+    if (!gradeReqReason.trim()) {
+      addToast('Please provide a reason for the Admin grade change request', 'error')
+      return
+    }
+    mainSocket?.emit('grade:request', {
+      targetType: 'assignment',
+      submissionId: sub.id,
+      requestedScore: Number(gradeScore),
+      reason: gradeReqReason.trim(),
+    })
+    setInspectSub(null)
+    setGradeReqReason('')
+    addToast('Grade change request submitted to Admin', 'success')
   }
 
   if (!isOpen) return null
@@ -169,7 +190,7 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
   const selectedSubs = selected ? submissions.filter(s => s.assignment_id === selected.id) : []
 
   return (
-    <div className="absolute inset-y-0 right-0 z-40 md:relative md:inset-auto h-full w-full md:w-[400px] flex flex-col shrink-0" style={{ background: 'var(--color-bg)', borderLeft: '1px solid var(--color-border)', fontFamily: 'var(--font-ui)' }}>
+    <div className="absolute inset-y-0 right-0 z-40 md:relative md:inset-auto h-full w-full md:w-80 lg:w-[390px] flex flex-col shrink-0" style={{ background: 'var(--color-bg)', borderLeft: '1px solid var(--color-border)', fontFamily: 'var(--font-ui)' }}>
       <div className="flex items-center justify-between px-3 py-2 shrink-0" style={{ borderBottom: '1px solid var(--color-border)' }}>
         <div className="flex items-center gap-2">
           <ClipboardList size={14} style={{ color: 'var(--color-accent)' }} />
@@ -391,13 +412,33 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
                     </div>
                   ))}
                 </div>
-                <div className="flex gap-2">
-                  <input type="number" min={0} max={inspectSub.max_points} value={gradeScore} onChange={e => setGradeScore(e.target.value)} placeholder="Score" className="w-20 px-2 py-1 rounded text-xs outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
-                  <input type="text" value={gradeFeedback} onChange={e => setGradeFeedback(e.target.value)} placeholder="Feedback..." className="flex-1 px-2 py-1 rounded text-xs outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
-                </div>
-                <button onClick={() => handleGrade(inspectSub)} className="w-full py-1.5 rounded flex items-center justify-center gap-1 cursor-pointer border-none font-semibold text-xs" style={{ background: 'var(--color-teal)', color: '#0a0a0a' }}>
-                  <Award size={12} /> Save Grade & Feedback
-                </button>
+                {inspectSub.status === 'graded' && userRole !== 'admin' ? (
+                  <div className="space-y-2 pt-1" style={{ borderTop: '1px solid var(--color-border)' }}>
+                    <div className="text-[11px] font-medium" style={{ color: '#fbbf24' }}>
+                      Grade Locked ({inspectSub.score}/{inspectSub.max_points}) — Teachers cannot modify graded marks directly.
+                    </div>
+                    <div className="flex gap-2">
+                      <input type="number" min={0} max={inspectSub.max_points} value={gradeScore} onChange={e => setGradeScore(e.target.value)} placeholder="New Score" className="w-24 px-2 py-1 rounded text-xs outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
+                      <input type="text" value={gradeReqReason} onChange={e => setGradeReqReason(e.target.value)} placeholder="Reason for Admin..." className="flex-1 px-2 py-1 rounded text-xs outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
+                    </div>
+                    <button onClick={() => handleRequestGradeChange(inspectSub)} className="w-full py-1.5 rounded flex items-center justify-center gap-1 cursor-pointer font-semibold text-xs" style={{ background: 'var(--color-accent-muted)', color: 'var(--color-accent)', border: '1px solid var(--color-accent-border)' }}>
+                      <Award size={12} /> Request Admin Grade Change
+                    </button>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <div className="flex gap-2">
+                      <input type="number" min={0} max={inspectSub.max_points} value={gradeScore} onChange={e => setGradeScore(e.target.value)} placeholder="Score" className="w-20 px-2 py-1 rounded text-xs outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
+                      <input type="text" value={gradeFeedback} onChange={e => setGradeFeedback(e.target.value)} placeholder="Feedback..." className="flex-1 px-2 py-1 rounded text-xs outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
+                    </div>
+                    {inspectSub.status === 'graded' && userRole === 'admin' && (
+                      <input type="text" value={gradeReqReason} onChange={e => setGradeReqReason(e.target.value)} placeholder="Audit reason for override..." className="w-full px-2 py-1 rounded text-xs outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
+                    )}
+                    <button onClick={() => handleGrade(inspectSub)} className="w-full py-1.5 rounded flex items-center justify-center gap-1 cursor-pointer border-none font-semibold text-xs" style={{ background: 'var(--color-teal)', color: '#0a0a0a' }}>
+                      <Award size={12} /> {inspectSub.status === 'graded' ? 'Admin Override Grade' : 'Save Grade & Feedback'}
+                    </button>
+                  </div>
+                )}
               </div>
             )}
           </div>

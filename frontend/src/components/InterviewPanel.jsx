@@ -411,7 +411,7 @@ export default function InterviewPanel({ isOpen, onClose }) {
   const activePrompt = interviewState?.activePrompt
 
   return (
-    <div className="absolute inset-y-0 right-0 z-40 md:relative md:inset-auto h-full w-full md:w-[390px] flex flex-col shrink-0" style={{ background: 'var(--color-bg)', borderLeft: '1px solid var(--color-border)', fontFamily: 'var(--font-ui)' }}>
+    <div className="absolute inset-y-0 right-0 z-40 md:relative md:inset-auto h-full w-full md:w-80 lg:w-[390px] flex flex-col shrink-0" style={{ background: 'var(--color-bg)', borderLeft: '1px solid var(--color-border)', fontFamily: 'var(--font-ui)' }}>
       {/* Header + Synced Interview Timer */}
       <div className="flex items-center justify-between px-3 py-2 shrink-0" style={{ borderBottom: '1px solid var(--color-border)' }}>
         <div className="flex items-center gap-2">

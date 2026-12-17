@@ -22,9 +22,12 @@ export default function DocumentImportModal({ isOpen, onClose, initialText = '',
     if (!textToExtract.trim()) return
     setExtracting(true)
     try {
+      const headers = { 'Content-Type': 'application/json' }
+      const authTok = localStorage.getItem('collabos-auth-token')
+      if (authTok) headers.Authorization = `Bearer ${authTok}`
       const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/extract-document`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ text: textToExtract, filename: name }),
       })
       const data = await res.json()
@@ -63,8 +66,10 @@ export default function DocumentImportModal({ isOpen, onClose, initialText = '',
     try {
       const fd = new FormData()
       fd.append('file', file)
+      const authTok = localStorage.getItem('collabos-auth-token')
       const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/extract-document`, {
         method: 'POST',
+        headers: authTok ? { Authorization: `Bearer ${authTok}` } : undefined,
         body: fd,
       })
       const data = await res.json()
@@ -89,9 +94,12 @@ export default function DocumentImportModal({ isOpen, onClose, initialText = '',
     }
     setImporting(true)
     try {
+      const headers = { 'Content-Type': 'application/json' }
+      const authTok = localStorage.getItem('collabos-auth-token')
+      if (authTok) headers.Authorization = `Bearer ${authTok}`
       const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/exam/import-questions`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ sessionToken, questions: selected }),
       })
       const data = await res.json()

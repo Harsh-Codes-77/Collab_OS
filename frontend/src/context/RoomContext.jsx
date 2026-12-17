@@ -41,6 +41,14 @@ export const ROOM_MODES = {
     autoBroadcast: false,
     proctoring: true,
   },
+  friends: {
+    name: 'Friends Squad',
+    defaultWriteAccess: true,
+    showNotes: false,
+    pasteBlocking: false,
+    autoBroadcast: false,
+    proctoring: false,
+  },
 }
 
 const ACTIONS = {
@@ -103,6 +111,9 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
   const [sessionToken] = useState(() => getSessionToken())
 
   const [isHost, setIsHost] = useState(false)
+  const [userRole, setUserRole] = useState(() => {
+    try { return JSON.parse(localStorage.getItem('collabos-auth-user') || 'null')?.role || 'guest' } catch { return 'guest' }
+  })
   const [serverReadOnly, setServerReadOnly] = useState(false)
   const [hasWriteAccess, setHasWriteAccess] = useState(false)
   const [roomMode, setRoomModeState] = useState(initialModeFromUrl || 'pairing')
@@ -275,9 +286,12 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
       reconnectionDelay: 1000,
     })
 
-    const applyInitialMode = () => {
-      if (initialModeFromUrl && ROOM_MODES[initialModeFromUrl] && !yMeta.get('roomMode')) {
-        yMeta.set('roomMode', initialModeFromUrl)
+    const applyInitialMode = (serverMode = null) => {
+      const targetMode = initialModeFromUrl && ROOM_MODES[initialModeFromUrl]
+        ? initialModeFromUrl
+        : (serverMode && ROOM_MODES[serverMode] ? serverMode : null)
+      if (targetMode && !yMeta.get('roomMode')) {
+        yMeta.set('roomMode', targetMode)
       }
     }
 
@@ -288,7 +302,9 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
         password: roomPassword || undefined,
         color: getUserColor(userName),
         sessionToken,
+        clientId: newProvider.awareness.clientID,
         initialMode: initialModeFromUrl || undefined,
+        authToken: localStorage.getItem('collabos-auth-token') || undefined,
       })
     })
 
@@ -323,10 +339,25 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
 
     sock.on('room-joined', (data) => {
       setIsHost(!!data.isHost)
+      if (data.userRole) setUserRole(data.userRole)
       setServerReadOnly(!!data.readOnly)
       setHasWriteAccess(!!data.hasWriteAccess)
+      if (data.mode && ROOM_MODES[data.mode]) {
+        setRoomModeState(data.mode)
+        setModeConfig(ROOM_MODES[data.mode])
+      }
       if (data.users) setServerUsers(data.users)
-      if (data.isHost) applyInitialMode()
+      if (data.spotlightClientId && !data.isHost && newProvider.awareness.clientID !== data.spotlightClientId) {
+        dispatch({ type: ACTIONS.SET_FOLLOWING, payload: data.spotlightClientId })
+      }
+      if (data.isHost) applyInitialMode(data.mode)
+    })
+
+    sock.on('room:mode-changed', ({ mode }) => {
+      if (mode && ROOM_MODES[mode]) {
+        setRoomModeState(mode)
+        setModeConfig(ROOM_MODES[mode])
+      }
     })
 
     sock.on('users-updated', ({ users: srvUsers }) => {
@@ -382,13 +413,17 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
     }
   }, [authReady, roomId, userName, ydoc, sessionToken, roomPassword])
 
-  // Merge awareness users with server authoritative roles (isHost, socketId, readOnly, hasWriteAccess)
+  // Merge awareness users with server authoritative roles by clientId / sessionToken (never collide duplicate names)
   const mergedUsers = useMemo(() => {
     return state.users.map(u => {
-      const srv = serverUsers.find(s => s.username === u.username)
+      const srv = serverUsers.find(s =>
+        (s.clientId != null && u.clientId != null && Number(s.clientId) === Number(u.clientId)) ||
+        (s.sessionToken && u.sessionToken && s.sessionToken === u.sessionToken)
+      ) || serverUsers.find(s => s.clientId == null && !s.sessionToken && s.username === u.username)
       return {
         ...u,
         socketId: srv?.socketId || u.socketId,
+        userRole: srv?.userRole || u.userRole || 'guest',
         isHost: srv ? !!srv.isHost : false,
         readOnly: srv ? !!srv.readOnly : false,
         hasWriteAccess: srv ? !!srv.hasWriteAccess : false,
@@ -478,9 +513,11 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
   // Sync yMeta for roomMode, publicEmbedEnabled, forkedFrom
   useEffect(() => {
     const updateMeta = () => {
-      const mode = yMeta.get('roomMode') || 'pairing'
-      setRoomModeState(mode)
-      setModeConfig(ROOM_MODES[mode] || ROOM_MODES.pairing)
+      const mode = yMeta.get('roomMode')
+      if (mode && ROOM_MODES[mode]) {
+        setRoomModeState(mode)
+        setModeConfig(ROOM_MODES[mode])
+      }
       setPublicEmbedState(!!yMeta.get('publicEmbedEnabled'))
       setForkedFrom(yMeta.get('forkedFrom') || null)
     }
@@ -709,7 +746,7 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
 
   // ── Inline Comments operations (synced via yComments) ──
   const addComment = useCallback(({ fileId, fileName, lineNumber, text }) => {
-    if (!text?.trim()) return
+    if (isReadOnly || !text?.trim()) return
     const comment = {
       id: generateId(),
       fileId,
@@ -723,10 +760,10 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
       replies: [],
     }
     yComments.push([comment])
-  }, [yComments, userName])
+  }, [yComments, userName, isReadOnly])
 
   const replyComment = useCallback((commentId, text) => {
-    if (!text?.trim()) return
+    if (isReadOnly || !text?.trim()) return
     const list = yComments.toArray()
     const idx = list.findIndex(c => c.id === commentId)
     if (idx === -1) return
@@ -747,9 +784,10 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
       yComments.delete(idx, 1)
       yComments.insert(idx, [item])
     })
-  }, [yComments, ydoc, userName])
+  }, [yComments, ydoc, userName, isReadOnly])
 
   const toggleResolveComment = useCallback((commentId) => {
+    if (isReadOnly) return
     const list = yComments.toArray()
     const idx = list.findIndex(c => c.id === commentId)
     if (idx === -1) return
@@ -758,14 +796,15 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
       yComments.delete(idx, 1)
       yComments.insert(idx, [item])
     })
-  }, [yComments, ydoc])
+  }, [yComments, ydoc, isReadOnly])
 
   const deleteComment = useCallback((commentId) => {
+    if (isReadOnly) return
     const list = yComments.toArray()
     const idx = list.findIndex(c => c.id === commentId)
     if (idx === -1) return
     yComments.delete(idx, 1)
-  }, [yComments])
+  }, [yComments, isReadOnly])
 
   // ── Host controls ──
   const setRoomMode = useCallback((mode) => {
@@ -816,6 +855,7 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
     userName,
     sessionToken,
     isHost,
+    userRole,
     isReadOnly,
     serverReadOnly,
     hasWriteAccess,
@@ -859,7 +899,7 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
     deleteComment,
   }), [
     state, mergedUsers, provider, mainSocket, ydoc, yFiles, yFileTree, yMeta, yComments, yWhiteboard, comments,
-    roomId, userName, sessionToken, isHost, isReadOnly, serverReadOnly, hasWriteAccess,
+    roomId, userName, sessionToken, isHost, userRole, isReadOnly, serverReadOnly, hasWriteAccess,
     roomMode, modeConfig, publicEmbedEnabled, forkedFrom, awaySummary, unsyncedTabs, fontSize, setFontSize,
     passwordRequired, passwordError, submitPassword, roomError, kickedMessage, roomDeletedMessage, examStatus,
     setRoomMode, setPublicEmbedEnabled, kickUser, toggleUserReadOnly, grantWriteAccess, transferHost,

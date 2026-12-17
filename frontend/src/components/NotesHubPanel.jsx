@@ -8,7 +8,7 @@ import DocumentImportModal from './DocumentImportModal'
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 export default function NotesHubPanel({ isOpen, onClose }) {
-  const { mainSocket, isHost, isReadOnly, roomId, userName, sessionToken, files, activeFileId } = useRoom()
+  const { mainSocket, isHost, userRole, isReadOnly, roomId, userName, sessionToken, files, activeFileId } = useRoom()
   const { addToast } = useToast()
   const fileInputRef = useRef(null)
 
@@ -328,7 +328,7 @@ export default function NotesHubPanel({ isOpen, onClose }) {
                   <Code size={10} /> + Ref
                 </button>
               )}
-              {isHost && content.trim() && (
+              {isHost && userRole !== 'student' && content.trim() && (
                 <button onClick={() => setExtractModalOpen(true)} className="px-2 py-1 rounded flex items-center gap-1 cursor-pointer" style={{ background: 'var(--color-teal-muted)', border: '1px solid var(--color-teal-border)', color: 'var(--color-teal)', fontSize: '10px', fontWeight: 500 }} title="Auto-create Exam from this Note">
                   <Sparkles size={10} /> To Exam
                 </button>

@@ -133,3 +133,45 @@ export function getExtension(language) {
 export function generateId() {
   return Math.random().toString(36).substring(2, 11)
 }
+
+/**
+ * Extract a valid room ID from either a raw ID or a pasted CollabOS invite/room URL.
+ */
+export function parseRoomInput(raw) {
+  let str = String(raw || '').trim()
+  if (!str) return { roomId: '', valid: false }
+
+  try {
+    if (str.includes('%2F') || str.includes('%3F') || str.includes('%3D')) {
+      str = decodeURIComponent(str)
+    }
+  } catch {
+    // ignore malformed URI sequence
+  }
+
+  if (str.includes('://') || str.startsWith('/') || str.includes('?room=') || str.includes('/room/')) {
+    try {
+      const normalized = str.startsWith('http://') || str.startsWith('https://')
+        ? str
+        : `http://localhost${str.startsWith('/') ? '' : '/'}${str}`
+      const url = new URL(normalized)
+      const qRoom = url.searchParams.get('room')
+      if (qRoom && /^[a-zA-Z0-9_-]+$/.test(qRoom.trim())) {
+        return { roomId: qRoom.trim(), valid: true }
+      }
+      const match = url.pathname.match(/\/room\/([a-zA-Z0-9_-]+)/)
+      if (match?.[1]) {
+        return { roomId: match[1], valid: true }
+      }
+    } catch {
+      // fall through to regex extraction
+    }
+    const qMatch = str.match(/[?&]room=([a-zA-Z0-9_-]+)/)
+    if (qMatch?.[1]) return { roomId: qMatch[1], valid: true }
+    const pMatch = str.match(/\/room\/([a-zA-Z0-9_-]+)/)
+    if (pMatch?.[1]) return { roomId: pMatch[1], valid: true }
+  }
+
+  const valid = /^[a-zA-Z0-9_-]+$/.test(str) && str.length <= 100
+  return { roomId: str, valid }
+}

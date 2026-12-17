@@ -31,6 +31,18 @@ import {
 } from './db/assignments.js'
 import { executeCode, runTestCases } from './execution.js'
 import { extractTextFromFile, extractQuestionsFromText, summarizeNotesText } from './extractor.js'
+import {
+  ensureSeedUsers, registerUser, authenticateUser, verifyAuthToken,
+  getUserById, listAllUsers, updateUserAdmin, deleteUserById
+} from './db/users.js'
+import {
+  createGradeChangeRequest, overrideGradeAsAdmin, resolveGradeChangeRequest,
+  getAdminDashboardOverview, getTeacherDashboardOverview, getStudentDashboardOverview
+} from './db/governance.js'
+import {
+  createStudyGroup, joinStudyGroupByCode, listUserStudyGroups, getStudyGroupById,
+  getStudyGroupByRoomId, addGroupProblem, updateGroupProblem, deleteGroupProblem, isGroupMember
+} from './db/groups.js'
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -66,8 +78,9 @@ const apiLimiter = rateLimit({
 })
 app.use('/api/', apiLimiter)
 
-// ── Initialize DB ──
+// ── Initialize DB & Seed Admin ──
 getDb()
+ensureSeedUsers().catch(err => console.error('Seed user error:', err))
 
 // ── Socket.IO ──
 const io = new Server(httpServer, {
@@ -77,6 +90,7 @@ const io = new Server(httpServer, {
 // ── Room management state ──
 const activeRooms = new Map()      // roomId -> { ydoc, saveTimer, lastActivity }
 const roomHosts = new Map()        // roomId -> socketId
+const roomSpotlights = new Map()   // roomId -> awareness clientId
 const roomUsers = new Map()        // roomId -> Map<socketId, { username, color, readOnly, hasWriteAccess, userKey }>
 const readOnlyKeys = new Map()     // roomId -> Set<userKey>
 const teachingWriteKeys = new Map()// roomId -> Set<userKey>
@@ -128,13 +142,34 @@ function broadcastRoomUsers(roomId) {
   const hostSid = roomHosts.get(roomId)
   const users = Array.from(map.entries()).map(([id, u]) => ({
     socketId: id,
+    clientId: u.clientId ?? null,
     username: u.username,
     color: u.color,
+    userRole: u.userRole || 'guest',
+    sessionToken: u.sessionToken || null,
     readOnly: !!u.readOnly,
     hasWriteAccess: !!u.hasWriteAccess,
     isHost: hostSid === id,
   }))
   io.to(roomId).emit('users-updated', { users, hostSocketId: hostSid })
+}
+
+function broadcastExamState(roomId) {
+  const roomUserMap = roomUsers.get(roomId)
+  if (!roomUserMap) return
+  const hostSid = roomHosts.get(roomId)
+  for (const [sid, u] of roomUserMap.entries()) {
+    io.to(sid).emit('exam:state', getExamState(roomId, u.username, sid === hostSid))
+  }
+}
+
+function broadcastAssignments(roomId) {
+  const roomUserMap = roomUsers.get(roomId)
+  if (!roomUserMap) return
+  const hostSid = roomHosts.get(roomId)
+  for (const [sid, u] of roomUserMap.entries()) {
+    io.to(sid).emit('assignments:list', listAssignments(roomId, u.username, sid === hostSid))
+  }
 }
 
 // ── Yjs + Persistence ──
@@ -260,6 +295,11 @@ ySocketIO.on('document-loaded', (ydoc) => {
 
   const yFileTree = ydoc.getArray('fileTree')
   const yMeta = ydoc.getMap('metadata')
+  if (dbRoom?.mode && !yMeta.get('roomMode')) {
+    ydoc.transact(() => {
+      yMeta.set('roomMode', dbRoom.mode)
+    })
+  }
   if (yFileTree.length === 0 && !yMeta.get('initialized')) {
     const fileId = Math.random().toString(36).substring(2, 9)
     const yFiles = ydoc.getMap('files')
@@ -352,7 +392,7 @@ function disconnectYjsEmbeds(roomId) {
 // ── Socket.IO events ──
 io.on('connection', (socket) => {
   // ── Join room ──
-  socket.on('join-room', async ({ roomId, username, password, color, sessionToken, initialMode }) => {
+  socket.on('join-room', async ({ roomId, username, password, color = '#82aaff', sessionToken, initialMode, authToken, clientId }) => {
     if (!roomId || !username) {
       socket.emit('room-error', { message: 'Room ID and username are required' })
       return
@@ -366,7 +406,21 @@ io.on('connection', (socket) => {
       return
     }
 
-    const cleanUsername = username.trim()
+    const authUser = verifyAuthToken(authToken)
+    if (authUser) {
+      const fresh = getUserById(authUser.id)
+      if (!fresh || fresh.status === 'suspended') {
+        socket.emit('kicked', { message: 'Your account has been suspended or disabled by an administrator' })
+        return
+      }
+      socket.data.authUser = fresh
+      socket.data.userRole = fresh.role
+    } else {
+      socket.data.authUser = null
+      socket.data.userRole = 'guest'
+    }
+
+    const cleanUsername = socket.data.authUser?.username || username.trim()
     const userKey = getUserKey(cleanUsername, sessionToken)
 
     if (kickedKeys.get(roomId)?.has(userKey) || kickedKeys.get(roomId)?.has(`usr:${cleanUsername}`)) {
@@ -409,9 +463,13 @@ io.on('connection', (socket) => {
     }
 
     if (!room) {
+      const safeInitMode = ['pairing', 'teaching', 'interview', 'exam', 'friends'].includes(initialMode) ? initialMode : 'pairing'
+      const guardedMode = (socket.data.userRole === 'student' && ['exam', 'teaching', 'interview'].includes(safeInitMode))
+        ? 'pairing'
+        : safeInitMode
       room = upsertRoom(roomId, {
         name: roomId,
-        mode: initialMode || 'pairing',
+        mode: guardedMode,
         host_session_id: sessionToken || null,
       })
     }
@@ -425,11 +483,18 @@ io.on('connection', (socket) => {
 
     if (!roomUsers.has(roomId)) roomUsers.set(roomId, new Map())
 
-    // Determine host securely via sessionToken
+    // Determine host securely via role, JWT identity, and sessionToken
     const dbHost = getRoomHost(roomId)
     let isHost = false
 
-    if (dbHost?.host_session_id) {
+    if (socket.data.userRole === 'admin') {
+      isHost = true
+      roomHosts.set(roomId, socket.id)
+    } else if (socket.data.authUser && dbHost?.username && dbHost.username === cleanUsername && socket.data.userRole !== 'student') {
+      isHost = true
+      roomHosts.set(roomId, socket.id)
+      if (sessionToken) claimRoomHost(roomId, cleanUsername, sessionToken)
+    } else if (dbHost?.host_session_id) {
       if (sessionToken && dbHost.host_session_id === sessionToken) {
         isHost = true
         roomHosts.set(roomId, socket.id)
@@ -446,15 +511,25 @@ io.on('connection', (socket) => {
       claimRoomHost(roomId, cleanUsername, sessionToken)
     }
 
+    // Students cannot act as Exam/Teaching/Interview instructor-host if room is managed by teacher/admin
+    if (socket.data.userRole === 'student' && ['exam', 'teaching', 'interview'].includes(room.mode)) {
+      isHost = false
+      if (roomHosts.get(roomId) === socket.id) {
+        roomHosts.delete(roomId)
+      }
+    }
+
     const isMuted = !isHost && (readOnlyKeys.get(roomId)?.has(userKey) || readOnlyKeys.get(roomId)?.has(`usr:${cleanUsername}`))
-    const hasWriteAccess = isHost || teachingWriteKeys.get(roomId)?.has(userKey) || teachingWriteKeys.get(roomId)?.has(`usr:${cleanUsername}`) || false
+    const hasWriteAccess = isHost || (room.mode !== 'teaching') || teachingWriteKeys.get(roomId)?.has(userKey) || teachingWriteKeys.get(roomId)?.has(`usr:${cleanUsername}`) || false
 
     roomUsers.get(roomId).set(socket.id, {
+      clientId: clientId ?? null,
       username: cleanUsername,
       color,
       readOnly: !!isMuted,
       hasWriteAccess,
       userKey,
+      userRole: socket.data.userRole || 'guest',
       sessionToken: sessionToken || null,
     })
 
@@ -470,8 +545,11 @@ io.on('connection', (socket) => {
     const hostSid = roomHosts.get(roomId)
     const usersList = Array.from(roomUsers.get(roomId).entries()).map(([id, u]) => ({
       socketId: id,
+      clientId: u.clientId ?? null,
       username: u.username,
       color: u.color,
+      userRole: u.userRole || 'guest',
+      sessionToken: u.sessionToken || null,
       readOnly: !!u.readOnly,
       hasWriteAccess: !!u.hasWriteAccess,
       isHost: hostSid === id,
@@ -480,13 +558,20 @@ io.on('connection', (socket) => {
     socket.emit('room-joined', {
       roomId,
       isHost: hostSid === socket.id,
+      userRole: socket.data.userRole || 'guest',
       readOnly: !!isMuted,
       hasWriteAccess,
       mode: room.mode || 'pairing',
       publicEmbedEnabled: !!room.public_embed,
+      spotlightClientId: roomSpotlights.get(roomId) || null,
       users: usersList,
       callUsers: Array.from(callParticipants.get(roomId)?.values() || []),
     })
+
+    if (room.mode === 'friends') {
+      const squadGroup = getStudyGroupByRoomId(roomId)
+      if (squadGroup) socket.emit('squad:state', { group: squadGroup })
+    }
 
     socket.to(roomId).emit('user-joined', {
       socketId: socket.id,
@@ -603,6 +688,11 @@ io.on('connection', (socket) => {
     if (!roomId || !isSocketHost(socket)) return
     const targetUser = roomUsers.get(roomId)?.get(targetSocketId)
     if (!targetUser) return
+    const dbRoom = getRoom(roomId)
+    if (targetUser.userRole === 'student' && ['exam', 'teaching', 'interview'].includes(dbRoom?.mode)) {
+      socket.emit('room-error', { message: 'Cannot transfer host role to a student in this mode' })
+      return
+    }
 
     roomHosts.set(roomId, targetSocketId)
     targetUser.readOnly = false
@@ -618,17 +708,38 @@ io.on('connection', (socket) => {
   socket.on('host:force-spotlight', ({ clientId }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket)) return
+    roomSpotlights.set(roomId, clientId)
     io.to(roomId).emit('force-spotlight', { clientId, fromUsername: socket.data.username })
   })
 
   socket.on('host:set-mode', ({ mode }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket)) return
-    if (!['pairing', 'teaching', 'interview', 'exam'].includes(mode)) return
+    if (!['pairing', 'teaching', 'interview', 'exam', 'friends'].includes(mode)) return
+    if (socket.data.userRole === 'student' && ['exam', 'teaching', 'interview'].includes(mode)) {
+      socket.emit('room-error', { message: 'Students cannot switch rooms to Exam, Teaching, or Interview mode' })
+      return
+    }
     updateRoom(roomId, { mode })
     const active = activeRooms.get(roomId)
     if (active) {
       active.ydoc.getMap('metadata').set('roomMode', mode)
+    }
+    if (mode !== 'teaching') {
+      roomSpotlights.delete(roomId)
+    }
+    const rUsers = roomUsers.get(roomId)
+    if (rUsers) {
+      const hostSid = roomHosts.get(roomId)
+      for (const [sid, u] of rUsers.entries()) {
+        if (sid === hostSid) continue
+        const nextWrite = mode !== 'teaching' || !!teachingWriteKeys.get(roomId)?.has(u.userKey)
+        if (u.hasWriteAccess !== nextWrite) {
+          u.hasWriteAccess = nextWrite
+          io.to(sid).emit('write-access-changed', { hasWriteAccess: nextWrite })
+        }
+      }
+      broadcastRoomUsers(roomId)
     }
     io.to(roomId).emit('room:mode-changed', { mode })
   })
@@ -671,6 +782,7 @@ io.on('connection', (socket) => {
 
     roomUsers.delete(roomId)
     roomHosts.delete(roomId)
+    roomSpotlights.delete(roomId)
     readOnlyKeys.delete(roomId)
     teachingWriteKeys.delete(roomId)
     kickedKeys.delete(roomId)
@@ -930,14 +1042,14 @@ io.on('connection', (socket) => {
 
   socket.on('interview:update-evaluation', (payload) => {
     const roomId = socket.data.roomId
-    if (!roomId || !isSocketHost(socket)) return
+    if (!roomId || !isSocketHost(socket) || socket.data.userRole === 'student') return
     const state = updateInterviewEvaluation(roomId, payload || {})
     socket.emit('interview:state', state)
   })
 
   socket.on('interview:push-prompt', ({ prompt, loadIntoEditor }) => {
     const roomId = socket.data.roomId
-    if (!roomId || !isSocketHost(socket)) return
+    if (!roomId || !isSocketHost(socket) || socket.data.userRole === 'student') return
     const state = setInterviewPrompt(roomId, prompt || null)
 
     // Optionally create/update a file in Yjs workspace with starter code
@@ -972,7 +1084,7 @@ io.on('connection', (socket) => {
 
   socket.on('interview:timer', ({ action, duration }) => {
     const roomId = socket.data.roomId
-    if (!roomId || !isSocketHost(socket)) return
+    if (!roomId || !isSocketHost(socket) || socket.data.userRole === 'student') return
     const state = updateInterviewTimer(roomId, action, duration)
     io.to(roomId).emit('interview:timer-updated', {
       timerDuration: state.timerDuration,
@@ -1082,15 +1194,6 @@ io.on('connection', (socket) => {
   })
 
   // ── Exam Section ──
-  const broadcastExamState = (roomId) => {
-    const roomUserMap = roomUsers.get(roomId)
-    if (!roomUserMap) return
-    const hostSid = roomHosts.get(roomId)
-    for (const [sid, u] of roomUserMap.entries()) {
-      io.to(sid).emit('exam:state', getExamState(roomId, u.username, sid === hostSid))
-    }
-  }
-
   socket.on('exam:get', () => {
     const roomId = socket.data.roomId
     if (!roomId) return
@@ -1104,14 +1207,14 @@ io.on('connection', (socket) => {
 
   socket.on('exam:configure', (payload) => {
     const roomId = socket.data.roomId
-    if (!roomId || !isSocketHost(socket)) return
+    if (!roomId || !isSocketHost(socket) || socket.data.userRole === 'student') return
     configureExam(roomId, payload || {})
     broadcastExamState(roomId)
   })
 
   socket.on('exam:upsert-question', (question) => {
     const roomId = socket.data.roomId
-    if (!roomId || !isSocketHost(socket)) return
+    if (!roomId || !isSocketHost(socket) || socket.data.userRole === 'student') return
     const q = { ...question, id: question.id || uuidv4() }
     upsertExamQuestion(roomId, q)
     broadcastExamState(roomId)
@@ -1119,14 +1222,14 @@ io.on('connection', (socket) => {
 
   socket.on('exam:delete-question', ({ questionId }) => {
     const roomId = socket.data.roomId
-    if (!roomId || !isSocketHost(socket) || !questionId) return
+    if (!roomId || !isSocketHost(socket) || socket.data.userRole === 'student' || !questionId) return
     deleteExamQuestion(roomId, questionId)
     broadcastExamState(roomId)
   })
 
   socket.on('exam:lifecycle', ({ action }) => {
     const roomId = socket.data.roomId
-    if (!roomId || !isSocketHost(socket)) return
+    if (!roomId || !isSocketHost(socket) || socket.data.userRole === 'student') return
     if (!['start', 'pause', 'end', 'reset', 'release-results'].includes(action)) return
     setExamLifecycle(roomId, action)
     broadcastExamState(roomId)
@@ -1252,24 +1355,48 @@ io.on('connection', (socket) => {
     socket.emit('exam:dashboard', getExamDashboardData(roomId))
   })
 
-  socket.on('exam:manual-grade', ({ submissionId, score }) => {
+  socket.on('exam:manual-grade', ({ submissionId, score, reason }) => {
     const roomId = socket.data.roomId
-    if (!roomId || !isSocketHost(socket) || !submissionId) return
-    gradeExamSubmissionManual(roomId, submissionId, score)
+    if (!roomId || !submissionId) return
+    // Strictly enforce marks lock: ONLY Admin can modify Exam marks!
+    if (socket.data.userRole !== 'admin') {
+      socket.emit('room-error', {
+        message: 'Teachers cannot directly change exam marks. Please submit a Grade Review Request to Admin.'
+      })
+      return
+    }
+    overrideGradeAsAdmin({
+      roomId,
+      targetType: 'exam',
+      submissionId,
+      newScore: score,
+      reason: reason || 'Admin manual exam grade override',
+      adminUsername: socket.data.username || 'Admin',
+    })
     socket.emit('exam:dashboard', getExamDashboardData(roomId))
     broadcastExamState(roomId)
   })
 
-  // ── Assignments Workflow ──
-  const broadcastAssignments = (roomId) => {
-    const roomUserMap = roomUsers.get(roomId)
-    if (!roomUserMap) return
-    const hostSid = roomHosts.get(roomId)
-    for (const [sid, u] of roomUserMap.entries()) {
-      io.to(sid).emit('assignments:list', listAssignments(roomId, u.username, sid === hostSid))
+  // Teacher submits Grade Change Request to Admin
+  socket.on('grade:request', ({ targetType, submissionId, requestedScore, reason }) => {
+    const roomId = socket.data.roomId
+    if (!roomId || !isSocketHost(socket)) return
+    try {
+      const reqRow = createGradeChangeRequest({
+        roomId,
+        targetType,
+        submissionId,
+        requestedScore,
+        reason,
+        requestedBy: socket.data.username,
+      })
+      socket.emit('grade:request-created', reqRow)
+    } catch (err) {
+      socket.emit('room-error', { message: err.message })
     }
-  }
+  })
 
+  // ── Assignments Workflow ──
   socket.on('assignments:list', () => {
     const roomId = socket.data.roomId
     if (!roomId) return
@@ -1279,6 +1406,7 @@ io.on('connection', (socket) => {
   socket.on('assignments:upsert', (payload) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket)) return
+    if (socket.data.userRole === 'student') return
     upsertAssignment(roomId, { ...(payload || {}), createdBy: socket.data.username })
     broadcastAssignments(roomId)
   })
@@ -1286,6 +1414,7 @@ io.on('connection', (socket) => {
   socket.on('assignments:delete', ({ assignmentId }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket) || !assignmentId) return
+    if (socket.data.userRole === 'student') return
     deleteAssignment(roomId, assignmentId)
     broadcastAssignments(roomId)
   })
@@ -1307,14 +1436,83 @@ io.on('connection', (socket) => {
   socket.on('assignments:grade', ({ submissionId, score, feedback }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket) || !submissionId) return
-    gradeAssignmentSubmission({
-      roomId,
-      submissionId,
-      score,
-      feedback,
-      gradedBy: socket.data.username,
-    })
+    const db = getDb()
+    const existing = db.prepare('SELECT * FROM assignment_submissions WHERE id = ? AND room_id = ?').get(submissionId, roomId)
+    if (!existing) return
+
+    // Once an assignment is graded & locked, Teacher CANNOT modify marks — only Admin can override!
+    if (existing.status === 'graded' && socket.data.userRole !== 'admin') {
+      socket.emit('room-error', {
+        message: 'Marks are locked after initial grading. Submit a Grade Review Request to Admin to change them.'
+      })
+      return
+    }
+
+    if (socket.data.userRole === 'admin' && existing.status === 'graded') {
+      overrideGradeAsAdmin({
+        roomId,
+        targetType: 'assignment',
+        submissionId,
+        newScore: score,
+        reason: feedback || 'Admin assignment grade override',
+        adminUsername: socket.data.username || 'Admin',
+      })
+    } else {
+      gradeAssignmentSubmission({
+        roomId,
+        submissionId,
+        score,
+        feedback,
+        gradedBy: socket.data.username,
+      })
+    }
     broadcastAssignments(roomId)
+  })
+
+  // ── Friends Squad Live Sync inside Shared Room ──
+  socket.on('squad:get', () => {
+    const roomId = socket.data.roomId
+    if (!roomId) return
+    const group = getStudyGroupByRoomId(roomId)
+    socket.emit('squad:state', { group })
+  })
+
+  socket.on('squad:add-problem', ({ groupId, title, prompt, language, starterCode, assignedTo }) => {
+    const roomId = socket.data.roomId
+    if (!roomId || !groupId) return
+    const existing = getStudyGroupById(groupId)
+    if (!existing || existing.room_id !== roomId) return
+    if (!isGroupMember(groupId, socket.data.username) && socket.data.userRole !== 'admin') return
+    const group = addGroupProblem({
+      groupId,
+      title,
+      prompt,
+      language,
+      starterCode,
+      assignedTo,
+      username: socket.data.username,
+    })
+    io.to(roomId).emit('squad:state', { group })
+  })
+
+  socket.on('squad:update-problem', ({ groupId, problemId, status, assignedTo }) => {
+    const roomId = socket.data.roomId
+    if (!roomId || !groupId || !problemId) return
+    const existing = getStudyGroupById(groupId)
+    if (!existing || existing.room_id !== roomId) return
+    if (!isGroupMember(groupId, socket.data.username) && socket.data.userRole !== 'admin') return
+    const group = updateGroupProblem({ groupId, problemId, status, assignedTo })
+    io.to(roomId).emit('squad:state', { group })
+  })
+
+  socket.on('squad:delete-problem', ({ groupId, problemId }) => {
+    const roomId = socket.data.roomId
+    if (!roomId || !groupId || !problemId) return
+    const existing = getStudyGroupById(groupId)
+    if (!existing || existing.room_id !== roomId) return
+    if (!isGroupMember(groupId, socket.data.username) && socket.data.userRole !== 'admin') return
+    const group = deleteGroupProblem({ groupId, problemId })
+    io.to(roomId).emit('squad:state', { group })
   })
 
   // ── Disconnect ──
@@ -1335,11 +1533,16 @@ io.on('connection', (socket) => {
     })
 
     if (roomHosts.get(roomId) === socket.id) {
+      roomSpotlights.delete(roomId)
       const remaining = roomUsers.get(roomId)
-      if (remaining && remaining.size > 0) {
-        // Keep DB host if owner simply refreshed, or transfer to next online participant only if explicit?
-        // Assign temporary in-memory socket host if owner left, without erasing original host_session_id unless transferred
-        const [newHostSid, newHostUser] = remaining.entries().next().value
+      const dbRoom = getRoom(roomId)
+      const restricted = ['exam', 'teaching', 'interview'].includes(dbRoom?.mode)
+      const candidate = remaining
+        ? Array.from(remaining.entries()).find(([, u]) => !(restricted && u.userRole === 'student'))
+        : null
+      if (candidate) {
+        // Assign temporary in-memory socket host to eligible non-student participant
+        const [newHostSid, newHostUser] = candidate
         roomHosts.set(roomId, newHostSid)
         io.to(newHostSid).emit('host-assigned', { isHost: true })
         io.to(roomId).emit('host-changed', { newHostSocketId: newHostSid, newHostUsername: newHostUser.username })
@@ -1369,6 +1572,16 @@ app.get('/health', (req, res) => {
 app.post('/api/rooms', async (req, res) => {
   try {
     const { name, password, maxParticipants, defaultLanguage, mode, sessionToken, username } = req.body
+    const rawToken = (req.headers.authorization || '').replace(/^Bearer\s+/i, '')
+    const authUser = rawToken ? getUserById(verifyAuthToken(rawToken)?.id) : null
+    if (authUser?.status === 'suspended') {
+      return res.status(403).json({ error: 'Account suspended' })
+    }
+
+    const safeMode = ['pairing', 'teaching', 'interview', 'exam', 'friends'].includes(mode) ? mode : 'pairing'
+    if (authUser?.role === 'student' && ['exam', 'teaching', 'interview'].includes(safeMode)) {
+      return res.status(403).json({ error: `Students cannot create ${safeMode} sessions` })
+    }
 
     const baseSlug = name?.replace(/[^a-zA-Z0-9_-]/g, '-').replace(/^-+|-+$/g, '').toLowerCase().slice(0, 40)
     const suffix = Math.random().toString(36).substring(2, 6)
@@ -1379,8 +1592,7 @@ app.post('/api/rooms', async (req, res) => {
       passwordHash = await bcrypt.hash(String(password), 10)
     }
 
-    const safeMode = ['pairing', 'teaching', 'interview', 'exam'].includes(mode) ? mode : 'pairing'
-
+    const hostUsername = authUser?.username || username
     upsertRoom(roomId, {
       name: (name && String(name).trim()) || roomId,
       password_hash: passwordHash,
@@ -1393,8 +1605,8 @@ app.post('/api/rooms', async (req, res) => {
     if (sessionToken) {
       if (!authorizedTokens.has(roomId)) authorizedTokens.set(roomId, new Set())
       authorizedTokens.get(roomId).add(sessionToken)
-      if (username) {
-        upsertRoomParticipant(roomId, username, 'host', sessionToken)
+      if (hostUsername) {
+        upsertRoomParticipant(roomId, hostUsername, 'host', sessionToken)
       }
     }
 
@@ -1457,6 +1669,13 @@ app.get('/api/rooms/:roomId/embed', embedLimiter, (req, res) => {
 // Fork a room
 app.post('/api/rooms/:roomId/fork', async (req, res) => {
   const sourceRoomId = req.params.roomId
+  const dbRoom = getRoom(sourceRoomId)
+  const rawAuth = req.headers.authorization?.replace('Bearer ', '')
+  const reqUser = rawAuth ? verifyAuthToken(rawAuth) : null
+  if (dbRoom?.mode === 'exam' && reqUser?.role === 'student') {
+    return res.status(403).json({ error: 'Exam rooms cannot be forked by students' })
+  }
+
   let sourceYdoc = activeRooms.get(sourceRoomId)?.ydoc
 
   if (!sourceYdoc) {
@@ -1492,7 +1711,6 @@ app.post('/api/rooms/:roomId/fork', async (req, res) => {
     newMeta.set('initialized', true)
   })
 
-  const dbRoom = getRoom(sourceRoomId)
   const { username, sessionToken } = req.body || {}
   upsertRoom(newRoomId, {
     name: dbRoom ? `${dbRoom.name} (Fork)` : newRoomId,
@@ -1510,10 +1728,25 @@ app.post('/api/rooms/:roomId/fork', async (req, res) => {
   res.json({ newRoomId })
 })
 
+function canAccessUserSessions(req, username) {
+  const rawToken = (req.headers.authorization || '').replace(/^Bearer\s+/i, '')
+  const authUser = rawToken ? getUserById(verifyAuthToken(rawToken)?.id) : null
+  if (authUser) {
+    return authUser.role === 'admin' || authUser.username.toLowerCase() === String(username).toLowerCase()
+  }
+  const st = req.query?.sessionToken || req.headers['x-session-token']
+  if (!st) return false
+  const row = getDb().prepare('SELECT 1 FROM room_participants WHERE lower(username) = lower(?) AND session_token = ? LIMIT 1').get(username, st)
+  return !!row
+}
+
 // Get user sessions
 app.get('/api/users/:username/sessions', (req, res) => {
   const { username } = req.params
   if (!username) return res.status(400).json({ error: 'Username required' })
+  if (!canAccessUserSessions(req, username)) {
+    return res.status(403).json({ error: 'Unauthorized to access user session history' })
+  }
   try {
     const sessions = getUserSessions(username)
     res.json({ sessions })
@@ -1526,6 +1759,9 @@ app.get('/api/users/:username/sessions', (req, res) => {
 app.delete('/api/users/:username/sessions/:roomId', (req, res) => {
   const { username, roomId } = req.params
   if (!username || !roomId) return res.status(400).json({ error: 'Username and roomId required' })
+  if (!canAccessUserSessions(req, username)) {
+    return res.status(403).json({ error: 'Unauthorized to modify user session history' })
+  }
   try {
     removeRoomParticipant(roomId, username)
     res.json({ success: true })
@@ -1545,7 +1781,17 @@ app.post('/api/execute', executeLimiter, async (req, res) => {
   res.json(result)
 })
 
-function isHttpHost(roomId, sessionToken) {
+function isHttpHost(roomId, sessionToken, req = null) {
+  const rawToken = (req?.headers?.authorization || '').replace(/^Bearer\s+/i, '')
+  const authUser = rawToken ? getUserById(verifyAuthToken(rawToken)?.id) : null
+  const dbRoom = getRoom(roomId)
+  if (authUser) {
+    if (authUser.status === 'suspended') return false
+    if (authUser.role === 'admin') return true
+    if (authUser.role === 'student' && ['exam', 'teaching', 'interview'].includes(dbRoom?.mode)) return false
+    const dbHost = getRoomHost(roomId)
+    if (dbHost?.username && dbHost.username === authUser.username) return true
+  }
   if (!sessionToken) return false
   const dbHost = getRoomHost(roomId)
   if (dbHost?.host_session_id && dbHost.host_session_id === sessionToken) return true
@@ -1559,6 +1805,11 @@ app.post('/api/rooms/:roomId/extract-document', upload.single('file'), async (re
   try {
     const { roomId } = req.params
     if (!getRoom(roomId)) return res.status(404).json({ error: 'Room not found' })
+    const rawToken = (req.headers.authorization || '').replace(/^Bearer\s+/i, '')
+    const authUser = rawToken ? getUserById(verifyAuthToken(rawToken)?.id) : null
+    if (authUser?.role === 'student') {
+      return res.status(403).json({ error: 'Students cannot extract exam questions from documents' })
+    }
 
     let rawText = ''
     let filename = req.body?.filename || 'pasted-material.txt'
@@ -1599,10 +1850,14 @@ app.post('/api/rooms/:roomId/notes/upload', upload.single('file'), async (req, r
     const scope = ['shared', 'personal', 'host_private'].includes(req.body?.scope) ? req.body.scope : 'shared'
     const username = req.body?.username || 'Anonymous'
     const sessionToken = req.body?.sessionToken || ''
-    const isHost = isHttpHost(roomId, sessionToken)
+    const isHost = isHttpHost(roomId, sessionToken, req)
+    const dbRoom = getRoom(roomId)
 
     if (scope === 'host_private' && !isHost) {
       return res.status(403).json({ error: 'Only the host can upload private host notes' })
+    }
+    if (scope === 'shared' && dbRoom?.mode === 'teaching' && !isHost) {
+      return res.status(403).json({ error: 'Shared notes are read-only during Teaching broadcast' })
     }
 
     const filename = req.file.originalname || 'note.txt'
@@ -1639,7 +1894,7 @@ app.post('/api/rooms/:roomId/exam/import-questions', (req, res) => {
     const { roomId } = req.params
     const { sessionToken, questions } = req.body || {}
     if (!getRoom(roomId)) return res.status(404).json({ error: 'Room not found' })
-    if (!isHttpHost(roomId, sessionToken)) {
+    if (!isHttpHost(roomId, sessionToken, req)) {
       return res.status(403).json({ error: 'Only the room host can import exam questions' })
     }
     if (!Array.isArray(questions) || questions.length === 0) {
@@ -1672,13 +1927,292 @@ app.get('/api/rooms/:roomId/exam/export-csv', (req, res) => {
   const { roomId } = req.params
   const sessionToken = req.query.sessionToken
   if (!getRoom(roomId)) return res.status(404).json({ error: 'Room not found' })
-  if (!isHttpHost(roomId, sessionToken)) {
+  if (!isHttpHost(roomId, sessionToken, req)) {
     return res.status(403).json({ error: 'Only the host can export gradebook CSV' })
   }
   const csv = exportExamCsv(roomId)
   res.setHeader('Content-Type', 'text/csv; charset=utf-8')
   res.setHeader('Content-Disposition', `attachment; filename="exam-grades-${roomId}.csv"`)
   res.send(csv)
+})
+
+// ── Auth Middleware & Endpoints ──
+function requireAuth(req, res, next) {
+  const header = req.headers.authorization || ''
+  const token = header.startsWith('Bearer ') ? header.slice(7) : null
+  const decoded = verifyAuthToken(token)
+  if (!decoded) return res.status(401).json({ error: 'Authentication required' })
+  const freshUser = getUserById(decoded.id)
+  if (!freshUser) return res.status(401).json({ error: 'Account no longer exists' })
+  if (freshUser.status === 'suspended') return res.status(403).json({ error: 'Account suspended' })
+  req.user = freshUser
+  next()
+}
+
+function requireRole(...roles) {
+  return (req, res, next) => {
+    requireAuth(req, res, () => {
+      if (!roles.includes(req.user.role)) {
+        return res.status(403).json({ error: `Access denied. Requires role: ${roles.join(' or ')}` })
+      }
+      next()
+    })
+  }
+}
+
+app.post('/api/auth/register', async (req, res) => {
+  try {
+    const { username, email, password, role } = req.body || {}
+    const result = await registerUser({ username, email, password, role })
+    res.status(201).json(result)
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
+app.post('/api/auth/login', async (req, res) => {
+  try {
+    const { identifier, password, portalRole } = req.body || {}
+    const result = await authenticateUser({ identifier, password, expectedRole: portalRole || 'any' })
+    res.json(result)
+  } catch (err) {
+    res.status(401).json({ error: err.message })
+  }
+})
+
+app.get('/api/auth/me', requireAuth, (req, res) => {
+  res.json({ user: req.user })
+})
+
+// ── Role Portal Dashboards ──
+app.get('/api/student/overview', requireAuth, (req, res) => {
+  try {
+    const data = getStudentDashboardOverview(req.user.username)
+    const groups = listUserStudyGroups(req.user.username)
+    res.json({ ...data, groups })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+app.get('/api/teacher/overview', requireRole('teacher', 'admin'), (req, res) => {
+  try {
+    const data = getTeacherDashboardOverview(req.user.username)
+    res.json(data)
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+app.post('/api/teacher/grade-requests', requireRole('teacher', 'admin'), (req, res) => {
+  try {
+    const { roomId, targetType, submissionId, requestedScore, reason } = req.body || {}
+    if (req.user.role !== 'admin') {
+      const dbHost = getRoomHost(roomId)
+      if (dbHost?.username && dbHost.username !== req.user.username) {
+        return res.status(403).json({ error: 'You can only submit grade change requests for rooms you host' })
+      }
+    }
+    const reqRow = createGradeChangeRequest({
+      roomId,
+      targetType,
+      submissionId,
+      requestedScore,
+      reason,
+      requestedBy: req.user.username,
+    })
+    res.status(201).json({ request: reqRow })
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
+// ── Admin Control Center APIs ──
+app.get('/api/admin/overview', requireRole('admin'), (req, res) => {
+  try {
+    const overview = getAdminDashboardOverview()
+    const users = listAllUsers()
+    res.json({ ...overview, users })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+app.patch('/api/admin/users/:userId', requireRole('admin'), (req, res) => {
+  try {
+    const { userId } = req.params
+    if (userId === req.user.id && req.body?.status === 'suspended') {
+      return res.status(400).json({ error: 'Cannot suspend your own active admin account' })
+    }
+    const updated = updateUserAdmin(userId, req.body || {})
+    if (!updated) return res.status(404).json({ error: 'User not found' })
+    if (updated.status === 'suspended') {
+      for (const [, s] of io.sockets.sockets) {
+        if (s.data?.authUser?.id === userId || s.data?.username === updated.username) {
+          const rid = s.data?.roomId
+          s.emit('kicked', { message: 'Your account has been suspended by an administrator' })
+          if (rid) {
+            disconnectYjsForUser(rid, s.data.userKey, updated.username)
+            roomUsers.get(rid)?.delete(s.id)
+            callParticipants.get(rid)?.delete(s.id)
+            broadcastRoomUsers(rid)
+            s.leave(rid)
+          }
+          s.disconnect(true)
+        }
+      }
+    }
+    res.json({ user: updated })
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
+app.delete('/api/admin/users/:userId', requireRole('admin'), (req, res) => {
+  const { userId } = req.params
+  if (userId === req.user.id) return res.status(400).json({ error: 'Cannot delete yourself' })
+  const deleted = deleteUserById(userId)
+  if (!deleted) return res.status(404).json({ error: 'User not found' })
+  res.json({ success: true })
+})
+
+app.delete('/api/admin/rooms/:roomId', requireRole('admin'), (req, res) => {
+  const { roomId } = req.params
+  const active = activeRooms.get(roomId)
+  if (active?.saveTimer) clearTimeout(active.saveTimer)
+  activeRooms.delete(roomId)
+  io.to(roomId).emit('room-deleted', { message: 'Room closed by Administrator' })
+  const sockets = io.sockets.adapter.rooms.get(roomId)
+  if (sockets) {
+    for (const sid of sockets) {
+      const s = io.sockets.sockets.get(sid)
+      if (s) {
+        s.leave(roomId)
+        s.data.roomId = null
+      }
+    }
+  }
+  const yjsNsp = io._nsps?.get(`/yjs|${roomId}`)
+  if (yjsNsp) yjsNsp.disconnectSockets(true)
+  roomUsers.delete(roomId)
+  roomHosts.delete(roomId)
+  roomSpotlights.delete(roomId)
+  readOnlyKeys.delete(roomId)
+  teachingWriteKeys.delete(roomId)
+  kickedKeys.delete(roomId)
+  authorizedTokens.delete(roomId)
+  callParticipants.delete(roomId)
+  deleteRoom(roomId)
+  res.json({ success: true })
+})
+
+app.post('/api/admin/marks/override', requireRole('admin'), (req, res) => {
+  try {
+    const { roomId, targetType, submissionId, newScore, reason } = req.body || {}
+    const resObj = overrideGradeAsAdmin({
+      roomId,
+      targetType,
+      submissionId,
+      newScore,
+      reason,
+      adminUsername: req.user.username,
+    })
+    broadcastExamState(roomId)
+    res.json(resObj)
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
+app.post('/api/admin/grade-requests/:requestId/resolve', requireRole('admin'), (req, res) => {
+  try {
+    const { requestId } = req.params
+    const { approve, resolutionNote } = req.body || {}
+    const resolved = resolveGradeChangeRequest({
+      requestId,
+      approve: !!approve,
+      resolutionNote,
+      adminUsername: req.user.username,
+    })
+    if (approve && resolved?.room_id) {
+      if (resolved.target_type === 'exam') broadcastExamState(resolved.room_id)
+      else if (resolved.target_type === 'assignment') broadcastAssignments(resolved.room_id)
+    }
+    res.json({ request: resolved })
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
+// ── Friends / Study Groups APIs ──
+app.get('/api/groups', requireAuth, (req, res) => {
+  try {
+    res.json({ groups: listUserStudyGroups(req.user.username) })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+app.post('/api/groups', requireAuth, (req, res) => {
+  try {
+    const { name, description } = req.body || {}
+    const group = createStudyGroup({ name, description, username: req.user.username })
+    res.status(201).json({ group })
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
+app.post('/api/groups/join', requireAuth, (req, res) => {
+  try {
+    const { inviteCode } = req.body || {}
+    const group = joinStudyGroupByCode({ inviteCode, username: req.user.username })
+    res.json({ group })
+  } catch (err) {
+    res.status(404).json({ error: err.message })
+  }
+})
+
+app.post('/api/groups/:groupId/problems', requireAuth, (req, res) => {
+  try {
+    const { groupId } = req.params
+    if (!isGroupMember(groupId, req.user.username) && req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'Only squad members can add problems' })
+    }
+    const group = addGroupProblem({ ...(req.body || {}), groupId, username: req.user.username })
+    io.to(group.room_id).emit('squad:state', { group })
+    res.status(201).json({ group })
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
+app.patch('/api/groups/:groupId/problems/:problemId', requireAuth, (req, res) => {
+  try {
+    const { groupId, problemId } = req.params
+    if (!isGroupMember(groupId, req.user.username) && req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'Only squad members can update problems' })
+    }
+    const group = updateGroupProblem({ groupId, problemId, ...(req.body || {}) })
+    io.to(group.room_id).emit('squad:state', { group })
+    res.json({ group })
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
+app.delete('/api/groups/:groupId/problems/:problemId', requireAuth, (req, res) => {
+  try {
+    const { groupId, problemId } = req.params
+    if (!isGroupMember(groupId, req.user.username) && req.user.role !== 'admin') {
+      return res.status(403).json({ error: 'Only squad members can delete problems' })
+    }
+    const group = deleteGroupProblem({ groupId, problemId })
+    io.to(group.room_id).emit('squad:state', { group })
+    res.json({ group })
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
 })
 
 // ── Room cleanup cron (every hour) ──

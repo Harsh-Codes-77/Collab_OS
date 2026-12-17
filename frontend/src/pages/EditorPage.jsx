@@ -4,7 +4,7 @@ import gsap from 'gsap'
 import {
   Code2, Copy, Check, Download, Trash2, MessageSquare, History, Search,
   Share2, Hand, Bell, Settings, FileText, GitFork, StickyNote, GraduationCap,
-  Video, PenTool, MessageSquarePlus, Lock, UserX, Crown, ShieldOff, ClipboardList, Upload
+  Video, PenTool, MessageSquarePlus, Lock, UserX, Crown, ShieldOff, ClipboardList, Upload, Users, X
 } from 'lucide-react'
 import { RoomProvider, useRoom, ROOM_MODES } from '../context/RoomContext'
 import { useToast } from '../components/Toast'
@@ -26,7 +26,8 @@ import WhiteboardPanel from '../components/WhiteboardPanel'
 import CommentsPanel from '../components/CommentsPanel'
 import AssignmentsPanel from '../components/AssignmentsPanel'
 import DocumentImportModal from '../components/DocumentImportModal'
-import { getUserColor } from '../utils/helpers'
+import SquadPanel from '../components/SquadPanel'
+import { getUserColor, parseRoomInput } from '../utils/helpers'
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
@@ -34,17 +35,30 @@ export default function EditorPage() {
   const { roomId } = useParams()
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
-  const userName = searchParams.get('username')
+  const authUsername = (() => {
+    try { return JSON.parse(localStorage.getItem('collabos-auth-user') || 'null')?.username || null } catch { return null }
+  })()
+  const userName = searchParams.get('username') || authUsername
   const modeParam = searchParams.get('mode')
+  const parsed = parseRoomInput(roomId)
 
   useEffect(() => {
-    if (!userName) navigate(`/?room=${encodeURIComponent(roomId)}`)
-  }, [userName, roomId, navigate])
+    if (parsed.valid && parsed.roomId !== roomId) {
+      const qs = new URLSearchParams()
+      if (userName) qs.set('username', userName)
+      if (modeParam) qs.set('mode', modeParam)
+      navigate(`/room/${encodeURIComponent(parsed.roomId)}${qs.toString() ? `?${qs.toString()}` : ''}`, { replace: true })
+      return
+    }
+    if (!userName) {
+      navigate(`/?room=${encodeURIComponent(parsed.valid ? parsed.roomId : roomId)}`)
+    }
+  }, [userName, roomId, parsed.valid, parsed.roomId, modeParam, navigate])
 
-  if (!userName) return null
+  if (!userName || (parsed.valid && parsed.roomId !== roomId)) return null
 
   return (
-    <RoomProvider roomId={roomId} userName={userName} initialModeFromUrl={modeParam}>
+    <RoomProvider roomId={parsed.valid ? parsed.roomId : roomId} userName={userName} initialModeFromUrl={modeParam}>
       <EditorLayout />
     </RoomProvider>
   )
@@ -54,7 +68,7 @@ function EditorLayout() {
   const navigate = useNavigate()
   const room = useRoom()
   const {
-    users, roomId, userName, files, activeFileId, getFileContent, awaySummary,
+    users, roomId, userName, userRole, files, activeFileId, getFileContent, awaySummary,
     setAwaySummary, isHost, isReadOnly, roomMode, forkedFrom, sessionToken,
     passwordRequired, passwordError, submitPassword, kickedMessage, roomDeletedMessage,
     comments
@@ -77,6 +91,7 @@ function EditorLayout() {
 
   const togglePanel = useCallback((panel) => {
     setActivePanel(prev => prev === panel ? null : panel)
+    if (window.innerWidth < 1024) setSidebarOpen(false)
   }, [])
 
   // Auto-open mode-specific panel once on entering Exam or Interview mode
@@ -87,6 +102,9 @@ function EditorLayout() {
       autoOpenedModeRef.current = true
     } else if (roomMode === 'interview') {
       setActivePanel('interview')
+      autoOpenedModeRef.current = true
+    } else if (roomMode === 'friends') {
+      setActivePanel('squad')
       autoOpenedModeRef.current = true
     }
   }, [roomMode])
@@ -224,17 +242,20 @@ function EditorLayout() {
   const handleFork = useCallback(async () => {
     try {
       addToast('Creating fork...', 'info')
+      const headers = { 'Content-Type': 'application/json' }
+      const tok = localStorage.getItem('collabos-auth-token')
+      if (tok) headers.Authorization = `Bearer ${tok}`
       const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/fork`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({ username: userName, sessionToken })
       })
-      if (!res.ok) throw new Error('Fork failed')
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
+      if (!res.ok) throw new Error(data.error || 'Fork failed')
       window.open(`/room/${encodeURIComponent(data.newRoomId)}?username=${encodeURIComponent(userName)}&mode=${roomMode}`, '_blank')
       addToast('Fork created successfully', 'success')
-    } catch {
-      addToast('Failed to fork room', 'error')
+    } catch (err) {
+      addToast(err.message || 'Failed to fork room', 'error')
     }
   }, [roomId, userName, sessionToken, roomMode, addToast])
 
@@ -249,7 +270,7 @@ function EditorLayout() {
   }
 
   const handlePaletteAction = useCallback((action) => {
-    if (['chat', 'history', 'scratch', 'notes', 'exam', 'interview', 'whiteboard', 'comments', 'assignments'].includes(action)) {
+    if (['chat', 'history', 'scratch', 'notes', 'exam', 'interview', 'whiteboard', 'comments', 'assignments', 'squad'].includes(action)) {
       togglePanel(action)
     } else if (action === 'import-doc') setImportDocOpen(true)
     else if (action === 'console') setConsoleOpen(p => !p)
@@ -326,38 +347,74 @@ function EditorLayout() {
   }
 
   const openCommentCount = (comments || []).filter(c => !c.resolved).length
+  const isStudent = userRole === 'student'
+  const isRestrictedStudentRoom = isStudent && ['teaching', 'exam', 'interview'].includes(roomMode)
+  const canCreateExamOrImport = !isStudent && (isHost || ['teacher', 'admin'].includes(userRole))
+  const canForkRoom = !(isStudent && ['exam', 'teaching', 'interview'].includes(roomMode))
+  const canClearFile = !isReadOnly && !isRestrictedStudentRoom
+  const canShowRoomSettings = isHost && !isRestrictedStudentRoom
+  const canShowExport = !(isStudent && roomMode === 'exam')
 
   const toolButtons = [
     { id: 'chat', label: 'Chat', icon: MessageSquare },
     { id: 'notes', label: 'Notes', icon: FileText },
     { id: 'exam', label: 'Exam', icon: GraduationCap, badge: roomMode === 'exam' },
     { id: 'assignments', label: 'Tasks', icon: ClipboardList },
+    { id: 'squad', label: 'Squad', icon: Users, badge: roomMode === 'friends' },
     { id: 'interview', label: 'Interview', icon: Video, badge: roomMode === 'interview' },
     { id: 'whiteboard', label: 'Board', icon: PenTool },
     { id: 'comments', label: 'Comments', icon: MessageSquarePlus, count: openCommentCount },
     { id: 'history', label: 'History', icon: History },
     { id: 'scratch', label: 'Scratch', icon: StickyNote },
-  ]
+  ].filter(btn => {
+    if (!isStudent) return true
+    if (roomMode === 'exam') return ['exam', 'assignments', 'chat', 'scratch'].includes(btn.id)
+    if (roomMode === 'teaching') return ['chat', 'notes', 'assignments', 'whiteboard', 'comments', 'history', 'scratch'].includes(btn.id)
+    if (roomMode === 'interview') return ['interview', 'chat', 'notes', 'whiteboard', 'scratch'].includes(btn.id)
+    if (roomMode === 'friends') return ['squad', 'chat', 'notes', 'whiteboard', 'comments', 'history', 'scratch'].includes(btn.id)
+    return !['exam', 'interview'].includes(btn.id)
+  })
 
   return (
     <>
       <main className="editor-container h-screen w-full flex overflow-hidden opacity-0 relative" style={{ background: 'var(--color-bg)' }}>
         {sidebarOpen && (
-          <div className="fixed inset-0 z-40 bg-black/50 md:hidden" onClick={() => setSidebarOpen(false)} />
+          <div className="fixed inset-0 z-40 bg-black/50 lg:hidden" onClick={() => setSidebarOpen(false)} />
         )}
 
         {/* Sidebar */}
-        <aside ref={sidebarRef} className={`sidebar w-60 flex flex-col shrink-0 ${sidebarOpen ? 'absolute inset-y-0 left-0 z-50' : 'hidden md:flex relative z-20'}`} style={{ background: 'var(--color-bg)', borderRight: '1px solid var(--color-border)' }}>
-          <div className="flex items-center justify-between px-3 py-2.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
-            <div className="flex items-center gap-2 cursor-pointer" onClick={() => navigate('/')}>
+        <aside ref={sidebarRef} className={`sidebar w-64 sm:w-60 flex flex-col shrink-0 ${sidebarOpen ? 'absolute inset-y-0 left-0 z-50' : 'hidden lg:flex relative z-20'}`} style={{ background: 'var(--color-bg)', borderRight: '1px solid var(--color-border)' }}>
+          <div className="flex items-center justify-between gap-2 px-3 py-2.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
+            <div
+              className="flex items-center gap-2 cursor-pointer"
+              title="Back to Portal"
+              onClick={() => navigate(userRole === 'admin' ? '/admin' : userRole === 'teacher' ? '/teacher' : roomMode === 'friends' ? '/friends' : userRole === 'student' ? '/student' : '/')}
+            >
               <div className="flex items-center justify-center w-6 h-6 rounded" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)' }}>
                 <Code2 size={12} style={{ color: 'var(--color-accent)' }} />
               </div>
               <span style={{ fontFamily: 'var(--font-display)', fontWeight: 600, fontSize: '13px', color: 'var(--color-text-6)' }}>CollabOS</span>
             </div>
-            <span className="pill pill--accent uppercase" style={{ fontSize: '9px', padding: '1px 6px' }}>
-              {ROOM_MODES[roomMode]?.name || roomMode}
-            </span>
+            <div className="flex items-center gap-1.5">
+              <span className="pill pill--accent uppercase" style={{ fontSize: '9px', padding: '1px 6px' }}>
+                {isStudent && roomMode === 'teaching'
+                  ? 'STUDENT · CLASS'
+                  : isStudent && roomMode === 'exam'
+                    ? 'STUDENT · EXAM'
+                    : isStudent && roomMode === 'interview'
+                      ? 'STUDENT · CALL'
+                      : (ROOM_MODES[roomMode]?.name || roomMode)}
+              </span>
+              <button
+                type="button"
+                onClick={() => setSidebarOpen(false)}
+                className="lg:hidden p-1 rounded cursor-pointer bg-transparent border-none"
+                style={{ color: 'var(--color-text-3)' }}
+                aria-label="Close sidebar"
+              >
+                <X size={14} />
+              </button>
+            </div>
           </div>
 
           <div className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-3" style={{ fontFamily: 'var(--font-ui)' }}>
@@ -387,9 +444,28 @@ function EditorLayout() {
                   </div>
                 )}
               </div>
-              <button onClick={() => setSettingsOpen(true)} className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-md cursor-pointer transition-colors hover:bg-white/5" style={{ background: 'transparent', border: '1px solid var(--color-border)', color: 'var(--color-text-3)', fontSize: '11px' }}>
-                <Settings size={11} /> Room Settings
-              </button>
+              {canShowRoomSettings && (
+                <button onClick={() => setSettingsOpen(true)} className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-md cursor-pointer transition-colors hover:bg-white/5" style={{ background: 'transparent', border: '1px solid var(--color-border)', color: 'var(--color-text-3)', fontSize: '11px' }}>
+                  <Settings size={11} /> Room Settings
+                </button>
+              )}
+              {isHost && roomMode === 'teaching' && room.provider?.awareness?.clientID && (
+                <button
+                  onClick={() => {
+                    room.mainSocket?.emit('host:force-spotlight', { clientId: room.provider.awareness.clientID })
+                    addToast('Broadcasting your editor view to all students', 'success')
+                  }}
+                  className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-md cursor-pointer transition-colors hover:bg-white/5"
+                  style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)', color: 'var(--color-accent)', fontSize: '11px', fontWeight: 500 }}
+                >
+                  <Share2 size={11} /> Broadcast to Class
+                </button>
+              )}
+              {isReadOnly && roomMode === 'teaching' && !isHost && (
+                <div className="px-2.5 py-1.5 rounded-md text-[10px] font-medium flex items-center gap-1.5" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)', color: 'var(--color-accent)' }}>
+                  <Lock size={10} /> Teaching Broadcast (Read-Only)
+                </div>
+              )}
             </div>
 
             {/* Files */}
@@ -397,13 +473,13 @@ function EditorLayout() {
               <FileTree />
             </div>
 
-            {/* Workspace Tools */}
+            {/* Workspace Panels */}
             <div className="sidebar-section space-y-1.5">
-              <div className="flex items-center gap-2">
-                <span className="eyebrow" style={{ fontSize: '10px' }}>Tools & Modes</span>
-                <div className="flex-1 h-px" style={{ background: 'var(--color-border)' }} />
+              <div className="flex items-center justify-between px-0.5">
+                <span className="eyebrow" style={{ fontSize: '10px', letterSpacing: '0.06em' }}>Workspace</span>
+                <span style={{ fontSize: '10px', color: 'var(--color-text-3)', fontFamily: 'var(--font-mono)' }}>⌘K</span>
               </div>
-              <div className="grid grid-cols-3 gap-1">
+              <div className="grid grid-cols-2 gap-0.5">
                 {toolButtons.map(btn => {
                   const isActive = activePanel === btn.id
                   const Icon = btn.icon
@@ -411,49 +487,131 @@ function EditorLayout() {
                     <button
                       key={btn.id}
                       onClick={() => togglePanel(btn.id)}
-                      className="relative rounded-md py-1.5 flex flex-col items-center gap-0.5 cursor-pointer transition-all hover:bg-white/5 active:scale-95"
+                      className="group relative rounded-md px-2 h-7 flex items-center gap-2 cursor-pointer transition-colors duration-150 focus-visible:outline-none"
                       style={{
-                        background: isActive ? 'var(--color-accent-muted)' : 'var(--color-surface)',
-                        border: `1px solid ${isActive ? 'var(--color-accent-border)' : btn.badge ? 'rgba(130,170,255,0.35)' : 'rgba(255,255,255,0.08)'}`,
-                        color: isActive ? 'var(--color-accent)' : 'var(--color-text-3)',
+                        background: isActive ? 'var(--color-surface-raised)' : 'transparent',
+                        border: `1px solid ${isActive ? 'var(--color-border-hover)' : 'transparent'}`,
+                        color: isActive ? 'var(--color-text)' : 'var(--color-text-3)',
                       }}
                       title={btn.label}
                     >
-                      <Icon size={12} />
-                      <span style={{ fontSize: '9px' }}>{btn.label}</span>
-                      {btn.count > 0 && (
-                        <span className="absolute -top-1 -right-1 px-1 rounded-full text-[8px] font-bold" style={{ background: '#f0c35a', color: '#0a0a0a' }}>
+                      <Icon
+                        size={13}
+                        strokeWidth={1.75}
+                        className="shrink-0 transition-colors duration-150 group-hover:text-[var(--color-text)]"
+                        style={{ color: isActive ? 'var(--color-accent)' : undefined }}
+                      />
+                      <span
+                        className="truncate transition-colors duration-150 group-hover:text-[var(--color-text)]"
+                        style={{ fontSize: '11.5px', fontWeight: isActive ? 500 : 450 }}
+                      >
+                        {btn.label}
+                      </span>
+                      {btn.count > 0 ? (
+                        <span
+                          className="ml-auto px-1 rounded text-[9px] font-mono tabular-nums"
+                          style={{ background: 'rgba(240,195,90,0.16)', color: '#f0c35a' }}
+                        >
                           {btn.count}
                         </span>
-                      )}
+                      ) : btn.badge ? (
+                        <span
+                          className="ml-auto w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ background: btn.id === 'squad' ? 'var(--color-teal)' : 'var(--color-accent)' }}
+                          title="Active room mode"
+                        />
+                      ) : null}
                     </button>
                   )
                 })}
               </div>
-
-              <div className="flex gap-1.5 pt-0.5">
-                <button onClick={handleDownload} className="flex-1 rounded-md py-1.5 flex flex-col items-center gap-0.5 cursor-pointer transition-all hover:bg-white/5" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text-3)' }} title="Download active file">
-                  <Download size={12} />
-                  <span style={{ fontSize: '9px' }}>File</span>
-                </button>
-                <button onClick={handleFork} className="flex-1 rounded-md py-1.5 flex flex-col items-center gap-0.5 cursor-pointer transition-all hover:bg-white/5" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text-3)' }} title="Fork room">
-                  <GitFork size={12} />
-                  <span style={{ fontSize: '9px' }}>Fork</span>
-                </button>
-                <button onClick={handleClear} disabled={isReadOnly} className="flex-1 rounded-md py-1.5 flex flex-col items-center gap-0.5 cursor-pointer transition-all hover:bg-white/5 disabled:opacity-30" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text-3)' }} title="Clear file">
-                  <Trash2 size={12} />
-                  <span style={{ fontSize: '9px' }}>Clear</span>
-                </button>
-              </div>
-
-              <button onClick={() => setImportDocOpen(true)} className="w-full rounded-md py-1.5 flex items-center justify-center gap-1.5 cursor-pointer transition-all hover:bg-white/5" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)', color: 'var(--color-accent)', fontSize: '10px', fontWeight: 500 }}>
-                <Upload size={11} /> Upload Notes → Exam
-              </button>
-
-              <button onClick={() => setExportOpen(true)} className="w-full rounded-md py-1.5 flex items-center justify-center gap-1.5 cursor-pointer transition-all hover:bg-white/5" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text-3)', fontSize: '10px' }}>
-                <Share2 size={11} /> Export, PR & QR
-              </button>
             </div>
+
+            {/* Session Actions */}
+            {(canForkRoom || canClearFile || canCreateExamOrImport || canShowExport || !(isStudent && roomMode === 'exam')) && (
+              <div className="sidebar-section space-y-1.5 pt-1" style={{ borderTop: '1px solid var(--color-border-subtle)' }}>
+                <div className="flex items-center px-0.5 pt-1">
+                  <span className="eyebrow" style={{ fontSize: '10px', letterSpacing: '0.06em' }}>Actions</span>
+                </div>
+
+                {(() => {
+                  const showSave = !(isStudent && roomMode === 'exam')
+                  const barCount = (showSave ? 1 : 0) + (canForkRoom ? 1 : 0) + (canClearFile ? 1 : 0)
+                  if (barCount === 0) return null
+                  const colsClass = barCount === 1 ? 'grid-cols-1' : barCount === 2 ? 'grid-cols-2' : 'grid-cols-3'
+                  return (
+                    <div
+                      className={`grid ${colsClass} rounded-md overflow-hidden`}
+                      style={{
+                        background: 'var(--color-surface)',
+                        border: '1px solid var(--color-border)',
+                      }}
+                    >
+                      {showSave && (
+                        <button
+                          onClick={handleDownload}
+                          className="h-7 flex items-center justify-center gap-1.5 cursor-pointer bg-transparent border-0 transition-colors duration-150 hover:bg-white/[0.04] hover:text-[var(--color-text)] focus-visible:outline-none"
+                          style={{ color: 'var(--color-text-3)', fontSize: '11px' }}
+                          title="Download active file"
+                        >
+                          <Download size={12} strokeWidth={1.75} />
+                          <span>Save</span>
+                        </button>
+                      )}
+                      {canForkRoom && (
+                        <button
+                          onClick={handleFork}
+                          className="h-7 flex items-center justify-center gap-1.5 cursor-pointer bg-transparent border-0 transition-colors duration-150 hover:bg-white/[0.04] hover:text-[var(--color-text)] focus-visible:outline-none"
+                          style={{ color: 'var(--color-text-3)', fontSize: '11px', borderLeft: showSave ? '1px solid var(--color-border)' : 'none' }}
+                          title="Fork room"
+                        >
+                          <GitFork size={12} strokeWidth={1.75} />
+                          <span>Fork</span>
+                        </button>
+                      )}
+                      {canClearFile && (
+                        <button
+                          onClick={handleClear}
+                          disabled={isReadOnly}
+                          className="h-7 flex items-center justify-center gap-1.5 cursor-pointer bg-transparent border-0 transition-colors duration-150 hover:bg-white/[0.04] hover:text-[var(--color-text)] disabled:opacity-30 disabled:cursor-not-allowed focus-visible:outline-none"
+                          style={{ color: 'var(--color-text-3)', fontSize: '11px', borderLeft: (showSave || canForkRoom) ? '1px solid var(--color-border)' : 'none' }}
+                          title="Clear active file"
+                        >
+                          <Trash2 size={12} strokeWidth={1.75} />
+                          <span>Clear</span>
+                        </button>
+                      )}
+                    </div>
+                  )
+                })()}
+
+                {(canCreateExamOrImport || canShowExport) && (
+                  <div className="space-y-0.5">
+                    {canCreateExamOrImport && (
+                      <button
+                        onClick={() => setImportDocOpen(true)}
+                        className="group w-full h-7 px-2 rounded-md flex items-center gap-2 cursor-pointer bg-transparent border-none transition-colors duration-150 hover:bg-white/[0.04]"
+                        style={{ color: 'var(--color-text-4)', fontSize: '11.5px', fontWeight: 450 }}
+                      >
+                        <Upload size={13} strokeWidth={1.75} className="shrink-0" style={{ color: 'var(--color-accent)' }} />
+                        <span className="truncate group-hover:text-[var(--color-text)]">Import Notes / PDF</span>
+                        <span className="ml-auto text-[10px]" style={{ color: 'var(--color-text-3)' }}>Exam</span>
+                      </button>
+                    )}
+                    {canShowExport && (
+                      <button
+                        onClick={() => setExportOpen(true)}
+                        className="group w-full h-7 px-2 rounded-md flex items-center gap-2 cursor-pointer bg-transparent border-none transition-colors duration-150 hover:bg-white/[0.04]"
+                        style={{ color: 'var(--color-text-4)', fontSize: '11.5px', fontWeight: 450 }}
+                      >
+                        <Share2 size={13} strokeWidth={1.75} className="shrink-0" style={{ color: 'var(--color-text-3)' }} />
+                        <span className="truncate group-hover:text-[var(--color-text)]">Export, PR & Share</span>
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
 
             {/* Users & Host Moderation */}
             <div className="sidebar-section space-y-1.5">
@@ -466,7 +624,10 @@ function EditorLayout() {
                 {users.map((user) => {
                   const color = user.color || getUserColor(user.username)
                   const isUserHost = user.isHost
-                  const isMe = user.username === userName
+                  const myClientId = room.provider?.awareness?.clientID
+                  const isMe = (myClientId != null && user.clientId != null)
+                    ? Number(user.clientId) === Number(myClientId)
+                    : (user.sessionToken ? user.sessionToken === sessionToken : user.username === userName)
                   const clientId = user.clientId
 
                   const handleSpotlight = () => {
@@ -508,6 +669,19 @@ function EditorLayout() {
                             {user.username}
                           </span>
                           {isMe && <span style={{ fontSize: '9px', color: 'var(--color-text-3)' }}>(You)</span>}
+                          {user.userRole && user.userRole !== 'guest' && (
+                            <span
+                              className="pill uppercase"
+                              style={{
+                                fontSize: '7.5px',
+                                padding: '0px 4px',
+                                color: user.userRole === 'admin' ? '#f0c35a' : user.userRole === 'teacher' ? 'var(--color-accent)' : 'var(--color-teal)',
+                                borderColor: 'var(--color-border)',
+                              }}
+                            >
+                              {user.userRole}
+                            </span>
+                          )}
                           {isUserHost && <span className="pill pill--accent" style={{ fontSize: '8px', padding: '0px 4px' }}>HOST</span>}
                           {user.readOnly && <span className="pill pill--danger" style={{ fontSize: '8px', padding: '0px 4px' }}>RO</span>}
                         </div>
@@ -608,6 +782,7 @@ function EditorLayout() {
         <WhiteboardPanel isOpen={activePanel === 'whiteboard'} onClose={() => setActivePanel(null)} />
         <CommentsPanel isOpen={activePanel === 'comments'} onClose={() => setActivePanel(null)} initialTarget={commentTarget} />
         <AssignmentsPanel isOpen={activePanel === 'assignments'} onClose={() => setActivePanel(null)} />
+        <SquadPanel isOpen={activePanel === 'squad'} onClose={() => setActivePanel(null)} />
 
         {awaySummary && <AwaySummaryPanel summary={awaySummary} onClose={() => setAwaySummary(null)} />}
       </main>

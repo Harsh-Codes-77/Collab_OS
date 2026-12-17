@@ -87,7 +87,7 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
   return (
     <>
       <div
-        className="flex items-center gap-2 px-3 py-1.5 shrink-0 flex-wrap"
+        className="flex items-center gap-2 px-3 py-1.5 shrink-0 overflow-x-auto whitespace-nowrap"
         style={{
           background: 'var(--color-bg)',
           borderTop: '1px solid var(--color-border)',
@@ -168,7 +168,7 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
             </select>
           )}
 
-          <span style={{ fontVariantNumeric: 'tabular-nums' }}>
+          <span className="whitespace-nowrap shrink-0" style={{ fontVariantNumeric: 'tabular-nums' }}>
             Ln {cursorPos.line}, Col {cursorPos.column}
           </span>
 

@@ -3,6 +3,8 @@ import { useNavigate } from 'react-router-dom'
 import { Code2, ArrowLeft, Clock, Users, Search, Play, Lock, Trash2, Plus } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 
+import { getSessionToken } from '../utils/helpers'
+
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 export default function DashboardPage() {
@@ -23,7 +25,11 @@ export default function DashboardPage() {
 
     const fetchSessions = async () => {
       try {
-        const res = await fetch(`${BACKEND_URL}/api/users/${encodeURIComponent(username)}/sessions`)
+        const headers = {}
+        const tok = localStorage.getItem('collabos-auth-token')
+        if (tok) headers.Authorization = `Bearer ${tok}`
+        headers['x-session-token'] = getSessionToken()
+        const res = await fetch(`${BACKEND_URL}/api/users/${encodeURIComponent(username)}/sessions`, { headers })
         if (!res.ok) throw new Error('Failed to load sessions')
         const data = await res.json()
         setSessions(data.sessions || [])
@@ -40,8 +46,13 @@ export default function DashboardPage() {
   const handleRemoveSession = async (e, roomId) => {
     e.stopPropagation()
     try {
+      const headers = {}
+      const tok = localStorage.getItem('collabos-auth-token')
+      if (tok) headers.Authorization = `Bearer ${tok}`
+      headers['x-session-token'] = getSessionToken()
       const res = await fetch(`${BACKEND_URL}/api/users/${encodeURIComponent(username)}/sessions/${encodeURIComponent(roomId)}`, {
         method: 'DELETE',
+        headers,
       })
       if (res.ok) {
         setSessions(prev => prev.filter(s => s.id !== roomId))
@@ -63,8 +74,8 @@ export default function DashboardPage() {
     <div className="min-h-screen relative flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
       <div className="absolute top-[-20%] left-[-10%] w-[50%] h-[50%] rounded-full pointer-events-none opacity-[0.1]" style={{ background: 'radial-gradient(circle, var(--color-accent) 0%, transparent 70%)', filter: 'blur(100px)' }} />
 
-      <nav className="relative z-10 flex items-center justify-between px-5 md:px-8 py-4" style={{ borderBottom: '1px solid var(--color-border)' }}>
-        <div className="flex items-center gap-4">
+      <nav className="relative z-10 flex flex-wrap items-center justify-between gap-3 px-4 sm:px-8 py-4" style={{ borderBottom: '1px solid var(--color-border)' }}>
+        <div className="flex items-center gap-3 sm:gap-4">
           <button onClick={() => navigate('/')} className="p-1.5 rounded-md cursor-pointer transition-colors hover:bg-white/5 bg-transparent border-none" style={{ color: 'var(--color-text-3)' }}>
             <ArrowLeft size={16} />
           </button>
@@ -75,7 +86,7 @@ export default function DashboardPage() {
             <span style={{ fontFamily: 'var(--font-display)', fontWeight: 600, fontSize: '15px', color: 'var(--color-text-6)' }}>CollabOS</span>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
           <button
             onClick={() => navigate('/')}
             className="flex items-center gap-1.5 px-3 py-1.5 rounded-md cursor-pointer border-none font-medium"
@@ -98,7 +109,7 @@ export default function DashboardPage() {
               Jump back into your recent workspaces, interviews, and exams.
             </p>
           </div>
-          <div className="flex items-center gap-2 w-full md:w-auto">
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2 w-full md:w-auto">
             <select
               value={modeFilter}
               onChange={(e) => setModeFilter(e.target.value)}

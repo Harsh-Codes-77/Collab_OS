@@ -224,6 +224,82 @@ function runMigrations(db) {
       FOREIGN KEY (assignment_id) REFERENCES assignments(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS users (
+      id TEXT PRIMARY KEY,
+      username TEXT NOT NULL UNIQUE,
+      email TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'student',
+      status TEXT NOT NULL DEFAULT 'active',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      last_login DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS grade_change_requests (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      submission_id TEXT NOT NULL,
+      student_username TEXT NOT NULL,
+      current_score INTEGER DEFAULT 0,
+      requested_score INTEGER NOT NULL,
+      max_score INTEGER DEFAULT 100,
+      reason TEXT NOT NULL,
+      requested_by TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'pending',
+      resolved_by TEXT,
+      resolution_note TEXT DEFAULT '',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      resolved_at DATETIME
+    );
+
+    CREATE TABLE IF NOT EXISTS grade_audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      room_id TEXT NOT NULL,
+      target_type TEXT NOT NULL,
+      submission_id TEXT NOT NULL,
+      student_username TEXT NOT NULL,
+      old_score INTEGER,
+      new_score INTEGER NOT NULL,
+      actor_username TEXT NOT NULL,
+      actor_role TEXT NOT NULL,
+      reason TEXT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS study_groups (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      description TEXT DEFAULT '',
+      invite_code TEXT NOT NULL UNIQUE,
+      room_id TEXT NOT NULL,
+      created_by TEXT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS study_group_members (
+      group_id TEXT NOT NULL,
+      username TEXT NOT NULL,
+      role TEXT DEFAULT 'member',
+      joined_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (group_id, username),
+      FOREIGN KEY (group_id) REFERENCES study_groups(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS study_group_problems (
+      id TEXT PRIMARY KEY,
+      group_id TEXT NOT NULL,
+      title TEXT NOT NULL,
+      prompt TEXT DEFAULT '',
+      language TEXT DEFAULT 'javascript',
+      starter_code TEXT DEFAULT '',
+      status TEXT DEFAULT 'todo',
+      assigned_to TEXT DEFAULT '',
+      added_by TEXT NOT NULL,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      FOREIGN KEY (group_id) REFERENCES study_groups(id) ON DELETE CASCADE
+    );
+
     CREATE INDEX IF NOT EXISTS idx_chat_room ON chat_messages(room_id);
     CREATE INDEX IF NOT EXISTS idx_comments_room ON comments(room_id);
     CREATE INDEX IF NOT EXISTS idx_checkpoints_room ON checkpoints(room_id);
@@ -235,6 +311,9 @@ function runMigrations(db) {
     CREATE INDEX IF NOT EXISTS idx_exam_proctor_room ON exam_proctor_events(room_id);
     CREATE INDEX IF NOT EXISTS idx_assignments_room ON assignments(room_id);
     CREATE INDEX IF NOT EXISTS idx_assignment_subs_room ON assignment_submissions(room_id, assignment_id);
+    CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
+    CREATE INDEX IF NOT EXISTS idx_grade_req_status ON grade_change_requests(status);
+    CREATE INDEX IF NOT EXISTS idx_study_groups_code ON study_groups(invite_code);
   `)
 
   // Safe migrations for existing collabos.db files

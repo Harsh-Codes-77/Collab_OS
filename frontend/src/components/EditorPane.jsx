@@ -612,51 +612,68 @@ export default function EditorPane() {
   }
 
   return (
-    <div ref={wrapperRef} className="flex-1 relative editor-wrapper-bg">
-      <style>{cursorCss}</style>
-      <style>{globalCss}</style>
-
-      {isEmpty && (
-        <div
-          className="absolute top-[20px] left-[65px] pointer-events-none z-10 italic"
-          style={{ color: 'var(--color-text-4)', fontFamily: "'JetBrains Mono', 'Fira Code', monospace", fontSize: `${fontSize}px` }}
-        >
-          // start typing, or invite someone to join you
-        </div>
-      )}
-
+    <div className="flex-1 flex flex-col min-h-0">
       {followingId && (
         <div
-          className="absolute top-[16px] left-1/2 -translate-x-1/2 z-40 px-3 py-1.5 rounded-full cursor-pointer flex items-center gap-2 transition-all hover:scale-105 active:scale-95 border"
-          style={{ background: 'var(--color-surface)', borderColor: 'var(--color-accent-border)', color: 'var(--color-text)', fontSize: '11px', fontFamily: 'var(--font-ui)', fontWeight: 500 }}
-          onClick={() => setFollowingId(null)}
-        >
-          <div className="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: 'var(--color-accent)' }} />
-          Following {awarenessStates.get(followingId)?.user?.username || 'user'} — click to stop
-        </div>
-      )}
-
-      {/* Top-right Editor Quick Controls */}
-      <div className="absolute top-[14px] right-[18px] z-30 flex items-center gap-1.5">
-        <button
-          onClick={() => window.dispatchEvent(new CustomEvent('collabos-add-comment', { detail: { fileId: activeFileId, fileName: activeFile?.name, lineNumber: currentLine } }))}
-          className="px-2 py-1 rounded-md transition-colors cursor-pointer flex items-center gap-1"
+          className="px-3 py-1 flex items-center justify-between shrink-0"
           style={{
-            background: 'var(--color-surface)',
-            border: '1px solid var(--color-border)',
-            color: 'var(--color-text-3)',
+            background: 'var(--color-accent-muted)',
+            borderBottom: '1px solid var(--color-accent-border)',
+            color: 'var(--color-text)',
             fontSize: '11px',
             fontFamily: 'var(--font-ui)',
           }}
-          title={`Comment on line ${currentLine}`}
         >
-          <MessageSquarePlus size={12} />
-          <span className="hidden sm:inline">Line {currentLine}</span>
-        </button>
+          <div className="flex items-center gap-2 font-medium">
+            <span className="w-1.5 h-1.5 rounded-full animate-pulse" style={{ background: 'var(--color-accent)' }} />
+            <span>Following {awarenessStates.get(followingId)?.user?.username || 'instructor'}&apos;s broadcast</span>
+          </div>
+          <button
+            onClick={() => setFollowingId(null)}
+            className="px-2 py-0.5 rounded text-[10px] cursor-pointer bg-transparent hover:bg-white/10"
+            style={{ border: '1px solid var(--color-accent-border)', color: 'var(--color-accent)' }}
+          >
+            Unfollow
+          </button>
+        </div>
+      )}
+
+      <div ref={wrapperRef} className="flex-1 relative editor-wrapper-bg min-h-0">
+        <style>{cursorCss}</style>
+        <style>{globalCss}</style>
+
+        {isEmpty && (
+          <div
+            className="absolute top-[20px] left-[65px] pointer-events-none z-10 italic"
+            style={{ color: 'var(--color-text-4)', fontFamily: "'JetBrains Mono', 'Fira Code', monospace", fontSize: `${fontSize}px` }}
+          >
+            // start typing, or invite someone to join you
+          </div>
+        )}
+
+        {/* Top-right Editor Quick Controls */}
+        <div className="absolute top-[14px] right-[18px] z-30 flex items-center gap-1.5">
+          {!isReadOnly && (
+            <button
+              onClick={() => window.dispatchEvent(new CustomEvent('collabos-add-comment', { detail: { fileId: activeFileId, fileName: activeFile?.name, lineNumber: currentLine } }))}
+              className="px-2 py-1 rounded-md transition-colors cursor-pointer flex items-center gap-1 whitespace-nowrap"
+              style={{
+                background: 'var(--color-surface)',
+                border: '1px solid var(--color-border)',
+                color: 'var(--color-text-3)',
+                fontSize: '11px',
+                fontFamily: 'var(--font-ui)',
+              }}
+              title={`Comment on line ${currentLine}`}
+            >
+              <MessageSquarePlus size={12} />
+              <span className="hidden sm:inline">Line {currentLine}</span>
+            </button>
+          )}
 
         <button
           onClick={() => setShowHeatmap(p => !p)}
-          className="px-2.5 py-1 rounded-md transition-colors cursor-pointer"
+          className="px-2.5 py-1 rounded-md transition-colors cursor-pointer whitespace-nowrap"
           style={{
             background: showHeatmap ? 'var(--color-accent-muted)' : 'var(--color-surface)',
             border: `1px solid ${showHeatmap ? 'var(--color-accent-border)' : 'var(--color-border)'}`,
@@ -704,6 +721,7 @@ export default function EditorPane() {
           automaticLayout: true,
         }}
       />
+      </div>
     </div>
   )
 }

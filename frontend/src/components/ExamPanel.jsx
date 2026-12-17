@@ -4,7 +4,7 @@ import { useToast } from './Toast'
 import {
   GraduationCap, X, Play, Pause, Square, RotateCcw, Plus, Trash2,
   CheckCircle2, XCircle, Clock, ShieldAlert, Award, Code, ListChecks,
-  Sparkles, Send, EyeOff, Upload, Download, Eye
+  Sparkles, Send, EyeOff, Upload, Download, Eye, Lock
 } from 'lucide-react'
 import DocumentImportModal from './DocumentImportModal'
 
@@ -63,7 +63,7 @@ function formatDuration(ms) {
 
 export default function ExamPanel({ isOpen, onClose }) {
   const {
-    mainSocket, isHost, files, activeFileId, getFileContent,
+    mainSocket, isHost, userRole, files, activeFileId, getFileContent,
     createFile, openTab, roomMode, roomId, sessionToken
   } = useRoom()
   const { addToast } = useToast()
@@ -80,6 +80,7 @@ export default function ExamPanel({ isOpen, onClose }) {
   const [importModalOpen, setImportModalOpen] = useState(false)
   const [inspectSub, setInspectSub] = useState(null)
   const [manualScore, setManualScore] = useState('')
+  const [changeReason, setChangeReason] = useState('')
 
   const [cfgTitle, setCfgTitle] = useState('Coding Assessment')
   const [cfgDuration, setCfgDuration] = useState(30)
@@ -128,6 +129,7 @@ export default function ExamPanel({ isOpen, onClose }) {
       }
     }
     const onEnded = () => addToast('Exam has ended', 'info')
+    const onGradeReqCreated = () => addToast('Grade change request submitted to Admin', 'success')
 
     mainSocket.on('exam:state', onState)
     mainSocket.on('exam:dashboard', onDashboard)
@@ -135,6 +137,7 @@ export default function ExamPanel({ isOpen, onClose }) {
     mainSocket.on('exam:submitted', onSubmitted)
     mainSocket.on('exam:proctor-alert', onProctorAlert)
     mainSocket.on('exam:ended', onEnded)
+    mainSocket.on('grade:request-created', onGradeReqCreated)
 
     return () => {
       mainSocket.off('exam:state', onState)
@@ -143,8 +146,15 @@ export default function ExamPanel({ isOpen, onClose }) {
       mainSocket.off('exam:submitted', onSubmitted)
       mainSocket.off('exam:proctor-alert', onProctorAlert)
       mainSocket.off('exam:ended', onEnded)
+      mainSocket.off('grade:request-created', onGradeReqCreated)
     }
   }, [mainSocket, isHost, addToast])
+
+  useEffect(() => {
+    if (!isHost && (activeTab === 'builder' || activeTab === 'proctor')) {
+      setActiveTab('questions')
+    }
+  }, [isHost, activeTab])
 
   useEffect(() => {
     if (isOpen && mainSocket) {
@@ -280,8 +290,25 @@ export default function ExamPanel({ isOpen, onClose }) {
     addToast('Question added to exam', 'success')
   }
 
-  const handleExportCsv = () => {
-    window.open(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/exam/export-csv?sessionToken=${encodeURIComponent(sessionToken)}`, '_blank')
+  const handleExportCsv = async () => {
+    try {
+      const authTok = localStorage.getItem('collabos-auth-token')
+      const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/exam/export-csv?sessionToken=${encodeURIComponent(sessionToken)}`, {
+        headers: authTok ? { Authorization: `Bearer ${authTok}` } : undefined,
+      })
+      if (!res.ok) throw new Error('Failed to export gradebook CSV')
+      const blob = await res.blob()
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `exam-grades-${roomId}.csv`
+      document.body.appendChild(a)
+      a.click()
+      document.body.removeChild(a)
+      URL.revokeObjectURL(url)
+    } catch (err) {
+      addToast(err.message, 'error')
+    }
   }
 
   if (!isOpen) return null
@@ -304,7 +331,7 @@ export default function ExamPanel({ isOpen, onClose }) {
 
   return (
     <>
-      <div className="absolute inset-y-0 right-0 z-40 md:relative md:inset-auto h-full w-full md:w-[420px] flex flex-col shrink-0" style={{ background: 'var(--color-bg)', borderLeft: '1px solid var(--color-border)', fontFamily: 'var(--font-ui)' }}>
+      <div className="absolute inset-y-0 right-0 z-40 md:relative md:inset-auto h-full w-full md:w-80 lg:w-[390px] flex flex-col shrink-0" style={{ background: 'var(--color-bg)', borderLeft: '1px solid var(--color-border)', fontFamily: 'var(--font-ui)' }}>
         <div className="flex items-center justify-between px-3 py-2 shrink-0" style={{ borderBottom: '1px solid var(--color-border)' }}>
           <div className="flex items-center gap-2 min-w-0">
             <GraduationCap size={14} style={{ color: 'var(--color-accent)' }} />
@@ -692,39 +719,106 @@ export default function ExamPanel({ isOpen, onClose }) {
               </div>
 
               {inspectSub && (
-                <div className="rounded-lg p-3 space-y-2" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-accent-border)' }}>
+                <div className="rounded-lg p-3 space-y-2.5" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-accent-border)' }}>
                   <div className="flex items-center justify-between text-xs font-medium">
                     <span>Inspect: {inspectSub.username} — {inspectSub.question_title}</span>
-                    <button onClick={() => setInspectSub(null)} className="cursor-pointer bg-transparent border-none" style={{ color: 'var(--color-text-3)' }}>
+                    <button onClick={() => { setInspectSub(null); setChangeReason('') }} className="cursor-pointer bg-transparent border-none" style={{ color: 'var(--color-text-3)' }}>
                       <X size={12} />
                     </button>
                   </div>
                   <pre className="p-2 rounded text-[11px] font-mono overflow-auto max-h-40 whitespace-pre-wrap" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text-4)' }}>
                     {inspectSub.question_type === 'mcq' ? `Selected Option: ${String.fromCharCode(65 + (inspectSub.selected_option ?? 0))}` : (inspectSub.answer_code || '// empty')}
                   </pre>
-                  <div className="flex items-center gap-2">
-                    <label className="text-[11px]" style={{ color: 'var(--color-text-3)' }}>Manual Score (max {inspectSub.max_score}):</label>
-                    <input
-                      type="number"
-                      min={0}
-                      max={inspectSub.max_score}
-                      value={manualScore}
-                      onChange={e => setManualScore(e.target.value)}
-                      className="w-16 px-2 py-1 rounded text-xs outline-none"
-                      style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
-                    />
-                    <button
-                      onClick={() => {
-                        mainSocket?.emit('exam:manual-grade', { submissionId: inspectSub.id, score: Number(manualScore) })
-                        setInspectSub(null)
-                        addToast('Score updated', 'success')
-                      }}
-                      className="px-2.5 py-1 rounded text-xs cursor-pointer border-none font-semibold ml-auto"
-                      style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)' }}
-                    >
-                      Save Grade
-                    </button>
-                  </div>
+
+                  {userRole === 'admin' ? (
+                    <div className="space-y-2">
+                      <div className="flex items-center gap-2">
+                        <label className="text-[11px]" style={{ color: 'var(--color-text-3)' }}>Admin Override (max {inspectSub.max_score}):</label>
+                        <input
+                          type="number"
+                          min={0}
+                          max={inspectSub.max_score}
+                          value={manualScore}
+                          onChange={e => setManualScore(e.target.value)}
+                          className="w-16 px-2 py-1 rounded text-xs outline-none"
+                          style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+                        />
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="text"
+                          value={changeReason}
+                          onChange={e => setChangeReason(e.target.value)}
+                          placeholder="Audit reason for override..."
+                          className="flex-1 px-2 py-1 rounded text-xs outline-none"
+                          style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+                        />
+                        <button
+                          onClick={() => {
+                            mainSocket?.emit('exam:manual-grade', {
+                              submissionId: inspectSub.id,
+                              score: Number(manualScore),
+                              reason: changeReason.trim() || 'Admin override in exam panel',
+                            })
+                            setInspectSub(null)
+                            setChangeReason('')
+                            addToast('Admin score override saved', 'success')
+                          }}
+                          className="px-2.5 py-1 rounded text-xs cursor-pointer border-none font-semibold shrink-0"
+                          style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)' }}
+                        >
+                          Admin Override Score
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="space-y-2 pt-1" style={{ borderTop: '1px solid var(--color-border)' }}>
+                      <div className="flex items-center gap-1.5 text-[11px] font-medium" style={{ color: '#fbbf24' }}>
+                        <Lock size={11} />
+                        <span>Marks Locked (Admin Only) — Current: {inspectSub.score}/{inspectSub.max_score}</span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          min={0}
+                          max={inspectSub.max_score}
+                          value={manualScore}
+                          onChange={e => setManualScore(e.target.value)}
+                          placeholder="New score"
+                          className="w-20 px-2 py-1 rounded text-xs outline-none"
+                          style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+                        />
+                        <input
+                          type="text"
+                          value={changeReason}
+                          onChange={e => setChangeReason(e.target.value)}
+                          placeholder="Reason for Admin approval..."
+                          className="flex-1 px-2 py-1 rounded text-xs outline-none"
+                          style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+                        />
+                      </div>
+                      <button
+                        onClick={() => {
+                          if (!changeReason.trim()) {
+                            addToast('Please enter a justification reason for Admin', 'error')
+                            return
+                          }
+                          mainSocket?.emit('grade:request', {
+                            targetType: 'exam',
+                            submissionId: inspectSub.id,
+                            requestedScore: Number(manualScore),
+                            reason: changeReason.trim(),
+                          })
+                          setInspectSub(null)
+                          setChangeReason('')
+                        }}
+                        className="w-full py-1.5 rounded text-xs cursor-pointer border-none font-semibold flex items-center justify-center gap-1.5"
+                        style={{ background: 'var(--color-accent-muted)', color: 'var(--color-accent)', border: '1px solid var(--color-accent-border)' }}
+                      >
+                        <Send size={11} /> Request Admin Change
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
 

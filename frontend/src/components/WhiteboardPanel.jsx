@@ -139,7 +139,7 @@ export default function WhiteboardPanel({ isOpen, onClose }) {
   if (!isOpen) return null
 
   return (
-    <div className="absolute inset-y-0 right-0 z-40 md:relative md:inset-auto h-full w-full md:w-[380px] flex flex-col shrink-0" style={{ background: 'var(--color-bg)', borderLeft: '1px solid var(--color-border)', fontFamily: 'var(--font-ui)' }}>
+    <div className="absolute inset-y-0 right-0 z-40 md:relative md:inset-auto h-full w-full md:w-80 lg:w-[380px] flex flex-col shrink-0" style={{ background: 'var(--color-bg)', borderLeft: '1px solid var(--color-border)', fontFamily: 'var(--font-ui)' }}>
       <div className="flex items-center justify-between px-3 py-2 shrink-0" style={{ borderBottom: '1px solid var(--color-border)' }}>
         <div className="flex items-center gap-2">
           <PenTool size={13} style={{ color: 'var(--color-accent)' }} />

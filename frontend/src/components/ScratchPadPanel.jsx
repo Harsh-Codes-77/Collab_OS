@@ -23,7 +23,7 @@ export default function ScratchPadPanel({ isOpen, onClose }) {
   if (!isOpen) return null
 
   return (
-    <div className="w-80 flex flex-col shrink-0" style={{ background: 'var(--color-bg)', borderLeft: '1px solid var(--color-border)', zIndex: 30 }}>
+    <div className="absolute inset-y-0 right-0 z-40 md:relative md:inset-auto h-full w-full md:w-80 flex flex-col shrink-0" style={{ background: 'var(--color-bg)', borderLeft: '1px solid var(--color-border)' }}>
       {/* Header */}
       <div className="flex items-center justify-between px-3 py-2.5 shrink-0" style={{ borderBottom: '1px solid var(--color-border)' }}>
         <span style={{ fontSize: '12px', fontWeight: 600, color: 'var(--color-text)' }}>Private Scratchpad</span>

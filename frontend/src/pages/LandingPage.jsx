@@ -6,9 +6,10 @@ import Lenis from 'lenis'
 import {
   ArrowRight, Code2, Users, MessageSquare, Play, History,
   FolderTree, Shield, Terminal, File, Folder, GraduationCap,
-  Video, FileText, ChevronDown, ChevronUp, Lock
+  Video, FileText, ChevronDown, ChevronUp, Lock, Menu, X
 } from 'lucide-react'
-import { getSessionToken } from '../utils/helpers'
+import { getSessionToken, parseRoomInput } from '../utils/helpers'
+import { useAuth } from '../context/AuthContext'
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
@@ -33,17 +34,15 @@ const FEATURES = [
   { icon: History, title: 'Checkpoints & Live Forking', desc: '5-minute auto-checkpoints, manual save points, away-diff viewer, and instant live room forking.' },
 ]
 
-const NAV_LINKS = [
-  { label: 'Features', href: '#features' },
-  { label: 'Preview', href: '#preview' },
-]
-
 export default function LandingPage() {
   const navigate = useNavigate()
+  const { user } = useAuth()
   const containerRef = useRef(null)
   const [roomIdFromUrl] = useState(() => new URLSearchParams(window.location.search).get('room') || '')
+  const [roomInputVal, setRoomInputVal] = useState(() => new URLSearchParams(window.location.search).get('room') || '')
   const [savedUsername] = useState(() => localStorage.getItem('collabos-username') || '')
   const [showAdvanced, setShowAdvanced] = useState(false)
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [formError, setFormError] = useState('')
 
@@ -90,9 +89,11 @@ export default function LandingPage() {
     e.preventDefault()
     setFormError('')
     const fd = new FormData(e.target)
-    const username = fd.get('username')?.trim()
+    const rawUsername = fd.get('username')?.trim()
+    const username = user?.username || rawUsername
     const roomInput = fd.get('room')?.trim()
-    const mode = fd.get('mode') || 'pairing'
+    const rawMode = fd.get('mode') || 'pairing'
+    const mode = (user?.role === 'student' && ['exam', 'teaching', 'interview'].includes(rawMode)) ? 'pairing' : rawMode
     const roomName = fd.get('roomName')?.trim()
     const password = fd.get('password')?.trim()
     const maxParticipants = fd.get('maxParticipants')
@@ -101,14 +102,15 @@ export default function LandingPage() {
     if (!username) return
     localStorage.setItem('collabos-username', username)
 
-    // If joining an existing specified room ID
+    // If joining an existing specified room ID or pasted invite URL (preserve server room mode!)
     if (roomInput) {
-      if (!/^[a-zA-Z0-9_-]+$/.test(roomInput)) {
-        setFormError('Room ID can only contain letters, numbers, hyphens, and underscores.')
+      const parsed = parseRoomInput(roomInput)
+      if (!parsed.valid) {
+        setFormError('Room ID can only contain letters, numbers, hyphens, and underscores (or a valid invite URL).')
         return
       }
-      if (password) sessionStorage.setItem(`collabos-pw-${roomInput}`, password)
-      navigate(`/room/${encodeURIComponent(roomInput)}?username=${encodeURIComponent(username)}&mode=${mode}`)
+      if (password) sessionStorage.setItem(`collabos-pw-${parsed.roomId}`, password)
+      navigate(`/room/${encodeURIComponent(parsed.roomId)}?username=${encodeURIComponent(username)}`)
       return
     }
 
@@ -116,9 +118,12 @@ export default function LandingPage() {
     setCreating(true)
     try {
       const sessionToken = getSessionToken()
+      const headers = { 'Content-Type': 'application/json' }
+      const authTok = localStorage.getItem('collabos-auth-token')
+      if (authTok) headers.Authorization = `Bearer ${authTok}`
       const res = await fetch(`${BACKEND_URL}/api/rooms`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           name: roomName || undefined,
           password: password || undefined,
@@ -149,32 +154,107 @@ export default function LandingPage() {
       <div className="absolute top-[-10%] left-[-10%] w-[50%] h-[50%] rounded-full pointer-events-none opacity-[0.15]" style={{ background: 'radial-gradient(circle, var(--color-accent) 0%, transparent 70%)', filter: 'blur(100px)' }}></div>
       <div className="absolute bottom-[20%] right-[-10%] w-[40%] h-[60%] rounded-full pointer-events-none opacity-[0.1]" style={{ background: 'radial-gradient(circle, #82aaff 0%, transparent 70%)', filter: 'blur(120px)' }}></div>
 
-      <nav className="fixed top-0 left-0 right-0 z-50 flex items-center justify-between px-5 md:px-8 py-3" style={{ background: 'rgba(10,10,10,0.75)', backdropFilter: 'blur(24px)', borderBottom: '1px solid var(--color-border)' }}>
-        <div className="flex items-center gap-2.5">
-          <div className="flex items-center justify-center w-7 h-7 rounded-md" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)' }}>
-            <Code2 size={14} style={{ color: 'var(--color-accent)' }} />
+      <nav className="fixed top-0 left-0 right-0 z-50 px-4 sm:px-6 md:px-8 py-3" style={{ background: 'rgba(10,10,10,0.82)', backdropFilter: 'blur(24px)', borderBottom: '1px solid var(--color-border)' }}>
+        <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex items-center justify-center w-7 h-7 rounded-md" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)' }}>
+              <Code2 size={14} style={{ color: 'var(--color-accent)' }} />
+            </div>
+            <span style={{ fontFamily: 'var(--font-display)', fontWeight: 600, fontSize: '15px', color: 'var(--color-text-6)' }}>CollabOS</span>
           </div>
-          <span style={{ fontFamily: 'var(--font-display)', fontWeight: 600, fontSize: '15px', color: 'var(--color-text-6)' }}>CollabOS</span>
+
+          <div className="hidden md:flex items-center gap-2.5">
+            {[
+              { id: 'student', label: 'Student' },
+              { id: 'teacher', label: 'Teacher' },
+              { id: 'friends', label: 'Friends Squad' },
+            ].map(p => (
+              <button
+                key={p.id}
+                onClick={() => {
+                  if (user && (user.role === p.id || (p.id === 'friends' && user.role === 'student'))) {
+                    navigate(`/${p.id}`)
+                  } else {
+                    navigate(`/login?portal=${p.id}`)
+                  }
+                }}
+                className="px-2.5 py-1.5 rounded-md cursor-pointer text-[12px] font-medium transition-colors hover:bg-white/[0.06]"
+                style={{
+                  background: 'var(--color-surface)',
+                  border: '1px solid var(--color-border)',
+                  color: 'var(--color-text-4)',
+                  fontFamily: 'var(--font-ui)',
+                }}
+              >
+                {p.label}
+              </button>
+            ))}
+            {savedUsername && (
+              <button onClick={() => navigate('/dashboard')} className="px-2 py-1.5 cursor-pointer bg-transparent border-none flex items-center gap-1.5" style={{ fontSize: '13px', color: 'var(--color-accent)', fontFamily: 'var(--font-ui)', fontWeight: 500 }}>
+                <History size={13} />
+                My Sessions
+              </button>
+            )}
+            <a href="https://github.com/Harsh-Codes-77/Collab_OS" target="_blank" rel="noopener noreferrer" className="flex items-center justify-center w-8 h-8 rounded-md" style={{ border: '1px solid var(--color-border)', color: 'var(--color-text-4)' }} aria-label="GitHub repository">
+              <Github size={15} />
+            </a>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(o => !o)}
+            className="md:hidden p-2 rounded-md cursor-pointer"
+            style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text-4)' }}
+            aria-label="Toggle navigation menu"
+          >
+            {mobileMenuOpen ? <X size={16} /> : <Menu size={16} />}
+          </button>
         </div>
-        <div className="flex items-center gap-5">
-          {NAV_LINKS.map(l => (
-            <button key={l.label} onClick={() => scrollTo(l.href)} className="cursor-pointer bg-transparent border-none" style={{ fontSize: '13px', color: 'var(--color-text-4)', fontFamily: 'var(--font-ui)' }}>
-              {l.label}
-            </button>
-          ))}
-          {savedUsername && (
-            <button onClick={() => navigate('/dashboard')} className="cursor-pointer bg-transparent border-none flex items-center gap-1.5" style={{ fontSize: '13px', color: 'var(--color-accent)', fontFamily: 'var(--font-ui)', fontWeight: 500 }}>
-              <History size={13} />
-              My Sessions
-            </button>
-          )}
-          <a href="https://github.com/Harsh-Codes-77/Collab_OS" target="_blank" rel="noopener noreferrer" className="flex items-center justify-center w-8 h-8 rounded-md" style={{ border: '1px solid var(--color-border)', color: 'var(--color-text-4)' }}>
-            <Github size={15} />
-          </a>
-        </div>
+
+        {mobileMenuOpen && (
+          <div className="md:hidden mt-3 pt-3 flex flex-col gap-2" style={{ borderTop: '1px solid var(--color-border)' }}>
+            <div className="grid grid-cols-3 gap-1.5">
+              {[
+                { id: 'student', label: 'Student' },
+                { id: 'teacher', label: 'Teacher' },
+                { id: 'friends', label: 'Squad' },
+              ].map(p => (
+                <button
+                  key={p.id}
+                  onClick={() => {
+                    setMobileMenuOpen(false)
+                    if (user && (user.role === p.id || (p.id === 'friends' && user.role === 'student'))) {
+                      navigate(`/${p.id}`)
+                    } else {
+                      navigate(`/login?portal=${p.id}`)
+                    }
+                  }}
+                  className="py-2 px-2 rounded-md cursor-pointer text-xs font-medium text-center"
+                  style={{
+                    background: 'var(--color-surface)',
+                    border: '1px solid var(--color-border)',
+                    color: 'var(--color-text-4)',
+                  }}
+                >
+                  {p.label}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center justify-between pt-1">
+              {savedUsername ? (
+                <button onClick={() => { setMobileMenuOpen(false); navigate('/dashboard') }} className="py-1.5 cursor-pointer bg-transparent border-none flex items-center gap-1.5 text-xs font-medium" style={{ color: 'var(--color-accent)' }}>
+                  <History size={13} /> My Sessions
+                </button>
+              ) : <span />}
+              <a href="https://github.com/Harsh-Codes-77/Collab_OS" target="_blank" rel="noopener noreferrer" className="flex items-center gap-1.5 text-xs py-1" style={{ color: 'var(--color-text-4)', textDecoration: 'none' }}>
+                <Github size={14} /> GitHub
+              </a>
+            </div>
+          </div>
+        )}
       </nav>
 
-      <section className="pt-28 pb-16 md:pb-24 px-5 md:px-8">
+      <section className="pt-22 sm:pt-28 pb-12 md:pb-24 px-4 sm:px-5 md:px-8">
         <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-2 gap-12 lg:gap-8 items-center">
           <div>
             <div className="hero-badge mb-5 opacity-0">
@@ -225,20 +305,29 @@ export default function LandingPage() {
               </div>
               <form onSubmit={handleJoin} className="p-5 space-y-3.5" style={{ fontFamily: 'var(--font-ui)' }}>
                 <div className="space-y-1.5">
-                  <label htmlFor="username-input" className="eyebrow" style={{ fontSize: '11px' }}>Your Name</label>
-                  <input id="username-input" type="text" name="username" defaultValue={savedUsername} required autoComplete="off" placeholder="e.g. Ada Lovelace" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }} />
+                  <label htmlFor="username-input" className="eyebrow" style={{ fontSize: '11px' }}>
+                    Your Name {user && <span style={{ color: 'var(--color-accent)', fontWeight: 500, textTransform: 'none', letterSpacing: 0 }}>· signed in ({user.role})</span>}
+                  </label>
+                  <input id="username-input" type="text" name="username" defaultValue={user?.username || savedUsername} readOnly={!!user} required autoComplete="off" placeholder="e.g. Ada Lovelace" className="w-full rounded-md px-3 py-2.5 outline-none read-only:opacity-75" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }} />
                 </div>
                 <div className="space-y-1.5">
-                  <label htmlFor="room-input" className="eyebrow" style={{ fontSize: '11px' }}>Room ID <span style={{ color: 'var(--color-text-3)', fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>— optional</span></label>
-                  <input id="room-input" type="text" name="room" defaultValue={roomIdFromUrl} autoComplete="off" placeholder="Leave empty to create a new room" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }} />
+                  <label htmlFor="room-input" className="eyebrow" style={{ fontSize: '11px' }}>Room ID or Invite Link <span style={{ color: 'var(--color-text-3)', fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>— optional</span></label>
+                  <input id="room-input" type="text" name="room" value={roomInputVal} onChange={e => setRoomInputVal(e.target.value)} autoComplete="off" placeholder="Leave empty to create a new room" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }} />
                 </div>
                 <div className="space-y-1.5">
-                  <label htmlFor="mode-select" className="eyebrow" style={{ fontSize: '11px' }}>Room Mode</label>
-                  <select id="mode-select" name="mode" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }}>
+                  <label htmlFor="mode-select" className="eyebrow" style={{ fontSize: '11px' }}>
+                    Room Mode {roomInputVal.trim() && <span style={{ color: 'var(--color-text-3)', fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>— inherited from room</span>}
+                  </label>
+                  <select id="mode-select" name="mode" disabled={!!roomInputVal.trim()} className="w-full rounded-md px-3 py-2.5 outline-none disabled:opacity-50" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }}>
                     <option value="pairing">Pairing (Equal collaborative access)</option>
-                    <option value="teaching">Teaching (Broadcast & Read-only)</option>
-                    <option value="interview">Live Interview (WebRTC, Rubric & Restrictions)</option>
-                    <option value="exam">Exam (Timed Coding/MCQ & Auto-Grading)</option>
+                    <option value="friends">Friends Squad (Shared Coding Screen)</option>
+                    {user?.role !== 'student' && (
+                      <>
+                        <option value="teaching">Teaching (Broadcast & Read-only)</option>
+                        <option value="interview">Live Interview (WebRTC, Rubric & Restrictions)</option>
+                        <option value="exam">Exam (Timed Coding/MCQ & Auto-Grading)</option>
+                      </>
+                    )}
                   </select>
                 </div>
 
@@ -263,7 +352,7 @@ export default function LandingPage() {
                       <label className="eyebrow" style={{ fontSize: '10px' }}>Room Password (optional)</label>
                       <input type="password" name="password" placeholder="Leave blank for open room" className="w-full rounded px-2.5 py-1.5 outline-none" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }} />
                     </div>
-                    <div className="grid grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
                       <div className="space-y-1">
                         <label className="eyebrow" style={{ fontSize: '10px' }}>Max Users</label>
                         <input type="number" name="maxParticipants" defaultValue={10} min={2} max={100} className="w-full rounded px-2.5 py-1.5 outline-none" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }} />
@@ -349,8 +438,8 @@ export default function LandingPage() {
                 </div>
               </div>
 
-              <div className="flex-1 flex flex-col">
-                <div className="flex items-center" style={{ borderBottom: '1px solid var(--color-border)', minHeight: 32 }}>
+              <div className="flex-1 min-w-0 flex flex-col">
+                <div className="flex items-center overflow-x-auto" style={{ borderBottom: '1px solid var(--color-border)', minHeight: 32 }}>
                   <div className="flex items-center gap-2 px-3 py-1.5" style={{ background: 'var(--color-surface-raised)', borderRight: '1px solid var(--color-border)', fontSize: '12px', color: 'var(--color-text)' }}>
                     <File size={11} style={{ color: 'var(--color-accent)' }} />
                     index.ts
@@ -360,7 +449,7 @@ export default function LandingPage() {
                     utils.ts
                   </div>
                 </div>
-                <div className="flex-1 p-4 overflow-hidden" style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', lineHeight: 1.7 }}>
+                <div className="flex-1 p-4 overflow-x-auto" style={{ fontFamily: 'var(--font-mono)', fontSize: '13px', lineHeight: 1.7 }}>
                   <div><span style={{ color: '#c792ea' }}>import</span> <span style={{ color: '#82aaff' }}>{'{ createRoom }'}</span> <span style={{ color: '#c792ea' }}>from</span> <span style={{ color: '#c3e88d' }}>'./server'</span></div>
                   <div><span style={{ color: '#c792ea' }}>import</span> <span style={{ color: '#82aaff' }}>{'{ broadcast }'}</span> <span style={{ color: '#c792ea' }}>from</span> <span style={{ color: '#c3e88d' }}>'./ws'</span></div>
                   <div style={{ height: 8 }} />

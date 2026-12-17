@@ -1,0 +1,265 @@
+import { v4 as uuidv4 } from 'uuid'
+import { getDb } from './index.js'
+
+export function createGradeChangeRequest({ roomId, targetType, submissionId, requestedScore, reason, requestedBy }) {
+  const db = getDb()
+  if (!['exam', 'assignment'].includes(targetType)) throw new Error('Invalid targetType')
+  if (!reason || !String(reason).trim()) throw new Error('Justification reason is required')
+
+  let studentUsername = ''
+  let currentScore = 0
+  let maxScore = 100
+
+  if (targetType === 'exam') {
+    const sub = db.prepare('SELECT * FROM exam_submissions WHERE id = ? AND room_id = ?').get(submissionId, roomId)
+    if (!sub) throw new Error('Exam submission not found')
+    studentUsername = sub.username
+    currentScore = sub.score ?? 0
+    maxScore = sub.max_score ?? 100
+  } else {
+    const sub = db.prepare('SELECT * FROM assignment_submissions WHERE id = ? AND room_id = ?').get(submissionId, roomId)
+    if (!sub) throw new Error('Assignment submission not found')
+    studentUsername = sub.username
+    currentScore = sub.score ?? 0
+    maxScore = sub.max_points ?? 100
+  }
+
+  const safeRequested = Math.max(0, Math.min(maxScore, parseInt(requestedScore, 10) || 0))
+  const id = uuidv4()
+  db.prepare(`
+    INSERT INTO grade_change_requests (id, room_id, target_type, submission_id, student_username, current_score, requested_score, max_score, reason, requested_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(id, roomId, targetType, submissionId, studentUsername, currentScore, safeRequested, maxScore, String(reason).trim().slice(0, 1000), requestedBy)
+
+  return db.prepare(`SELECT *, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as created_at_iso FROM grade_change_requests WHERE id = ?`).get(id)
+}
+
+export function overrideGradeAsAdmin({ roomId, targetType, submissionId, newScore, reason, adminUsername }) {
+  const db = getDb()
+  if (!reason || !String(reason).trim()) throw new Error('Audit reason is required')
+
+  let studentUsername = ''
+  let oldScore = 0
+  let maxScore = 100
+
+  const tx = db.transaction(() => {
+    if (targetType === 'exam') {
+      const sub = db.prepare('SELECT * FROM exam_submissions WHERE id = ? AND room_id = ?').get(submissionId, roomId)
+      if (!sub) throw new Error('Exam submission not found')
+      studentUsername = sub.username
+      oldScore = sub.score ?? 0
+      maxScore = sub.max_score ?? 100
+      const clamped = Math.max(0, Math.min(maxScore, parseInt(newScore, 10) || 0))
+      db.prepare('UPDATE exam_submissions SET score = ? WHERE id = ?').run(clamped, submissionId)
+      logAudit(db, { roomId, targetType, submissionId, studentUsername, oldScore, newScore: clamped, actorUsername: adminUsername, actorRole: 'admin', reason })
+      return clamped
+    } else {
+      const sub = db.prepare('SELECT * FROM assignment_submissions WHERE id = ? AND room_id = ?').get(submissionId, roomId)
+      if (!sub) throw new Error('Assignment submission not found')
+      studentUsername = sub.username
+      oldScore = sub.score ?? 0
+      maxScore = sub.max_points ?? 100
+      const clamped = Math.max(0, Math.min(maxScore, parseInt(newScore, 10) || 0))
+      db.prepare(`UPDATE assignment_submissions SET score = ?, status = 'graded', graded_by = ?, graded_at = CURRENT_TIMESTAMP WHERE id = ?`).run(clamped, `${adminUsername} (Admin Override)`, submissionId)
+      logAudit(db, { roomId, targetType, submissionId, studentUsername, oldScore, newScore: clamped, actorUsername: adminUsername, actorRole: 'admin', reason })
+      return clamped
+    }
+  })
+
+  const finalScore = tx()
+  return { submissionId, finalScore }
+}
+
+export function resolveGradeChangeRequest({ requestId, approve, resolutionNote, adminUsername }) {
+  const db = getDb()
+  const reqRow = db.prepare('SELECT * FROM grade_change_requests WHERE id = ?').get(requestId)
+  if (!reqRow) throw new Error('Request not found')
+  if (reqRow.status !== 'pending') throw new Error('Request already resolved')
+
+  const tx = db.transaction(() => {
+    if (approve) {
+      overrideGradeAsAdmin({
+        roomId: reqRow.room_id,
+        targetType: reqRow.target_type,
+        submissionId: reqRow.submission_id,
+        newScore: reqRow.requested_score,
+        reason: `Approved teacher request (${reqRow.requested_by}): ${reqRow.reason}${resolutionNote ? ` — ${resolutionNote}` : ''}`,
+        adminUsername,
+      })
+    }
+    db.prepare(`
+      UPDATE grade_change_requests
+      SET status = ?, resolved_by = ?, resolution_note = ?, resolved_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(approve ? 'approved' : 'rejected', adminUsername, String(resolutionNote || '').slice(0, 500), requestId)
+  })
+  tx()
+  return db.prepare('SELECT * FROM grade_change_requests WHERE id = ?').get(requestId)
+}
+
+function logAudit(db, entry) {
+  db.prepare(`
+    INSERT INTO grade_audit_logs (room_id, target_type, submission_id, student_username, old_score, new_score, actor_username, actor_role, reason)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(entry.roomId, entry.targetType, entry.submissionId, entry.studentUsername, entry.oldScore, entry.newScore, entry.actorUsername, entry.actorRole, String(entry.reason).slice(0, 1000))
+}
+
+export function getAdminDashboardOverview() {
+  const db = getDb()
+  const stats = {
+    totalUsers: db.prepare('SELECT COUNT(*) as c FROM users').get().c,
+    teachers: db.prepare(`SELECT COUNT(*) as c FROM users WHERE role = 'teacher'`).get().c,
+    students: db.prepare(`SELECT COUNT(*) as c FROM users WHERE role = 'student'`).get().c,
+    totalRooms: db.prepare('SELECT COUNT(*) as c FROM rooms').get().c,
+    examSubmissions: db.prepare('SELECT COUNT(*) as c FROM exam_submissions').get().c,
+    assignmentSubmissions: db.prepare('SELECT COUNT(*) as c FROM assignment_submissions').get().c,
+    proctorAlerts: db.prepare('SELECT COUNT(*) as c FROM exam_proctor_events').get().c,
+    pendingGradeRequests: db.prepare(`SELECT COUNT(*) as c FROM grade_change_requests WHERE status = 'pending'`).get().c,
+    studyGroups: db.prepare('SELECT COUNT(*) as c FROM study_groups').get().c,
+  }
+
+  const rooms = db.prepare(`
+    SELECT r.id, r.name, r.mode, r.max_participants, r.public_embed,
+           CASE WHEN r.password_hash IS NOT NULL THEN 1 ELSE 0 END as has_password,
+           strftime('%Y-%m-%dT%H:%M:%SZ', r.created_at) as created_at,
+           strftime('%Y-%m-%dT%H:%M:%SZ', r.last_active) as last_active,
+           (SELECT COUNT(*) FROM room_participants WHERE room_id = r.id) as participant_count,
+           (SELECT username FROM room_participants WHERE room_id = r.id AND role = 'host' LIMIT 1) as host_username
+    FROM rooms r
+    ORDER BY r.last_active DESC
+    LIMIT 100
+  `).all()
+
+  const examMarks = db.prepare(`
+    SELECT s.id, s.room_id, s.username as student_username, s.score, s.max_score, s.passed_tests, s.total_tests,
+           q.title as item_title, q.type as item_type,
+           strftime('%Y-%m-%dT%H:%M:%SZ', s.submitted_at) as submitted_at
+    FROM exam_submissions s
+    JOIN exam_questions q ON s.question_id = q.id
+    ORDER BY s.submitted_at DESC
+    LIMIT 150
+  `).all()
+
+  const assignmentMarks = db.prepare(`
+    SELECT s.id, s.room_id, s.username as student_username, s.score, s.max_points as max_score, s.status, s.feedback, s.graded_by,
+           a.title as item_title,
+           strftime('%Y-%m-%dT%H:%M:%SZ', s.submitted_at) as submitted_at
+    FROM assignment_submissions s
+    JOIN assignments a ON s.assignment_id = a.id
+    ORDER BY s.submitted_at DESC
+    LIMIT 150
+  `).all()
+
+  const gradeRequests = db.prepare(`
+    SELECT *, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as created_at_iso,
+           strftime('%Y-%m-%dT%H:%M:%SZ', resolved_at) as resolved_at_iso
+    FROM grade_change_requests
+    ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, created_at DESC
+    LIMIT 100
+  `).all()
+
+  const auditLogs = db.prepare(`
+    SELECT *, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as created_at_iso
+    FROM grade_audit_logs
+    ORDER BY id DESC
+    LIMIT 100
+  `).all()
+
+  return { stats, rooms, examMarks, assignmentMarks, gradeRequests, auditLogs }
+}
+
+export function getTeacherDashboardOverview(username) {
+  const db = getDb()
+  const rooms = db.prepare(`
+    SELECT r.id, r.name, r.mode,
+           strftime('%Y-%m-%dT%H:%M:%SZ', r.last_active) as last_active,
+           (SELECT COUNT(*) FROM room_participants WHERE room_id = r.id) as participant_count,
+           (SELECT COUNT(*) FROM exam_submissions WHERE room_id = r.id) as exam_sub_count,
+           (SELECT COUNT(*) FROM assignment_submissions WHERE room_id = r.id) as assign_sub_count,
+           (SELECT COUNT(*) FROM exam_proctor_events WHERE room_id = r.id) as proctor_count
+    FROM rooms r
+    JOIN room_participants rp ON rp.room_id = r.id
+    WHERE rp.username = ? AND rp.role = 'host'
+    ORDER BY r.last_active DESC
+  `).all(username)
+
+  const examMarks = db.prepare(`
+    SELECT s.id, s.room_id, s.username as student_username, s.score, s.max_score, s.passed_tests, s.total_tests,
+           q.title as item_title, q.type as item_type,
+           strftime('%Y-%m-%dT%H:%M:%SZ', s.submitted_at) as submitted_at
+    FROM exam_submissions s
+    JOIN exam_questions q ON s.question_id = q.id
+    JOIN room_participants rp ON rp.room_id = s.room_id
+    WHERE rp.username = ? AND rp.role = 'host'
+    ORDER BY s.submitted_at DESC
+    LIMIT 100
+  `).all(username)
+
+  const assignmentMarks = db.prepare(`
+    SELECT s.id, s.room_id, s.username as student_username, s.score, s.max_points as max_score, s.status, s.feedback, s.graded_by,
+           a.title as item_title,
+           strftime('%Y-%m-%dT%H:%M:%SZ', s.submitted_at) as submitted_at
+    FROM assignment_submissions s
+    JOIN assignments a ON s.assignment_id = a.id
+    JOIN room_participants rp ON rp.room_id = s.room_id
+    WHERE rp.username = ? AND rp.role = 'host'
+    ORDER BY s.submitted_at DESC
+    LIMIT 100
+  `).all(username)
+
+  const gradeRequests = db.prepare(`
+    SELECT *, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as created_at_iso
+    FROM grade_change_requests
+    WHERE requested_by = ?
+    ORDER BY created_at DESC
+    LIMIT 50
+  `).all(username)
+
+  return { rooms, examMarks, assignmentMarks, gradeRequests }
+}
+
+export function getStudentDashboardOverview(username) {
+  const db = getDb()
+  const rooms = db.prepare(`
+    SELECT r.id, r.name, r.mode, rp.role,
+           strftime('%Y-%m-%dT%H:%M:%SZ', rp.last_joined) as last_joined,
+           strftime('%Y-%m-%dT%H:%M:%SZ', r.last_active) as last_active
+    FROM room_participants rp
+    JOIN rooms r ON rp.room_id = r.id
+    WHERE rp.username = ?
+    ORDER BY rp.last_joined DESC
+  `).all(username)
+
+  const examMarks = db.prepare(`
+    SELECT s.id, s.room_id, s.score, s.max_score, s.passed_tests, s.total_tests,
+           q.title as item_title, q.type as item_type, e.title as exam_title,
+           strftime('%Y-%m-%dT%H:%M:%SZ', s.submitted_at) as submitted_at
+    FROM exam_submissions s
+    JOIN exam_questions q ON s.question_id = q.id
+    LEFT JOIN exams e ON e.room_id = s.room_id
+    WHERE s.username = ?
+    ORDER BY s.submitted_at DESC
+  `).all(username)
+
+  const assignmentMarks = db.prepare(`
+    SELECT s.id, s.room_id, s.score, s.max_points as max_score, s.status, s.feedback,
+           a.title as item_title, a.due_at,
+           strftime('%Y-%m-%dT%H:%M:%SZ', s.submitted_at) as submitted_at
+    FROM assignment_submissions s
+    JOIN assignments a ON s.assignment_id = a.id
+    WHERE s.username = ?
+    ORDER BY s.submitted_at DESC
+  `).all(username)
+
+  const availableAssignments = db.prepare(`
+    SELECT a.id, a.room_id, a.title, a.max_points, a.due_at, a.language,
+           r.name as room_name
+    FROM assignments a
+    JOIN room_participants rp ON rp.room_id = a.room_id
+    JOIN rooms r ON r.id = a.room_id
+    WHERE rp.username = ?
+    ORDER BY a.created_at DESC
+  `).all(username)
+
+  return { rooms, examMarks, assignmentMarks, availableAssignments }
+}

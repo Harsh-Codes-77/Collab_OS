@@ -69,7 +69,7 @@ export default function TabBar({ onToggleSidebar }) {
       }}
     >
       <button
-        className="md:hidden p-2 ml-1 cursor-pointer shrink-0"
+        className="lg:hidden p-2 ml-1 cursor-pointer shrink-0"
         style={{ color: 'var(--color-text-3)', background: 'none', border: 'none' }}
         onClick={onToggleSidebar}
         aria-label="Toggle sidebar"
