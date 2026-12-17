@@ -9,18 +9,26 @@ import {
 } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
+
 export default function StudentPanel() {
   const navigate = useNavigate()
   const { user, loading, logout, authFetch } = useAuth()
   const { addToast } = useToast()
   const [data, setData] = useState({ rooms: [], examMarks: [], assignmentMarks: [], availableAssignments: [], groups: [] })
   const [roomInput, setRoomInput] = useState('')
+  const [roomPasswordInput, setRoomPasswordInput] = useState('')
+  const [joiningRoom, setJoiningRoom] = useState(false)
   const [fetching, setFetching] = useState(true)
 
   useEffect(() => {
     if (loading) return
     if (!user) {
       navigate('/login?portal=student')
+      return
+    }
+    if (user.role !== 'student') {
+      setFetching(false)
       return
     }
     authFetch('/api/student/overview')
@@ -31,14 +39,61 @@ export default function StudentPanel() {
 
   if (loading || !user) return null
 
-  const joinRoom = (e) => {
+  if (user.role !== 'student') {
+    return (
+      <div className="min-h-screen flex items-center justify-center p-6" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
+        <div className="max-w-md w-full rounded-lg p-6 space-y-4 text-center" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+          <div className="text-base font-semibold">Signed in as {user.role} ({user.username})</div>
+          <p className="text-xs leading-relaxed" style={{ color: 'var(--color-text-3)' }}>
+            Sessions are shared across tabs in the same browser. Sign out and sign in with a Student account (or use an Incognito window) to join as a student with student restrictions.
+          </p>
+          <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+            <button
+              type="button"
+              onClick={() => navigate(user.role === 'admin' ? '/admin' : '/teacher')}
+              className="px-3.5 py-2 rounded-md text-xs font-semibold cursor-pointer border-none"
+              style={{ background: 'var(--color-accent)', color: '#0a0a0a' }}
+            >
+              Open {user.role} Panel
+            </button>
+            <button
+              type="button"
+              onClick={async () => { await logout(); navigate('/login?portal=student') }}
+              className="px-3.5 py-2 rounded-md text-xs font-medium cursor-pointer bg-transparent"
+              style={{ border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+            >
+              Sign Out &amp; Switch to Student
+            </button>
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const joinRoom = async (e) => {
     e.preventDefault()
     const parsed = parseRoomInput(roomInput)
     if (!parsed.valid) {
       addToast('Enter a valid Room ID or paste a CollabOS invite link', 'error')
       return
     }
-    navigate(`/room/${encodeURIComponent(parsed.roomId)}?username=${encodeURIComponent(user.username)}`)
+    setJoiningRoom(true)
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(parsed.roomId)}`)
+      if (!res.ok) {
+        addToast(`Room "${parsed.roomId}" not found. Enter the Room ID or invite link from your teacher (not the password).`, 'error')
+        return
+      }
+      const pw = roomPasswordInput.trim()
+      if (pw) {
+        sessionStorage.setItem(`collabos-pw-${parsed.roomId}`, pw)
+      }
+      navigate(`/room/${encodeURIComponent(parsed.roomId)}?username=${encodeURIComponent(user.username)}`)
+    } catch {
+      addToast('Unable to verify room. Please try again.', 'error')
+    } finally {
+      setJoiningRoom(false)
+    }
   }
 
   return (
@@ -75,11 +130,19 @@ export default function StudentPanel() {
               value={roomInput}
               onChange={e => setRoomInput(e.target.value)}
               placeholder="Room ID or invite URL..."
-              className="flex-1 sm:w-56 min-w-0 px-3 py-2 rounded-md outline-none text-xs font-mono"
+              className="flex-1 sm:w-52 min-w-0 px-3 py-2 rounded-md outline-none text-xs font-mono"
               style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
             />
-            <button type="submit" className="px-4 py-2 rounded-md cursor-pointer border-none font-semibold text-xs flex items-center justify-center gap-1.5 shrink-0" style={{ background: 'var(--color-accent)', color: '#0a0a0a' }}>
-              Join <ArrowRight size={13} />
+            <input
+              type="password"
+              value={roomPasswordInput}
+              onChange={e => setRoomPasswordInput(e.target.value)}
+              placeholder="Password (optional)"
+              className="flex-1 sm:w-36 min-w-0 px-3 py-2 rounded-md outline-none text-xs"
+              style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+            />
+            <button type="submit" disabled={joiningRoom} className="px-4 py-2 rounded-md cursor-pointer border-none font-semibold text-xs flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-60" style={{ background: 'var(--color-accent)', color: '#0a0a0a' }}>
+              {joiningRoom ? 'Checking...' : 'Join'} <ArrowRight size={13} />
             </button>
           </div>
         </form>

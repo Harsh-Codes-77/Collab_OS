@@ -165,13 +165,14 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
         if (res.status === 404) {
           if (!cancelled) {
             setPasswordRequired(false)
-            setAuthReady(true)
+            setAuthReady(false)
+            setRoomError('Room not found. Enter the Room ID or invite link from your host (not the room password).')
           }
           return
         }
         const data = await res.json()
         if (!cancelled) {
-          if (data.mode && !initialModeFromUrl) {
+          if (data.mode) {
             setRoomModeState(data.mode)
             setModeConfig(ROOM_MODES[data.mode] || ROOM_MODES.pairing)
           }

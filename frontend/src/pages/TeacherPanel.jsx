@@ -5,7 +5,7 @@ import { useToast } from '../components/Toast'
 import { getSessionToken } from '../utils/helpers'
 import {
   GraduationCap, LogOut, Plus, Lock, ArrowRight, ShieldAlert,
-  Users, Send, CheckCircle2, Clock, Video, BookOpen
+  Users, Send, CheckCircle2, Clock, Video, BookOpen, Copy
 } from 'lucide-react'
 
 export default function TeacherPanel() {
@@ -160,19 +160,33 @@ export default function TeacherPanel() {
               ) : (
                 <div className="space-y-2 max-h-80 overflow-y-auto">
                   {data.rooms.map(r => (
-                    <div key={r.id} onClick={() => navigate(`/room/${encodeURIComponent(r.id)}?username=${encodeURIComponent(user.username)}`)} className="p-3 rounded-md flex items-center justify-between cursor-pointer hover:bg-white/[0.02]" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
-                      <div>
-                        <div className="flex items-center gap-2">
+                    <div key={r.id} onClick={() => navigate(`/room/${encodeURIComponent(r.id)}?username=${encodeURIComponent(user.username)}`)} className="p-3 rounded-md flex items-center justify-between gap-2 cursor-pointer hover:bg-white/[0.02]" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
                           <span className="text-xs font-semibold">{r.name}</span>
                           <span className="pill uppercase" style={{ fontSize: '9px' }}>{r.mode}</span>
                         </div>
-                        <div className="text-[11px] flex items-center gap-3 mt-1" style={{ color: 'var(--color-text-3)' }}>
+                        <div className="text-[11px] flex items-center gap-2.5 flex-wrap mt-1" style={{ color: 'var(--color-text-3)' }}>
+                          <span className="font-mono" style={{ color: 'var(--color-accent)' }}>ID: {r.id}</span>
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation()
+                              navigator.clipboard?.writeText(r.id)
+                              addToast(`Copied Room ID: ${r.id}`, 'success')
+                            }}
+                            className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] cursor-pointer bg-transparent"
+                            style={{ border: '1px solid var(--color-border)', color: 'var(--color-text-3)' }}
+                            title="Copy Room ID for students"
+                          >
+                            <Copy size={9} /> Copy ID
+                          </button>
                           <span className="flex items-center gap-1"><Users size={10} /> {r.participant_count}</span>
                           <span>Exam subs: {r.exam_sub_count}</span>
                           {r.proctor_count > 0 && <span className="flex items-center gap-1" style={{ color: 'var(--color-error)' }}><ShieldAlert size={10} /> {r.proctor_count}</span>}
                         </div>
                       </div>
-                      <ArrowRight size={14} style={{ color: 'var(--color-accent)' }} />
+                      <ArrowRight size={14} className="shrink-0" style={{ color: 'var(--color-accent)' }} />
                     </div>
                   ))}
                 </div>

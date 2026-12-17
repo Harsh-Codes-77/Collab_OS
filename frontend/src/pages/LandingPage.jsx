@@ -108,8 +108,20 @@ export default function LandingPage() {
         setFormError('Room ID can only contain letters, numbers, hyphens, and underscores (or a valid invite URL).')
         return
       }
-      if (password) sessionStorage.setItem(`collabos-pw-${parsed.roomId}`, password)
-      navigate(`/room/${encodeURIComponent(parsed.roomId)}?username=${encodeURIComponent(username)}`)
+      setCreating(true)
+      try {
+        const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(parsed.roomId)}`)
+        if (!res.ok) {
+          setFormError(`Room "${parsed.roomId}" was not found. Enter a valid Room ID or leave Room ID blank to create a new room.`)
+          return
+        }
+        if (password) sessionStorage.setItem(`collabos-pw-${parsed.roomId}`, password)
+        navigate(`/room/${encodeURIComponent(parsed.roomId)}?username=${encodeURIComponent(username)}`)
+      } catch {
+        setFormError('Unable to reach server to verify room.')
+      } finally {
+        setCreating(false)
+      }
       return
     }
 
