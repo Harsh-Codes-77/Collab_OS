@@ -83,7 +83,7 @@ export function AuthProvider({ children }) {
 
   const logout = useCallback(async () => {
     try {
-      const csrf = csrfToken || getCsrfToken()
+      const csrf = getCsrfToken() || csrfToken
       await fetch(`${BACKEND_URL}/api/auth/logout`, {
         method: 'POST',
         credentials: 'include',
@@ -97,8 +97,18 @@ export function AuthProvider({ children }) {
   }, [csrfToken, persistUser])
 
   const authFetch = useCallback(async (path, opts = {}) => {
-    const csrf = csrfToken || getCsrfToken()
     const method = (opts.method || 'GET').toUpperCase()
+    let csrf = getCsrfToken() || csrfToken
+    if (method !== 'GET' && !csrf) {
+      try {
+        const csrfRes = await fetch(`${BACKEND_URL}/api/auth/csrf`, { credentials: 'include' })
+        const csrfData = await csrfRes.json().catch(() => ({}))
+        csrf = getCsrfToken() || csrfData.csrfToken || ''
+        if (csrf) setCsrfToken(csrf)
+      } catch (err) {
+        void err
+      }
+    }
     const headers = {
       ...(opts.body instanceof FormData ? {} : { 'Content-Type': 'application/json' }),
       ...(csrf && method !== 'GET' ? { 'X-CSRF-Token': csrf } : {}),
