@@ -16,12 +16,13 @@ const testCaseSchema = z.object({
 export const SOCKET_SCHEMAS = {
   'join-room': z.object({
     roomId: z.string().min(1).max(100),
-    username: z.string().min(1).max(50),
+    username: z.string().min(1).max(50).optional(),
     password: z.string().max(200).optional(),
     color: z.string().max(32).optional(),
     sessionToken: optIdStr,
     initialMode: z.string().max(32).optional(),
     authToken: z.string().max(4096).nullable().optional(),
+    guestToken: z.string().max(4096).nullable().optional(),
     clientId: z.union([z.number(), z.string().max(128)]).nullable().optional(),
   }),
 

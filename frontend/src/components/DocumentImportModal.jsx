@@ -1,12 +1,13 @@
 import { useState, useEffect, useRef } from 'react'
 import { useRoom } from '../context/RoomContext'
 import { useToast } from './Toast'
+import { authHeaders } from '../utils/helpers'
 import { Upload, FileText, Sparkles, X, Check, Trash2, Loader2, Code, ListChecks } from 'lucide-react'
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 export default function DocumentImportModal({ isOpen, onClose, initialText = '', initialFilename = '' }) {
-  const { roomId, sessionToken, mainSocket, isHost } = useRoom()
+  const { roomId, mainSocket, isHost } = useRoom()
   const { addToast } = useToast()
   const fileInputRef = useRef(null)
 
@@ -22,12 +23,10 @@ export default function DocumentImportModal({ isOpen, onClose, initialText = '',
     if (!textToExtract.trim()) return
     setExtracting(true)
     try {
-      const headers = { 'Content-Type': 'application/json' }
-      const authTok = localStorage.getItem('collabos-auth-token')
-      if (authTok) headers.Authorization = `Bearer ${authTok}`
       const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/extract-document`, {
         method: 'POST',
-        headers,
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
         body: JSON.stringify({ text: textToExtract, filename: name }),
       })
       const data = await res.json()
@@ -66,10 +65,10 @@ export default function DocumentImportModal({ isOpen, onClose, initialText = '',
     try {
       const fd = new FormData()
       fd.append('file', file)
-      const authTok = localStorage.getItem('collabos-auth-token')
       const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/extract-document`, {
         method: 'POST',
-        headers: authTok ? { Authorization: `Bearer ${authTok}` } : undefined,
+        credentials: 'include',
+        headers: authHeaders(),
         body: fd,
       })
       const data = await res.json()
@@ -94,13 +93,11 @@ export default function DocumentImportModal({ isOpen, onClose, initialText = '',
     }
     setImporting(true)
     try {
-      const headers = { 'Content-Type': 'application/json' }
-      const authTok = localStorage.getItem('collabos-auth-token')
-      if (authTok) headers.Authorization = `Bearer ${authTok}`
       const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/exam/import-questions`, {
         method: 'POST',
-        headers,
-        body: JSON.stringify({ sessionToken, questions: selected }),
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ questions: selected }),
       })
       const data = await res.json()
       if (!res.ok) throw new Error(data.error || 'Import failed')

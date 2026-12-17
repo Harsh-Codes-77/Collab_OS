@@ -10,8 +10,8 @@ export function upsertRoom(id, data = {}) {
   }
 
   const stmt = db.prepare(`
-    INSERT INTO rooms (id, name, password_hash, max_participants, default_language, host_session_id, mode, public_embed, settings)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO rooms (id, name, password_hash, max_participants, default_language, host_session_id, owner_user_id, mode, public_embed, settings)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   stmt.run(
     id,
@@ -20,6 +20,7 @@ export function upsertRoom(id, data = {}) {
     data.max_participants || 10,
     data.default_language || 'javascript',
     data.host_session_id || null,
+    data.owner_user_id || null,
     data.mode || 'pairing',
     data.public_embed ? 1 : 0,
     JSON.stringify(data.settings || {})
@@ -52,6 +53,7 @@ export function updateRoom(id, data) {
   if (data.max_participants !== undefined) { fields.push('max_participants = ?'); values.push(data.max_participants) }
   if (data.default_language !== undefined) { fields.push('default_language = ?'); values.push(data.default_language) }
   if (data.host_session_id !== undefined) { fields.push('host_session_id = ?'); values.push(data.host_session_id) }
+  if (data.owner_user_id !== undefined) { fields.push('owner_user_id = ?'); values.push(data.owner_user_id) }
   if (data.mode !== undefined) { fields.push('mode = ?'); values.push(data.mode) }
   if (data.public_embed !== undefined) { fields.push('public_embed = ?'); values.push(data.public_embed ? 1 : 0) }
   if (data.settings !== undefined) { fields.push('settings = ?'); values.push(JSON.stringify(data.settings)) }
@@ -73,43 +75,46 @@ export function cleanupExpiredRooms(daysInactive = 30) {
   return result.changes
 }
 
-export function upsertRoomParticipant(roomId, username, role = 'participant', sessionToken = null) {
+export function upsertRoomParticipant(roomId, userId, username, role = 'participant') {
   const db = getDb()
-  const stmt = db.prepare(`
-    INSERT INTO room_participants (room_id, username, role, session_token, last_joined)
+  if (!userId) return
+  const existing = db.prepare('SELECT room_id, role FROM room_participants WHERE room_id = ? AND user_id = ?').get(roomId, userId)
+  if (existing) {
+    const nextRole = role === 'host' ? 'host' : existing.role
+    db.prepare(`
+      UPDATE room_participants
+      SET username = ?, role = ?, last_joined = CURRENT_TIMESTAMP
+      WHERE room_id = ? AND user_id = ?
+    `).run(username, nextRole, roomId, userId)
+    return
+  }
+
+  db.prepare(`
+    INSERT INTO room_participants (room_id, username, user_id, role, last_joined)
     VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
     ON CONFLICT(room_id, username) DO UPDATE SET
+      user_id = excluded.user_id,
       role = (CASE WHEN excluded.role = 'host' THEN 'host' ELSE room_participants.role END),
-      session_token = COALESCE(excluded.session_token, room_participants.session_token),
       last_joined = CURRENT_TIMESTAMP
-  `)
-  stmt.run(roomId, username, role, sessionToken)
+  `).run(roomId, username, userId, role)
 }
 
-export function transferRoomHost(roomId, newHostUsername, newHostSessionToken = null) {
+export function transferRoomHost(roomId, newHostUserId, newHostUsername) {
   const db = getDb()
   const tx = db.transaction(() => {
     db.prepare(`UPDATE room_participants SET role = 'participant' WHERE room_id = ? AND role = 'host'`).run(roomId)
-    db.prepare(`
-      INSERT INTO room_participants (room_id, username, role, session_token, last_joined)
-      VALUES (?, ?, 'host', ?, CURRENT_TIMESTAMP)
-      ON CONFLICT(room_id, username) DO UPDATE SET
-        role = 'host',
-        session_token = COALESCE(excluded.session_token, room_participants.session_token)
-    `).run(roomId, newHostUsername, newHostSessionToken)
-    if (newHostSessionToken) {
-      db.prepare(`UPDATE rooms SET host_session_id = ? WHERE id = ?`).run(newHostSessionToken, roomId)
-    }
+    upsertRoomParticipant(roomId, newHostUserId, newHostUsername, 'host')
+    db.prepare(`UPDATE rooms SET owner_user_id = ? WHERE id = ?`).run(newHostUserId, roomId)
   })
   tx()
 }
 
-export function removeRoomParticipant(roomId, username) {
+export function removeRoomParticipant(roomId, userIdOrUsername) {
   const db = getDb()
-  db.prepare('DELETE FROM room_participants WHERE room_id = ? AND username = ?').run(roomId, username)
+  db.prepare('DELETE FROM room_participants WHERE room_id = ? AND (user_id = ? OR username = ?)').run(roomId, userIdOrUsername, userIdOrUsername)
 }
 
-export function getUserSessions(username) {
+export function getUserSessions(userId) {
   const db = getDb()
   const stmt = db.prepare(`
     SELECT rp.room_id as id, r.name,
@@ -117,33 +122,56 @@ export function getUserSessions(username) {
            CASE WHEN r.password_hash IS NOT NULL THEN 1 ELSE 0 END as has_password,
            strftime('%Y-%m-%dT%H:%M:%SZ', r.created_at) as created_at,
            strftime('%Y-%m-%dT%H:%M:%SZ', r.last_active) as last_active,
-           rp.role,
+           CASE WHEN r.owner_user_id = ? THEN 'host' ELSE rp.role END as role,
            strftime('%Y-%m-%dT%H:%M:%SZ', rp.last_joined) as last_joined,
-           (SELECT COUNT(DISTINCT username) FROM room_participants WHERE room_id = r.id) as participant_count
+           (SELECT COUNT(DISTINCT COALESCE(user_id, username)) FROM room_participants WHERE room_id = r.id) as participant_count
     FROM room_participants rp
     JOIN rooms r ON rp.room_id = r.id
-    WHERE rp.username = ?
+    WHERE rp.user_id = ?
     ORDER BY rp.last_joined DESC
   `)
-  return stmt.all(username)
+  return stmt.all(userId, userId)
 }
 
 export function getRoomHost(roomId) {
   const db = getDb()
-  const room = db.prepare('SELECT host_session_id FROM rooms WHERE id = ?').get(roomId)
-  const participant = db.prepare(`SELECT username, session_token FROM room_participants WHERE room_id = ? AND role = 'host'`).get(roomId)
-  if (!room && !participant) return null
+  const room = db.prepare('SELECT owner_user_id FROM rooms WHERE id = ?').get(roomId)
+  if (!room) return null
+  const participant = room.owner_user_id
+    ? db.prepare(`SELECT username, user_id FROM room_participants WHERE room_id = ? AND user_id = ?`).get(roomId, room.owner_user_id)
+    : db.prepare(`SELECT username, user_id FROM room_participants WHERE room_id = ? AND role = 'host'`).get(roomId)
+  const ownerUser = room.owner_user_id
+    ? db.prepare(`SELECT username FROM users WHERE id = ?`).get(room.owner_user_id)
+    : null
   return {
-    username: participant?.username || null,
-    host_session_id: room?.host_session_id || participant?.session_token || null,
+    owner_user_id: room.owner_user_id || participant?.user_id || null,
+    username: ownerUser?.username || participant?.username || null,
   }
 }
 
-export function claimRoomHost(roomId, username, sessionToken) {
+export function claimRoomHost(roomId, ownerUserId, username) {
   const db = getDb()
   const tx = db.transaction(() => {
-    db.prepare(`UPDATE rooms SET host_session_id = ? WHERE id = ?`).run(sessionToken || null, roomId)
-    upsertRoomParticipant(roomId, username, 'host', sessionToken)
+    db.prepare(`UPDATE rooms SET owner_user_id = ? WHERE id = ?`).run(ownerUserId || null, roomId)
+    if (ownerUserId && username) {
+      upsertRoomParticipant(roomId, ownerUserId, username, 'host')
+    }
   })
   tx()
+}
+
+export function addRoomBan(roomId, userId, bannedBy = null) {
+  if (!roomId || !userId) return
+  const db = getDb()
+  db.prepare(`
+    INSERT OR IGNORE INTO room_bans (room_id, user_id, banned_by)
+    VALUES (?, ?, ?)
+  `).run(roomId, userId, bannedBy)
+}
+
+export function isUserBanned(roomId, userId) {
+  if (!roomId || !userId) return false
+  const db = getDb()
+  const row = db.prepare('SELECT 1 FROM room_bans WHERE room_id = ? AND user_id = ? LIMIT 1').get(roomId, userId)
+  return !!row
 }

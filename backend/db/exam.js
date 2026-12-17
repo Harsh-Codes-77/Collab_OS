@@ -11,7 +11,7 @@ export function ensureExam(roomId) {
   return exam
 }
 
-export function getExamState(roomId, username = null, isHost = false) {
+export function getExamState(roomId, userId = null, isHost = false) {
   const db = getDb()
   const exam = ensureExam(roomId)
   const rawQuestions = db.prepare('SELECT * FROM exam_questions WHERE room_id = ? ORDER BY order_index ASC, created_at ASC').all(roomId)
@@ -56,19 +56,19 @@ export function getExamState(roomId, username = null, isHost = false) {
     remainingMs = 0
   }
 
-  const mySubmissions = username ? db.prepare(`
-    SELECT id, question_id, answer_code, language, selected_option, score, max_score, passed_tests, total_tests, test_results,
+  const mySubmissions = userId ? db.prepare(`
+    SELECT id, question_id, user_id, answer_code, language, selected_option, score, max_score, passed_tests, total_tests, test_results,
            strftime('%Y-%m-%dT%H:%M:%SZ', submitted_at) as submitted_at
     FROM exam_submissions
-    WHERE room_id = ? AND username = ?
-  `).all(roomId, username).map(s => ({
+    WHERE room_id = ? AND user_id = ?
+  `).all(roomId, userId).map(s => ({
     ...s,
     testResults: safeParseJson(s.test_results, []),
   })) : []
 
-  const myProctorCount = username ? db.prepare(`
-    SELECT COUNT(*) as count FROM exam_proctor_events WHERE room_id = ? AND username = ?
-  `).get(roomId, username)?.count || 0 : 0
+  const myProctorCount = userId ? db.prepare(`
+    SELECT COUNT(*) as count FROM exam_proctor_events WHERE room_id = ? AND user_id = ?
+  `).get(roomId, userId)?.count || 0 : 0
 
   return {
     exam: {
@@ -185,25 +185,39 @@ export function getRawExamQuestion(roomId, questionId) {
 
 export function saveExamSubmission(sub) {
   const db = getDb()
+  const existing = db.prepare(`
+    SELECT id FROM exam_submissions WHERE room_id = ? AND question_id = ? AND user_id = ?
+  `).get(sub.roomId, sub.questionId, sub.userId)
+
+  if (existing) {
+    db.prepare(`
+      UPDATE exam_submissions
+      SET username = ?, answer_code = ?, language = ?, selected_option = ?, score = ?, max_score = ?, passed_tests = ?, total_tests = ?, test_results = ?, submitted_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(
+      sub.username,
+      sub.answerCode || '',
+      sub.language || 'javascript',
+      sub.selectedOption ?? null,
+      sub.score || 0,
+      sub.maxScore || 0,
+      sub.passedTests || 0,
+      sub.totalTests || 0,
+      JSON.stringify(sub.testResults || []),
+      existing.id
+    )
+    return
+  }
+
   db.prepare(`
-    INSERT INTO exam_submissions (id, room_id, question_id, username, session_token, answer_code, language, selected_option, score, max_score, passed_tests, total_tests, test_results, submitted_at)
+    INSERT INTO exam_submissions (id, room_id, question_id, user_id, username, answer_code, language, selected_option, score, max_score, passed_tests, total_tests, test_results, submitted_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
-    ON CONFLICT(room_id, question_id, username) DO UPDATE SET
-      answer_code = excluded.answer_code,
-      language = excluded.language,
-      selected_option = excluded.selected_option,
-      score = excluded.score,
-      max_score = excluded.max_score,
-      passed_tests = excluded.passed_tests,
-      total_tests = excluded.total_tests,
-      test_results = excluded.test_results,
-      submitted_at = CURRENT_TIMESTAMP
   `).run(
     sub.id,
     sub.roomId,
     sub.questionId,
+    sub.userId,
     sub.username,
-    sub.sessionToken || null,
     sub.answerCode || '',
     sub.language || 'javascript',
     sub.selectedOption ?? null,
@@ -215,13 +229,13 @@ export function saveExamSubmission(sub) {
   )
 }
 
-export function logProctorEvent(roomId, username, eventType, details = '') {
+export function logProctorEvent(roomId, userId, username, eventType, details = '') {
   const db = getDb()
   ensureExam(roomId)
   db.prepare(`
-    INSERT INTO exam_proctor_events (room_id, username, event_type, details)
-    VALUES (?, ?, ?, ?)
-  `).run(roomId, username, eventType, details)
+    INSERT INTO exam_proctor_events (room_id, user_id, username, event_type, details)
+    VALUES (?, ?, ?, ?, ?)
+  `).run(roomId, userId || null, username, eventType, details)
 }
 
 export function getExamDashboardData(roomId) {

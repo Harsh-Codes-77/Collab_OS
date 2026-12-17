@@ -46,6 +46,23 @@ export function escapeCssString(str) {
   return String(str || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, ' ')
 }
 
+export function getCsrfToken() {
+  if (typeof document === 'undefined') return ''
+  const match = document.cookie.match(/(?:^|;\s*)collabos_csrf=([^;]+)/)
+  if (match?.[1]) {
+    try { return decodeURIComponent(match[1]) } catch { return match[1] }
+  }
+  return ''
+}
+
+export function authHeaders(extra = {}) {
+  const csrf = getCsrfToken()
+  return {
+    ...extra,
+    ...(csrf ? { 'X-CSRF-Token': csrf } : {}),
+  }
+}
+
 const EXT_TO_LANGUAGE = {
   js: 'javascript',
   jsx: 'javascript',

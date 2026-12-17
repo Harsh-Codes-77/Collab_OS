@@ -298,7 +298,7 @@ export default function AdminPanel() {
                       <div className="flex items-center gap-2">
                         <span className="text-xs font-semibold">{u.username}</span>
                         <span className="text-[11px]" style={{ color: 'var(--color-text-3)' }}>{u.email}</span>
-                        <span className={`pill ${u.status === 'suspended' ? 'pill--danger' : 'pill--success'}`} style={{ fontSize: '9px' }}>{u.status}</span>
+                        <span className={`pill ${u.status === 'suspended' ? 'pill--danger' : u.status === 'pending' ? 'pill--accent' : 'pill--success'}`} style={{ fontSize: '9px' }}>{u.status}</span>
                       </div>
                     </div>
                     <div className="flex items-center gap-2">
@@ -313,11 +313,11 @@ export default function AdminPanel() {
                         <option value="admin">Admin</option>
                       </select>
                       <button
-                        onClick={() => handleUserUpdate(u.id, { status: u.status === 'suspended' ? 'active' : 'suspended' })}
+                        onClick={() => handleUserUpdate(u.id, { status: u.status === 'active' ? 'suspended' : 'active' })}
                         className="px-2.5 py-1 rounded text-xs cursor-pointer flex items-center gap-1"
-                        style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: u.status === 'suspended' ? 'var(--color-teal)' : '#f0c35a' }}
+                        style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: u.status === 'active' ? '#f0c35a' : 'var(--color-teal)' }}
                       >
-                        {u.status === 'suspended' ? <><CheckCircle2 size={11} /> Activate</> : <><Ban size={11} /> Suspend</>}
+                        {u.status === 'pending' ? <><CheckCircle2 size={11} /> Approve</> : u.status === 'suspended' ? <><CheckCircle2 size={11} /> Activate</> : <><Ban size={11} /> Suspend</>}
                       </button>
                       {u.id !== user.id && (
                         <button onClick={() => handleDeleteUser(u.id, u.username)} className="p-1.5 rounded cursor-pointer bg-transparent border-none" style={{ color: 'var(--color-error)' }}>

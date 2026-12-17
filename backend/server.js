@@ -1,5 +1,7 @@
 import 'dotenv/config'
+import crypto from 'crypto'
 import express from 'express'
+import cookieParser from 'cookie-parser'
 import { createServer } from 'http'
 import { Server } from 'socket.io'
 import { YSocketIO } from 'y-socket.io/dist/server'
@@ -14,7 +16,7 @@ import { getDb, closeDb } from './db/index.js'
 import {
   upsertRoom, getRoom, updateRoomActivity, deleteRoom, cleanupExpiredRooms,
   updateRoom, upsertRoomParticipant, getUserSessions, getRoomHost,
-  claimRoomHost, transferRoomHost, removeRoomParticipant
+  claimRoomHost, transferRoomHost, removeRoomParticipant, addRoomBan, isUserBanned
 } from './db/rooms.js'
 import { saveSnapshot, loadSnapshot } from './db/yjs.js'
 import { saveMessage, loadMessages, saveCheckpoint, loadCheckpoints, loadCheckpointSnapshot } from './db/chat.js'
@@ -33,6 +35,7 @@ import { executeCode, runTestCases } from './execution.js'
 import { extractTextFromFile, extractQuestionsFromText, summarizeNotesText } from './extractor.js'
 import {
   ensureSeedUsers, registerUser, authenticateUser, verifyAuthToken,
+  signGuestToken, verifyGuestToken, revokeToken, revokeUserTokens, isRegisteredUsername,
   getUserById, listAllUsers, updateUserAdmin, deleteUserById, validateProductionConfig
 } from './db/users.js'
 import { safeOn } from './socketValidation.js'
@@ -59,17 +62,82 @@ const DEFAULT_ORIGINS = 'http://localhost:5173,http://127.0.0.1:5173,http://loca
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || DEFAULT_ORIGINS).split(',').map(s => s.trim())
 
 // ── Middleware ──
+app.use(cookieParser())
 app.use(cors({
   origin: (origin, callback) => {
     if (!origin || ALLOWED_ORIGINS.includes(origin) || ALLOWED_ORIGINS.includes('*')) {
       callback(null, true)
     } else {
-      callback(null, true) // Allow local/LAN access for collaborative sharing while preserving credentials control
+      callback(null, true)
     }
   },
+  credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-Guest-Token'],
 }))
 app.use(express.json({ limit: '1mb' }))
+
+function safeEqualStr(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || !a || a.length !== b.length) return false
+  return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'))
+}
+
+function setAuthCookies(res, authToken, csrfToken) {
+  const isProd = process.env.NODE_ENV === 'production'
+  res.cookie('collabos_auth', authToken, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isProd,
+    maxAge: 2 * 60 * 60 * 1000,
+    path: '/',
+  })
+  res.cookie('collabos_csrf', csrfToken, {
+    httpOnly: false,
+    sameSite: 'lax',
+    secure: isProd,
+    maxAge: 2 * 60 * 60 * 1000,
+    path: '/',
+  })
+}
+
+function setGuestCookies(res, guestToken, csrfToken) {
+  const isProd = process.env.NODE_ENV === 'production'
+  res.cookie('collabos_guest', guestToken, {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: isProd,
+    maxAge: 2 * 60 * 60 * 1000,
+    path: '/',
+  })
+  res.cookie('collabos_csrf', csrfToken, {
+    httpOnly: false,
+    sameSite: 'lax',
+    secure: isProd,
+    maxAge: 2 * 60 * 60 * 1000,
+    path: '/',
+  })
+}
+
+function clearAuthCookies(res) {
+  res.clearCookie('collabos_auth', { path: '/' })
+  res.clearCookie('collabos_csrf', { path: '/' })
+}
+
+app.use('/api', (req, res, next) => {
+  if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next()
+  const pathNoQuery = req.originalUrl.split('?')[0]
+  if (['/api/auth/login', '/api/auth/register', '/api/auth/guest'].includes(pathNoQuery)) {
+    return next()
+  }
+  if (req.cookies?.collabos_auth) {
+    const headerCsrf = req.headers['x-csrf-token']
+    const cookieCsrf = req.cookies?.collabos_csrf
+    if (!safeEqualStr(headerCsrf, cookieCsrf)) {
+      return res.status(403).json({ error: 'Invalid or missing CSRF token' })
+    }
+  }
+  next()
+})
 
 const apiLimiter = rateLimit({
   windowMs: 60 * 1000,
@@ -93,7 +161,7 @@ await ensureSeedUsers()
 
 // ── Socket.IO ──
 const io = new Server(httpServer, {
-  cors: { origin: '*', methods: ['GET', 'POST'] },
+  cors: { origin: true, credentials: true, methods: ['GET', 'POST'] },
 })
 
 // ── Room management state ──
@@ -167,17 +235,82 @@ function acquireExecutionSlot(socket) {
   }
 }
 
-function getUserKey(username, sessionToken) {
-  return sessionToken ? `tok:${sessionToken}` : `usr:${username}`
+function parseCookies(cookieHeader) {
+  const out = {}
+  if (!cookieHeader || typeof cookieHeader !== 'string') return out
+  for (const part of cookieHeader.split(';')) {
+    const eq = part.indexOf('=')
+    if (eq > 0) {
+      const k = part.slice(0, eq).trim()
+      const v = part.slice(eq + 1).trim()
+      try { out[k] = decodeURIComponent(v) } catch { out[k] = v }
+    }
+  }
+  return out
+}
+
+function resolveHttpIdentity(req) {
+  const rawBearer = (req?.headers?.authorization || '').startsWith('Bearer ')
+    ? req.headers.authorization.slice(7).trim()
+    : null
+  const authTok = req?.cookies?.collabos_auth || rawBearer
+  if (authTok) {
+    const decoded = verifyAuthToken(authTok)
+    if (decoded?.id) {
+      const fresh = getUserById(decoded.id)
+      if (fresh && fresh.status === 'active') {
+        return { kind: 'user', userId: fresh.id, username: fresh.username, role: fresh.role, user: fresh, token: authTok }
+      }
+      return { kind: 'revoked', status: fresh?.status || 'deleted' }
+    }
+  }
+  const guestTok = req?.cookies?.collabos_guest || req?.headers?.['x-guest-token'] || req?.body?.guestToken || req?.query?.guestToken
+  if (guestTok) {
+    const g = verifyGuestToken(guestTok)
+    if (g && !isRegisteredUsername(g.username)) {
+      return { kind: 'guest', userId: g.guestId, username: g.username, role: 'guest', guestToken: guestTok }
+    }
+  }
+  return null
+}
+
+function resolveSocketIdentity(socket, payload = {}) {
+  const cookies = parseCookies(socket.request?.headers?.cookie)
+  const rawBearer = (socket.handshake?.headers?.authorization || '').startsWith('Bearer ')
+    ? socket.handshake.headers.authorization.slice(7).trim()
+    : null
+  const authTok = cookies.collabos_auth || socket.handshake?.auth?.authToken || payload?.authToken || rawBearer
+  if (authTok) {
+    const decoded = verifyAuthToken(authTok)
+    if (decoded?.id) {
+      const fresh = getUserById(decoded.id)
+      if (fresh && fresh.status === 'active') {
+        return { kind: 'user', userId: fresh.id, username: fresh.username, role: fresh.role, user: fresh }
+      }
+      return { kind: 'revoked', status: fresh?.status || 'deleted' }
+    }
+    return { kind: 'invalid' }
+  }
+  const guestTok = cookies.collabos_guest || socket.handshake?.auth?.guestToken || payload?.guestToken
+  if (guestTok) {
+    const g = verifyGuestToken(guestTok)
+    if (g && !isRegisteredUsername(g.username)) {
+      return { kind: 'guest', userId: g.guestId, username: g.username, role: 'guest', guestToken: guestTok }
+    }
+  }
+  return null
 }
 
 function isSocketHost(socket) {
   const roomId = socket.data.roomId
-  return !!roomId && roomHosts.get(roomId) === socket.id
+  if (!roomId || !socket.data.userId) return false
+  if (roomHosts.get(roomId) !== socket.id) return false
+  const dbRoom = getRoom(roomId)
+  return !!dbRoom?.owner_user_id && dbRoom.owner_user_id === socket.data.userId
 }
 
 function isUserReadOnly(roomId, socket) {
-  if (roomHosts.get(roomId) === socket.id) return false
+  if (isSocketHost(socket)) return false
   const user = roomUsers.get(roomId)?.get(socket.id)
   if (!user) return false
   if (user.readOnly) return true
@@ -208,11 +341,11 @@ function broadcastRoomUsers(roomId) {
   const hostSid = roomHosts.get(roomId)
   const users = Array.from(map.entries()).map(([id, u]) => ({
     socketId: id,
+    userId: u.userId,
     clientId: u.clientId ?? null,
     username: u.username,
     color: u.color,
     userRole: u.userRole || 'guest',
-    sessionToken: u.sessionToken || null,
     readOnly: !!u.readOnly,
     hasWriteAccess: !!u.hasWriteAccess,
     isHost: hostSid === id,
@@ -225,7 +358,7 @@ function broadcastExamState(roomId) {
   if (!roomUserMap) return
   const hostSid = roomHosts.get(roomId)
   for (const [sid, u] of roomUserMap.entries()) {
-    io.to(sid).emit('exam:state', getExamState(roomId, u.username, sid === hostSid))
+    io.to(sid).emit('exam:state', getExamState(roomId, u.userId, sid === hostSid))
   }
 }
 
@@ -234,7 +367,47 @@ function broadcastAssignments(roomId) {
   if (!roomUserMap) return
   const hostSid = roomHosts.get(roomId)
   for (const [sid, u] of roomUserMap.entries()) {
-    io.to(sid).emit('assignments:list', listAssignments(roomId, u.username, sid === hostSid))
+    io.to(sid).emit('assignments:list', listAssignments(roomId, u.userId, sid === hostSid))
+  }
+}
+
+function disconnectYjsForUser(roomId, userId) {
+  const nsp = io._nsps?.get(`/yjs|${roomId}`)
+  if (!nsp) return
+  for (const [, s] of nsp.sockets) {
+    if (s.data?.userId === userId) {
+      s.disconnect(true)
+    }
+  }
+}
+
+function disconnectUserSockets(userId, message = 'Session revoked by administrator') {
+  if (!userId) return
+  for (const [, s] of io.sockets.sockets) {
+    if (s.data?.userId === userId || s.data?.authUser?.id === userId) {
+      const rid = s.data?.roomId
+      try { s.emit('kicked', { message }) } catch {}
+      if (rid) {
+        if (roomHosts.get(rid) === s.id) roomHosts.delete(rid)
+        roomUsers.get(rid)?.delete(s.id)
+        callParticipants.get(rid)?.delete(s.id)
+        io.to(rid).emit('user-left', { socketId: s.id, username: s.data.username })
+        broadcastRoomUsers(rid)
+        s.leave(rid)
+        s.data.roomId = null
+      }
+      s.disconnect(true)
+    }
+  }
+  if (io._nsps) {
+    for (const [nspName, nsp] of io._nsps.entries()) {
+      if (!nspName.startsWith('/yjs|')) continue
+      for (const [, ys] of nsp.sockets) {
+        if (ys.data?.userId === userId) {
+          ys.disconnect(true)
+        }
+      }
+    }
   }
 }
 
@@ -252,13 +425,7 @@ if (ySocketIO.nsp) {
       }
 
       const auth = socket.handshake.auth || {}
-      const { sessionToken, username, password, isEmbed } = auth
-      const userKey = getUserKey(username || '', sessionToken || '')
-
-      if (kickedKeys.get(roomId)?.has(userKey) || (username && kickedKeys.get(roomId)?.has(`usr:${username}`))) {
-        return next(new Error('You have been kicked from this room'))
-      }
-
+      const { password, isEmbed } = auth
       const dbRoom = getRoom(roomId)
 
       if (isEmbed) {
@@ -270,23 +437,39 @@ if (ySocketIO.nsp) {
         return next()
       }
 
+      const identity = resolveSocketIdentity(socket, auth)
+      if (!identity || identity.kind === 'revoked' || identity.kind === 'invalid') {
+        return next(new Error('Authentication required for Yjs connection'))
+      }
+
+      if (isUserBanned(roomId, identity.userId) || kickedKeys.get(roomId)?.has(identity.userId)) {
+        return next(new Error('You have been kicked from this room'))
+      }
+
+      const roomUserMap = roomUsers.get(roomId)
+      const hasJoinedSession = roomUserMap
+        ? Array.from(roomUserMap.values()).some((u) => u.userId === identity.userId)
+        : false
+      if (!hasJoinedSession) {
+        return next(new Error('No active joined session for this room'))
+      }
+
       if (dbRoom?.password_hash) {
-        const isAlreadyAuthorized = sessionToken && authorizedTokens.get(roomId)?.has(sessionToken)
+        const isAlreadyAuthorized = authorizedTokens.get(roomId)?.has(identity.userId)
         if (!isAlreadyAuthorized) {
           if (!password) return next(new Error('Password required'))
           const valid = await bcrypt.compare(password, dbRoom.password_hash)
           if (!valid) return next(new Error('Invalid password'))
-          if (sessionToken) {
-            if (!authorizedTokens.has(roomId)) authorizedTokens.set(roomId, new Set())
-            authorizedTokens.get(roomId).add(sessionToken)
-          }
+          if (!authorizedTokens.has(roomId)) authorizedTokens.set(roomId, new Set())
+          authorizedTokens.get(roomId).add(identity.userId)
         }
       }
 
       socket.data.roomId = roomId
-      socket.data.sessionToken = sessionToken
-      socket.data.username = username
-      socket.data.userKey = userKey
+      socket.data.userId = identity.userId
+      socket.data.username = identity.username
+      socket.data.userRole = identity.role
+      socket.data.userKey = identity.userId
       return next()
     } catch (err) {
       return next(new Error('Authentication error'))
@@ -301,22 +484,25 @@ if (ySocketIO.nsp) {
           return next(new Error('Embeds are read-only'))
         }
         const roomId = socket.data.roomId
-        const userKey = socket.data.userKey
-        const username = socket.data.username
-        if (kickedKeys.get(roomId)?.has(userKey) || (username && kickedKeys.get(roomId)?.has(`usr:${username}`))) {
+        const userId = socket.data.userId
+        if (!userId || isUserBanned(roomId, userId) || kickedKeys.get(roomId)?.has(userId)) {
           return next(new Error('Kicked'))
         }
-        // Check if corresponding main socket is read-only
         const roomUserMap = roomUsers.get(roomId)
+        let mainSock = null
         if (roomUserMap) {
           for (const [sid, u] of roomUserMap.entries()) {
-            if (u.userKey === userKey) {
-              const mainSock = io.sockets.sockets.get(sid)
-              if (mainSock && isUserReadOnly(roomId, mainSock)) {
-                return next(new Error('Read-only access'))
-              }
+            if (u.userId === userId) {
+              mainSock = io.sockets.sockets.get(sid) || null
+              if (mainSock) break
             }
           }
+        }
+        if (!mainSock) {
+          return next(new Error('No active joined session'))
+        }
+        if (isUserReadOnly(roomId, mainSock)) {
+          return next(new Error('Read-only access'))
         }
       }
       return next()
@@ -435,16 +621,6 @@ ySocketIO.on('document-destroy', (ydoc) => {
   }
 })
 
-function disconnectYjsForUser(roomId, userKey, username) {
-  const nsp = io._nsps?.get(`/yjs|${roomId}`)
-  if (!nsp) return
-  for (const [, s] of nsp.sockets) {
-    if (s.data?.userKey === userKey || (username && s.data?.username === username)) {
-      s.disconnect(true)
-    }
-  }
-}
-
 function disconnectYjsEmbeds(roomId) {
   const nsp = io._nsps?.get(`/yjs|${roomId}`)
   if (!nsp) return
@@ -462,12 +638,12 @@ io.on('connection', (socket) => {
   })
 
   // ── Join room ──
-  safeOn(socket, 'join-room', async ({ roomId, username, password, color = '#82aaff', sessionToken, initialMode, authToken, clientId }) => {
-    if (!roomId || !username) {
-      socket.emit('room-error', { message: 'Room ID and username are required' })
+  safeOn(socket, 'join-room', async ({ roomId, username, password, color = '#82aaff', initialMode, authToken, guestToken, clientId }) => {
+    if (!roomId) {
+      socket.emit('room-error', { message: 'Room ID is required' })
       return
     }
-    if (roomId.length > 100 || username.length > 50) {
+    if (roomId.length > 100 || (username && username.length > 50)) {
       socket.emit('room-error', { message: 'Input too long' })
       return
     }
@@ -476,33 +652,66 @@ io.on('connection', (socket) => {
       return
     }
 
-    const authUser = verifyAuthToken(authToken)
-    if (authUser) {
-      const fresh = getUserById(authUser.id)
-      if (!fresh || fresh.status === 'suspended') {
-        socket.emit('kicked', { message: 'Your account has been suspended or disabled by an administrator' })
-        return
-      }
-      socket.data.authUser = fresh
-      socket.data.userRole = fresh.role
-    } else {
-      socket.data.authUser = null
-      socket.data.userRole = 'guest'
+    let identity = resolveSocketIdentity(socket, { authToken, guestToken })
+    if (identity?.kind === 'revoked') {
+      socket.emit('kicked', { message: 'Your account has been suspended, pending approval, or deleted' })
+      return
     }
-
-    const cleanUsername = socket.data.authUser?.username || username.trim()
-    const userKey = getUserKey(cleanUsername, sessionToken)
-
-    if (kickedKeys.get(roomId)?.has(userKey) || kickedKeys.get(roomId)?.has(`usr:${cleanUsername}`)) {
-      socket.emit('kicked', { message: 'You have been removed from this room by the host' })
+    if (identity?.kind === 'invalid') {
+      socket.emit('room-error', { message: 'Invalid or expired authentication token' })
       return
     }
 
     let room = getRoom(roomId)
+    const targetMode = room?.mode || (['pairing', 'teaching', 'interview', 'exam', 'friends'].includes(initialMode) ? initialMode : 'pairing')
 
-    // Password check
+    // Guests allowed ONLY in pairing and friends rooms
+    if (!identity && ['teaching', 'interview', 'exam'].includes(targetMode)) {
+      socket.emit('auth-required', { message: 'Please sign in to join a Teaching, Interview, or Exam session' })
+      socket.emit('room-error', { message: 'Authentication required for Teaching, Interview, and Exam rooms' })
+      return
+    }
+    if (identity?.kind === 'guest' && ['teaching', 'interview', 'exam'].includes(targetMode)) {
+      socket.emit('auth-required', { message: 'Guests cannot join Teaching, Interview, or Exam rooms' })
+      socket.emit('room-error', { message: 'Guests are only allowed in Pairing and Friends rooms' })
+      return
+    }
+
+    if (!identity) {
+      const requestedName = String(username || '').trim()
+      if (!requestedName || requestedName.length < 2) {
+        socket.emit('room-error', { message: 'A valid username (2+ chars) is required' })
+        return
+      }
+      if (isRegisteredUsername(requestedName)) {
+        socket.emit('auth-required', { message: 'That username belongs to a registered account. Please sign in.' })
+        socket.emit('room-error', { message: 'Guest names cannot match registered usernames' })
+        return
+      }
+      const guestId = `guest:${uuidv4()}`
+      const mintedToken = signGuestToken({ guestId, username: requestedName })
+      identity = { kind: 'guest', userId: guestId, username: requestedName, role: 'guest', guestToken: mintedToken }
+    }
+
+    if (identity.kind === 'user') {
+      socket.data.authUser = identity.user
+    } else {
+      socket.data.authUser = null
+    }
+    socket.data.userId = identity.userId
+    socket.data.userRole = identity.role
+    socket.data.guestToken = identity.guestToken || null
+    const cleanUsername = identity.username
+    const userKey = identity.userId
+
+    if (isUserBanned(roomId, userKey) || kickedKeys.get(roomId)?.has(userKey)) {
+      socket.emit('kicked', { message: 'You have been removed from this room by the host' })
+      return
+    }
+
+    // Password check (keyed by verified userId)
     if (room?.password_hash) {
-      const alreadyAuth = sessionToken && authorizedTokens.get(roomId)?.has(sessionToken)
+      const alreadyAuth = authorizedTokens.get(roomId)?.has(userKey)
       if (!alreadyAuth) {
         if (!password) {
           socket.emit('password-required', { roomId })
@@ -513,18 +722,16 @@ io.on('connection', (socket) => {
           socket.emit('password-invalid', { roomId, message: 'Incorrect room password' })
           return
         }
-        if (sessionToken) {
-          if (!authorizedTokens.has(roomId)) authorizedTokens.set(roomId, new Set())
-          authorizedTokens.get(roomId).add(sessionToken)
-        }
+        if (!authorizedTokens.has(roomId)) authorizedTokens.set(roomId, new Set())
+        authorizedTokens.get(roomId).add(userKey)
       }
     }
 
-    // Max participants check (allow same sessionToken reconnect)
+    // Max participants check (allow same userId reconnect)
     if (room?.max_participants) {
       const currentUsers = roomUsers.get(roomId)
       if (currentUsers) {
-        const isExisting = Array.from(currentUsers.values()).some(u => u.userKey === userKey)
+        const isExisting = Array.from(currentUsers.values()).some(u => u.userId === userKey)
         if (!isExisting && currentUsers.size >= room.max_participants) {
           socket.emit('room-error', { message: `Room is full (max ${room.max_participants} participants)` })
           return
@@ -534,13 +741,13 @@ io.on('connection', (socket) => {
 
     if (!room) {
       const safeInitMode = ['pairing', 'teaching', 'interview', 'exam', 'friends'].includes(initialMode) ? initialMode : 'pairing'
-      const guardedMode = (socket.data.userRole === 'student' && ['exam', 'teaching', 'interview'].includes(safeInitMode))
+      const guardedMode = ((identity.role === 'student' || identity.role === 'guest') && ['exam', 'teaching', 'interview'].includes(safeInitMode))
         ? 'pairing'
         : safeInitMode
       room = upsertRoom(roomId, {
         name: roomId,
         mode: guardedMode,
-        host_session_id: sessionToken || null,
+        owner_user_id: userKey,
       })
     }
 
@@ -548,62 +755,34 @@ io.on('connection', (socket) => {
     socket.data.roomId = roomId
     socket.data.username = cleanUsername
     socket.data.color = color
-    socket.data.sessionToken = sessionToken || null
     socket.data.userKey = userKey
 
     if (!roomUsers.has(roomId)) roomUsers.set(roomId, new Map())
 
-    // Determine host securely via role, JWT identity, and sessionToken
-    const dbHost = getRoomHost(roomId)
-    let isHost = false
-
-    if (socket.data.userRole === 'admin') {
-      isHost = true
-      roomHosts.set(roomId, socket.id)
-    } else if (socket.data.authUser && dbHost?.username && dbHost.username === cleanUsername && socket.data.userRole !== 'student') {
-      isHost = true
-      roomHosts.set(roomId, socket.id)
-      if (sessionToken) claimRoomHost(roomId, cleanUsername, sessionToken)
-    } else if (dbHost?.host_session_id) {
-      if (sessionToken && dbHost.host_session_id === sessionToken) {
-        isHost = true
-        roomHosts.set(roomId, socket.id)
-      }
-    } else if (dbHost?.username) {
-      if (dbHost.username === cleanUsername) {
-        isHost = true
-        roomHosts.set(roomId, socket.id)
-        if (sessionToken) claimRoomHost(roomId, cleanUsername, sessionToken)
-      }
-    } else if (!roomHosts.has(roomId)) {
-      isHost = true
-      roomHosts.set(roomId, socket.id)
-      claimRoomHost(roomId, cleanUsername, sessionToken)
-    }
-
-    // Students cannot act as Exam/Teaching/Interview instructor-host if room is managed by teacher/admin
-    if (socket.data.userRole === 'student' && ['exam', 'teaching', 'interview'].includes(room.mode)) {
+    // Host = strictly the stored owner_user_id of the room
+    let isHost = !!(room.owner_user_id && room.owner_user_id === userKey)
+    if (identity.role === 'student' && ['exam', 'teaching', 'interview'].includes(room.mode)) {
       isHost = false
-      if (roomHosts.get(roomId) === socket.id) {
-        roomHosts.delete(roomId)
-      }
+    }
+    if (isHost) {
+      roomHosts.set(roomId, socket.id)
     }
 
-    const isMuted = !isHost && (readOnlyKeys.get(roomId)?.has(userKey) || readOnlyKeys.get(roomId)?.has(`usr:${cleanUsername}`))
-    const hasWriteAccess = isHost || (room.mode !== 'teaching') || teachingWriteKeys.get(roomId)?.has(userKey) || teachingWriteKeys.get(roomId)?.has(`usr:${cleanUsername}`) || false
+    const isMuted = !isHost && !!readOnlyKeys.get(roomId)?.has(userKey)
+    const hasWriteAccess = isHost || (room.mode !== 'teaching') || !!teachingWriteKeys.get(roomId)?.has(userKey)
 
     roomUsers.get(roomId).set(socket.id, {
       clientId: clientId ?? null,
+      userId: userKey,
       username: cleanUsername,
       color,
       readOnly: !!isMuted,
       hasWriteAccess,
       userKey,
-      userRole: socket.data.userRole || 'guest',
-      sessionToken: sessionToken || null,
+      userRole: identity.role || 'guest',
     })
 
-    upsertRoomParticipant(roomId, cleanUsername, isHost ? 'host' : 'participant', sessionToken)
+    upsertRoomParticipant(roomId, userKey, cleanUsername, isHost ? 'host' : 'participant')
 
     if (isHost) {
       socket.emit('host-assigned', { isHost: true })
@@ -615,11 +794,11 @@ io.on('connection', (socket) => {
     const hostSid = roomHosts.get(roomId)
     const usersList = Array.from(roomUsers.get(roomId).entries()).map(([id, u]) => ({
       socketId: id,
+      userId: u.userId,
       clientId: u.clientId ?? null,
       username: u.username,
       color: u.color,
       userRole: u.userRole || 'guest',
-      sessionToken: u.sessionToken || null,
       readOnly: !!u.readOnly,
       hasWriteAccess: !!u.hasWriteAccess,
       isHost: hostSid === id,
@@ -627,8 +806,11 @@ io.on('connection', (socket) => {
 
     socket.emit('room-joined', {
       roomId,
+      userId: userKey,
+      username: cleanUsername,
+      guestToken: identity.kind === 'guest' ? identity.guestToken : undefined,
       isHost: hostSid === socket.id,
-      userRole: socket.data.userRole || 'guest',
+      userRole: identity.role || 'guest',
       readOnly: !!isMuted,
       hasWriteAccess,
       mode: room.mode || 'pairing',
@@ -699,14 +881,14 @@ io.on('connection', (socket) => {
     if (targetSocketId === socket.id) return
 
     const targetUser = roomUsers.get(roomId)?.get(targetSocketId)
+    if (!targetUser) return
     const targetSocket = io.sockets.sockets.get(targetSocketId)
 
-    if (targetUser) {
-      if (!kickedKeys.has(roomId)) kickedKeys.set(roomId, new Set())
-      kickedKeys.get(roomId).add(targetUser.userKey)
-      kickedKeys.get(roomId).add(`usr:${targetUser.username}`)
-      disconnectYjsForUser(roomId, targetUser.userKey, targetUser.username)
-    }
+    if (!kickedKeys.has(roomId)) kickedKeys.set(roomId, new Set())
+    kickedKeys.get(roomId).add(targetUser.userId)
+    authorizedTokens.get(roomId)?.delete(targetUser.userId)
+    addRoomBan(roomId, targetUser.userId, socket.data.userId)
+    disconnectYjsForUser(roomId, targetUser.userId)
 
     if (targetSocket) {
       targetSocket.emit('kicked', { message: 'You have been removed from the room by the host' })
@@ -716,7 +898,7 @@ io.on('connection', (socket) => {
     roomUsers.get(roomId)?.delete(targetSocketId)
     callParticipants.get(roomId)?.delete(targetSocketId)
     io.to(roomId).emit('webrtc:user-left', { socketId: targetSocketId })
-    io.to(roomId).emit('user-left', { socketId: targetSocketId, username: targetUser?.username })
+    io.to(roomId).emit('user-left', { socketId: targetSocketId, username: targetUser.username })
     broadcastRoomUsers(roomId)
   })
 
@@ -725,16 +907,15 @@ io.on('connection', (socket) => {
     if (!roomId || !isSocketHost(socket)) return
 
     const user = roomUsers.get(roomId)?.get(targetSocketId)
-    if (user) {
-      user.readOnly = !!readOnly
-      if (!readOnlyKeys.has(roomId)) readOnlyKeys.set(roomId, new Set())
-      if (readOnly) readOnlyKeys.get(roomId).add(user.userKey)
-      else readOnlyKeys.get(roomId).delete(user.userKey)
+    if (!user) return
+    user.readOnly = !!readOnly
+    if (!readOnlyKeys.has(roomId)) readOnlyKeys.set(roomId, new Set())
+    if (readOnly) readOnlyKeys.get(roomId).add(user.userId)
+    else readOnlyKeys.get(roomId).delete(user.userId)
 
-      io.to(targetSocketId).emit('readonly-changed', { readOnly: !!readOnly })
-      io.to(roomId).emit('user-updated', { socketId: targetSocketId, readOnly: !!readOnly })
-      broadcastRoomUsers(roomId)
-    }
+    io.to(targetSocketId).emit('readonly-changed', { readOnly: !!readOnly })
+    io.to(roomId).emit('user-updated', { socketId: targetSocketId, readOnly: !!readOnly })
+    broadcastRoomUsers(roomId)
   })
 
   safeOn(socket, 'host:grant-write', ({ targetSocketId, grant }) => {
@@ -742,15 +923,14 @@ io.on('connection', (socket) => {
     if (!roomId || !isSocketHost(socket)) return
 
     const user = roomUsers.get(roomId)?.get(targetSocketId)
-    if (user) {
-      user.hasWriteAccess = !!grant
-      if (!teachingWriteKeys.has(roomId)) teachingWriteKeys.set(roomId, new Set())
-      if (grant) teachingWriteKeys.get(roomId).add(user.userKey)
-      else teachingWriteKeys.get(roomId).delete(user.userKey)
+    if (!user) return
+    user.hasWriteAccess = !!grant
+    if (!teachingWriteKeys.has(roomId)) teachingWriteKeys.set(roomId, new Set())
+    if (grant) teachingWriteKeys.get(roomId).add(user.userId)
+    else teachingWriteKeys.get(roomId).delete(user.userId)
 
-      io.to(targetSocketId).emit('write-access-changed', { hasWriteAccess: !!grant })
-      broadcastRoomUsers(roomId)
-    }
+    io.to(targetSocketId).emit('write-access-changed', { hasWriteAccess: !!grant })
+    broadcastRoomUsers(roomId)
   })
 
   safeOn(socket, 'host:transfer', ({ targetSocketId }) => {
@@ -759,15 +939,15 @@ io.on('connection', (socket) => {
     const targetUser = roomUsers.get(roomId)?.get(targetSocketId)
     if (!targetUser) return
     const dbRoom = getRoom(roomId)
-    if (targetUser.userRole === 'student' && ['exam', 'teaching', 'interview'].includes(dbRoom?.mode)) {
-      socket.emit('room-error', { message: 'Cannot transfer host role to a student in this mode' })
+    if (['exam', 'teaching', 'interview'].includes(dbRoom?.mode) && ['student', 'guest'].includes(targetUser.userRole)) {
+      socket.emit('room-error', { message: 'Cannot transfer host role to a student or guest in this mode' })
       return
     }
 
     roomHosts.set(roomId, targetSocketId)
     targetUser.readOnly = false
     targetUser.hasWriteAccess = true
-    transferRoomHost(roomId, targetUser.username, targetUser.sessionToken)
+    transferRoomHost(roomId, targetUser.userId, targetUser.username)
 
     io.to(targetSocketId).emit('host-assigned', { isHost: true })
     socket.emit('host-assigned', { isHost: false })
@@ -778,6 +958,12 @@ io.on('connection', (socket) => {
   safeOn(socket, 'host:force-spotlight', ({ clientId }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket)) return
+    if (clientId !== null) {
+      const targetInRoom = Array.from(roomUsers.get(roomId)?.values() || []).some(
+        (u) => u.clientId != null && String(u.clientId) === String(clientId)
+      )
+      if (!targetInRoom) return
+    }
     roomSpotlights.set(roomId, clientId)
     io.to(roomId).emit('force-spotlight', { clientId, fromUsername: socket.data.username })
   })
@@ -865,6 +1051,10 @@ io.on('connection', (socket) => {
   safeOn(socket, 'spotlight:request', ({ clientId }) => {
     const roomId = socket.data.roomId
     if (!roomId || !clientId) return
+    const inRoom = Array.from(roomUsers.get(roomId)?.values() || []).some(
+      (u) => u.clientId != null && String(u.clientId) === String(clientId)
+    )
+    if (!inRoom) return
     socket.to(roomId).emit('spotlight:request', {
       username: socket.data.username,
       clientId,
@@ -875,6 +1065,10 @@ io.on('connection', (socket) => {
   safeOn(socket, 'ping:send', ({ targetClientId }) => {
     const roomId = socket.data.roomId
     if (!roomId || !targetClientId) return
+    const inRoom = Array.from(roomUsers.get(roomId)?.values() || []).some(
+      (u) => u.clientId != null && String(u.clientId) === String(targetClientId)
+    )
+    if (!inRoom) return
 
     const now = Date.now()
     let bucket = pingBuckets.get(socket.id)
@@ -1036,7 +1230,7 @@ io.on('connection', (socket) => {
     const roomId = socket.data.roomId
     if (!roomId) return
     const isHost = isSocketHost(socket)
-    const notes = listNotes(roomId, socket.data.username, isHost)
+    const notes = listNotes(roomId, socket.data.userId, isHost)
     socket.emit('notes:list', notes)
   })
 
@@ -1059,7 +1253,7 @@ io.on('connection', (socket) => {
     const existing = getNoteById(noteId)
     if (existing) {
       if (existing.room_id !== roomId) return
-      if (existing.scope === 'personal' && existing.owner_username !== socket.data.username) return
+      if (existing.scope === 'personal' && existing.owner_user_id !== socket.data.userId) return
       if (existing.scope === 'host_private' && !isHost) return
     }
 
@@ -1068,6 +1262,7 @@ io.on('connection', (socket) => {
       roomId,
       scope,
       ownerUsername: scope === 'personal' ? socket.data.username : null,
+      ownerUserId: scope === 'personal' ? socket.data.userId : null,
       title: (title || 'Untitled Note').slice(0, 120),
       content: String(content || '').slice(0, 50000),
       updatedBy: socket.data.username,
@@ -1088,7 +1283,7 @@ io.on('connection', (socket) => {
 
     const isHost = isSocketHost(socket)
     if (existing.scope === 'host_private' && !isHost) return
-    if (existing.scope === 'personal' && existing.owner_username !== socket.data.username) return
+    if (existing.scope === 'personal' && existing.owner_user_id !== socket.data.userId) return
     if (existing.scope === 'shared' && isUserReadOnly(roomId, socket)) return
 
     deleteNoteById(id, roomId)
@@ -1186,7 +1381,7 @@ io.on('connection', (socket) => {
   safeOn(socket, 'interview:paste-attempt', ({ fileName }) => {
     const roomId = socket.data.roomId
     if (!roomId) return
-    logProctorEvent(roomId, socket.data.username || 'Candidate', 'paste_attempt', `File: ${fileName || 'editor'}`)
+    logProctorEvent(roomId, socket.data.userId, socket.data.username || 'Candidate', 'paste_attempt', `File: ${fileName || 'editor'}`)
     const hostSid = roomHosts.get(roomId)
     if (hostSid) {
       io.to(hostSid).emit('interview:paste-alert', {
@@ -1226,7 +1421,7 @@ io.on('connection', (socket) => {
 
   safeOn(socket, 'webrtc:offer', ({ targetSocketId, offer }) => {
     const roomId = socket.data.roomId
-    if (!roomId || !targetSocketId || !offer) return
+    if (!roomId || !targetSocketId || !offer || !roomUsers.get(roomId)?.has(targetSocketId)) return
     io.to(targetSocketId).emit('webrtc:offer', {
       fromSocketId: socket.id,
       username: socket.data.username,
@@ -1237,7 +1432,7 @@ io.on('connection', (socket) => {
 
   safeOn(socket, 'webrtc:answer', ({ targetSocketId, answer }) => {
     const roomId = socket.data.roomId
-    if (!roomId || !targetSocketId || !answer) return
+    if (!roomId || !targetSocketId || !answer || !roomUsers.get(roomId)?.has(targetSocketId)) return
     io.to(targetSocketId).emit('webrtc:answer', {
       fromSocketId: socket.id,
       answer,
@@ -1246,7 +1441,7 @@ io.on('connection', (socket) => {
 
   safeOn(socket, 'webrtc:ice-candidate', ({ targetSocketId, candidate }) => {
     const roomId = socket.data.roomId
-    if (!roomId || !targetSocketId || !candidate) return
+    if (!roomId || !targetSocketId || !candidate || !roomUsers.get(roomId)?.has(targetSocketId)) return
     io.to(targetSocketId).emit('webrtc:ice-candidate', {
       fromSocketId: socket.id,
       candidate,
@@ -1275,7 +1470,7 @@ io.on('connection', (socket) => {
     const roomId = socket.data.roomId
     if (!roomId) return
     const isHost = isSocketHost(socket)
-    const state = getExamState(roomId, socket.data.username, isHost)
+    const state = getExamState(roomId, socket.data.userId, isHost)
     socket.emit('exam:state', state)
     if (isHost) {
       socket.emit('exam:dashboard', getExamDashboardData(roomId))
@@ -1344,8 +1539,9 @@ io.on('connection', (socket) => {
     const roomId = socket.data.roomId
     if (!roomId || !questionId) return
     const username = socket.data.username
+    const userId = socket.data.userId
     const isHost = isSocketHost(socket)
-    const examState = getExamState(roomId, username, isHost)
+    const examState = getExamState(roomId, userId, isHost)
 
     if (!isHost && examState.exam.status !== 'active' && examState.exam.status !== 'draft') {
       if (examState.exam.status === 'ended') {
@@ -1403,8 +1599,8 @@ io.on('connection', (socket) => {
       id: uuidv4(),
       roomId,
       questionId,
+      userId,
       username,
-      sessionToken: socket.data.sessionToken,
       answerCode: code || '',
       language: language || rawQ.language,
       selectedOption: selectedOption ?? null,
@@ -1415,7 +1611,7 @@ io.on('connection', (socket) => {
       testResults,
     })
 
-    const updated = getExamState(roomId, username, isHost)
+    const updated = getExamState(roomId, userId, isHost)
     socket.emit('exam:state', updated)
     socket.emit('exam:submitted', { questionId, passedTests, totalTests, score, maxScore: rawQ.points })
 
@@ -1431,7 +1627,7 @@ io.on('connection', (socket) => {
     const allowed = ['tab_switch', 'window_blur', 'paste_attempt', 'fullscreen_exit']
     if (!allowed.includes(eventType)) return
 
-    logProctorEvent(roomId, socket.data.username, eventType, String(details || '').slice(0, 200))
+    logProctorEvent(roomId, socket.data.userId, socket.data.username, eventType, String(details || '').slice(0, 200))
     const hostSid = roomHosts.get(roomId)
     if (hostSid) {
       io.to(hostSid).emit('exam:proctor-alert', {
@@ -1495,7 +1691,7 @@ io.on('connection', (socket) => {
   safeOn(socket, 'assignments:list', () => {
     const roomId = socket.data.roomId
     if (!roomId) return
-    socket.emit('assignments:list', listAssignments(roomId, socket.data.username, isSocketHost(socket)))
+    socket.emit('assignments:list', listAssignments(roomId, socket.data.userId, isSocketHost(socket)))
   })
 
   safeOn(socket, 'assignments:upsert', (payload) => {
@@ -1520,6 +1716,7 @@ io.on('connection', (socket) => {
     submitAssignment({
       roomId,
       assignmentId,
+      userId: socket.data.userId,
       username: socket.data.username,
       files: Array.isArray(files) ? files : [],
       notes: notes || '',
@@ -1633,17 +1830,21 @@ io.on('connection', (socket) => {
       const remaining = roomUsers.get(roomId)
       const dbRoom = getRoom(roomId)
       const restricted = ['exam', 'teaching', 'interview'].includes(dbRoom?.mode)
-      const candidate = remaining
-        ? Array.from(remaining.entries()).find(([, u]) => !(restricted && u.userRole === 'student'))
-        : null
-      if (candidate) {
-        // Assign temporary in-memory socket host to eligible non-student participant
-        const [newHostSid, newHostUser] = candidate
-        roomHosts.set(roomId, newHostSid)
-        io.to(newHostSid).emit('host-assigned', { isHost: true })
-        io.to(roomId).emit('host-changed', { newHostSocketId: newHostSid, newHostUsername: newHostUser.username })
-      } else {
+      if (restricted) {
+        // Never auto-promote anyone when the host disconnects in teaching/interview/exam
         roomHosts.delete(roomId)
+      } else {
+        // Even in pairing/friends, do not assign temporary host unless another user is already stored owner
+        const ownerCandidate = remaining && dbRoom?.owner_user_id
+          ? Array.from(remaining.entries()).find(([, u]) => u.userId === dbRoom.owner_user_id)
+          : null
+        if (ownerCandidate) {
+          const [newHostSid] = ownerCandidate
+          roomHosts.set(roomId, newHostSid)
+          io.to(newHostSid).emit('host-assigned', { isHost: true })
+        } else {
+          roomHosts.delete(roomId)
+        }
       }
     }
 
@@ -1670,16 +1871,34 @@ app.get('/health', (req, res) => {
 // Room creation
 app.post('/api/rooms', async (req, res) => {
   try {
-    const { name, password, maxParticipants, defaultLanguage, mode, sessionToken, username } = req.body
-    const rawToken = (req.headers.authorization || '').replace(/^Bearer\s+/i, '')
-    const authUser = rawToken ? getUserById(verifyAuthToken(rawToken)?.id) : null
-    if (authUser?.status === 'suspended') {
-      return res.status(403).json({ error: 'Account suspended' })
+    const { name, password, maxParticipants, defaultLanguage, mode, username } = req.body || {}
+    const identity = resolveHttpIdentity(req)
+    if (identity?.kind === 'revoked') {
+      return res.status(403).json({ error: 'Account suspended or revoked' })
     }
 
     const safeMode = ['pairing', 'teaching', 'interview', 'exam', 'friends'].includes(mode) ? mode : 'pairing'
-    if (authUser?.role === 'student' && ['exam', 'teaching', 'interview'].includes(safeMode)) {
-      return res.status(403).json({ error: `Students cannot create ${safeMode} sessions` })
+    if (['exam', 'teaching', 'interview'].includes(safeMode)) {
+      if (!identity || identity.kind !== 'user') {
+        return res.status(401).json({ error: `Login required to create ${safeMode} sessions` })
+      }
+      if (identity.role === 'student') {
+        return res.status(403).json({ error: `Students cannot create ${safeMode} sessions` })
+      }
+    }
+
+    let ownerIdentity = identity
+    if (!ownerIdentity) {
+      const requestedName = String(username || '').trim()
+      if (requestedName && isRegisteredUsername(requestedName)) {
+        return res.status(409).json({ error: 'That username belongs to a registered account. Please sign in.' })
+      }
+      const guestId = `guest:${uuidv4()}`
+      const guestName = requestedName || `Guest-${guestId.slice(-4)}`
+      const guestToken = signGuestToken({ guestId, username: guestName })
+      const csrfToken = req.cookies?.collabos_csrf || crypto.randomBytes(24).toString('hex')
+      setGuestCookies(res, guestToken, csrfToken)
+      ownerIdentity = { kind: 'guest', userId: guestId, username: guestName, role: 'guest', guestToken }
     }
 
     const baseSlug = name?.replace(/[^a-zA-Z0-9_-]/g, '-').replace(/^-+|-+$/g, '').toLowerCase().slice(0, 40)
@@ -1691,25 +1910,27 @@ app.post('/api/rooms', async (req, res) => {
       passwordHash = await bcrypt.hash(String(password), 10)
     }
 
-    const hostUsername = authUser?.username || username
     upsertRoom(roomId, {
       name: (name && String(name).trim()) || roomId,
       password_hash: passwordHash,
       max_participants: Math.max(2, Math.min(100, parseInt(maxParticipants, 10) || 10)),
       default_language: defaultLanguage || 'javascript',
-      host_session_id: sessionToken || null,
+      owner_user_id: ownerIdentity.userId,
       mode: safeMode,
     })
 
-    if (sessionToken) {
-      if (!authorizedTokens.has(roomId)) authorizedTokens.set(roomId, new Set())
-      authorizedTokens.get(roomId).add(sessionToken)
-      if (hostUsername) {
-        upsertRoomParticipant(roomId, hostUsername, 'host', sessionToken)
-      }
-    }
+    if (!authorizedTokens.has(roomId)) authorizedTokens.set(roomId, new Set())
+    authorizedTokens.get(roomId).add(ownerIdentity.userId)
+    upsertRoomParticipant(roomId, ownerIdentity.userId, ownerIdentity.username, 'host')
 
-    res.json({ roomId, name: (name && String(name).trim()) || roomId, mode: safeMode, hasPassword: !!passwordHash })
+    res.json({
+      roomId,
+      name: (name && String(name).trim()) || roomId,
+      mode: safeMode,
+      hasPassword: !!passwordHash,
+      ownerUserId: ownerIdentity.userId,
+      ...(ownerIdentity.guestToken ? { guestToken: ownerIdentity.guestToken } : {}),
+    })
   } catch (err) {
     res.status(500).json({ error: err.message })
   }
@@ -1739,8 +1960,9 @@ app.post('/api/rooms/:roomId/verify-password', async (req, res) => {
   if (!room) return res.status(404).json({ error: 'Room not found' })
   if (!room.password_hash) return res.json({ valid: true })
 
-  const { password, sessionToken } = req.body || {}
-  if (sessionToken && authorizedTokens.get(room.id)?.has(sessionToken)) {
+  const identity = resolveHttpIdentity(req)
+  const { password } = req.body || {}
+  if (identity?.userId && authorizedTokens.get(room.id)?.has(identity.userId)) {
     return res.json({ valid: true })
   }
   if (!password) return res.status(401).json({ valid: false, error: 'Password required' })
@@ -1748,9 +1970,9 @@ app.post('/api/rooms/:roomId/verify-password', async (req, res) => {
   const valid = await bcrypt.compare(String(password), room.password_hash)
   if (!valid) return res.status(401).json({ valid: false, error: 'Incorrect password' })
 
-  if (sessionToken) {
+  if (identity?.userId) {
     if (!authorizedTokens.has(room.id)) authorizedTokens.set(room.id, new Set())
-    authorizedTokens.get(room.id).add(sessionToken)
+    authorizedTokens.get(room.id).add(identity.userId)
   }
   res.json({ valid: true })
 })
@@ -1828,26 +2050,34 @@ app.post('/api/rooms/:roomId/fork', async (req, res) => {
 })
 
 function canAccessUserSessions(req, username) {
-  const rawToken = (req.headers.authorization || '').replace(/^Bearer\s+/i, '')
-  const authUser = rawToken ? getUserById(verifyAuthToken(rawToken)?.id) : null
-  if (authUser) {
-    return authUser.role === 'admin' || authUser.username.toLowerCase() === String(username).toLowerCase()
+  const identity = resolveHttpIdentity(req)
+  if (!identity) return null
+  if (identity.kind === 'user') {
+    if (identity.role === 'admin') {
+      const row = getDb().prepare('SELECT id FROM users WHERE lower(username) = lower(?) LIMIT 1').get(username)
+      return row?.id || identity.userId
+    }
+    if (identity.username.toLowerCase() === String(username).toLowerCase()) {
+      return identity.userId
+    }
+    return null
   }
-  const st = req.query?.sessionToken || req.headers['x-session-token']
-  if (!st) return false
-  const row = getDb().prepare('SELECT 1 FROM room_participants WHERE lower(username) = lower(?) AND session_token = ? LIMIT 1').get(username, st)
-  return !!row
+  if (identity.kind === 'guest' && identity.username.toLowerCase() === String(username).toLowerCase()) {
+    return identity.userId
+  }
+  return null
 }
 
 // Get user sessions
 app.get('/api/users/:username/sessions', (req, res) => {
   const { username } = req.params
   if (!username) return res.status(400).json({ error: 'Username required' })
-  if (!canAccessUserSessions(req, username)) {
+  const targetUserId = canAccessUserSessions(req, username)
+  if (!targetUserId) {
     return res.status(403).json({ error: 'Unauthorized to access user session history' })
   }
   try {
-    const sessions = getUserSessions(username)
+    const sessions = getUserSessions(targetUserId)
     res.json({ sessions })
   } catch (err) {
     res.status(500).json({ error: err.message })
@@ -1858,34 +2088,25 @@ app.get('/api/users/:username/sessions', (req, res) => {
 app.delete('/api/users/:username/sessions/:roomId', (req, res) => {
   const { username, roomId } = req.params
   if (!username || !roomId) return res.status(400).json({ error: 'Username and roomId required' })
-  if (!canAccessUserSessions(req, username)) {
+  const targetUserId = canAccessUserSessions(req, username)
+  if (!targetUserId) {
     return res.status(403).json({ error: 'Unauthorized to modify user session history' })
   }
   try {
-    removeRoomParticipant(roomId, username)
+    removeRoomParticipant(roomId, targetUserId)
     res.json({ success: true })
   } catch (err) {
     res.status(500).json({ error: err.message })
   }
 })
 
-function isHttpHost(roomId, sessionToken, req = null) {
-  const rawToken = (req?.headers?.authorization || '').replace(/^Bearer\s+/i, '')
-  const authUser = rawToken ? getUserById(verifyAuthToken(rawToken)?.id) : null
+function isHttpHost(roomId, req = null) {
+  const identity = resolveHttpIdentity(req)
+  if (!identity || identity.kind === 'revoked') return false
   const dbRoom = getRoom(roomId)
-  if (authUser) {
-    if (authUser.status === 'suspended') return false
-    if (authUser.role === 'admin') return true
-    if (authUser.role === 'student' && ['exam', 'teaching', 'interview'].includes(dbRoom?.mode)) return false
-    const dbHost = getRoomHost(roomId)
-    if (dbHost?.username && dbHost.username === authUser.username) return true
-  }
-  if (!sessionToken) return false
-  const dbHost = getRoomHost(roomId)
-  if (dbHost?.host_session_id && dbHost.host_session_id === sessionToken) return true
-  const hostSid = roomHosts.get(roomId)
-  const hostUser = hostSid ? roomUsers.get(roomId)?.get(hostSid) : null
-  return !!(hostUser?.sessionToken && hostUser.sessionToken === sessionToken)
+  if (!dbRoom) return false
+  if (identity.role === 'student' && ['exam', 'teaching', 'interview'].includes(dbRoom.mode)) return false
+  return !!(dbRoom.owner_user_id && dbRoom.owner_user_id === identity.userId)
 }
 
 // Extract text, summary, and structured/generated questions from uploaded file or pasted text
@@ -1935,14 +2156,18 @@ app.post('/api/rooms/:roomId/notes/upload', upload.single('file'), async (req, r
     if (!getRoom(roomId)) return res.status(404).json({ error: 'Room not found' })
     if (!req.file) return res.status(400).json({ error: 'File required' })
 
+    const identity = resolveHttpIdentity(req)
     const scope = ['shared', 'personal', 'host_private'].includes(req.body?.scope) ? req.body.scope : 'shared'
-    const username = req.body?.username || 'Anonymous'
-    const sessionToken = req.body?.sessionToken || ''
-    const isHost = isHttpHost(roomId, sessionToken, req)
+    const isHost = isHttpHost(roomId, req)
     const dbRoom = getRoom(roomId)
+    const actorUsername = identity?.username || 'Anonymous'
+    const actorUserId = identity?.userId || null
 
     if (scope === 'host_private' && !isHost) {
       return res.status(403).json({ error: 'Only the host can upload private host notes' })
+    }
+    if (scope === 'personal' && !actorUserId) {
+      return res.status(401).json({ error: 'Signed identity required for personal notes' })
     }
     if (scope === 'shared' && dbRoom?.mode === 'teaching' && !isHost) {
       return res.status(403).json({ error: 'Shared notes are read-only during Teaching broadcast' })
@@ -1959,10 +2184,11 @@ app.post('/api/rooms/:roomId/notes/upload', upload.single('file'), async (req, r
       id: uuidv4(),
       roomId,
       scope,
-      ownerUsername: scope === 'personal' ? username : null,
+      ownerUsername: scope === 'personal' ? actorUsername : null,
+      ownerUserId: scope === 'personal' ? actorUserId : null,
       title: filename.replace(/\.[^.]+$/, ''),
       content: summaryMd.slice(0, 50000),
-      updatedBy: username,
+      updatedBy: actorUsername,
       sourceFilename: filename,
     })
 
@@ -1980,9 +2206,9 @@ app.post('/api/rooms/:roomId/notes/upload', upload.single('file'), async (req, r
 app.post('/api/rooms/:roomId/exam/import-questions', (req, res) => {
   try {
     const { roomId } = req.params
-    const { sessionToken, questions } = req.body || {}
+    const { questions } = req.body || {}
     if (!getRoom(roomId)) return res.status(404).json({ error: 'Room not found' })
-    if (!isHttpHost(roomId, sessionToken, req)) {
+    if (!isHttpHost(roomId, req)) {
       return res.status(403).json({ error: 'Only the room host can import exam questions' })
     }
     if (!Array.isArray(questions) || questions.length === 0) {
@@ -1997,13 +2223,7 @@ app.post('/api/rooms/:roomId/exam/import-questions', (req, res) => {
       })
     })
 
-    const roomUserMap = roomUsers.get(roomId)
-    const hostSid = roomHosts.get(roomId)
-    if (roomUserMap) {
-      for (const [sid, u] of roomUserMap.entries()) {
-        io.to(sid).emit('exam:state', getExamState(roomId, u.username, sid === hostSid))
-      }
-    }
+    broadcastExamState(roomId)
     res.json({ imported: Math.min(questions.length, 50) })
   } catch (err) {
     res.status(500).json({ error: err.message })
@@ -2013,9 +2233,8 @@ app.post('/api/rooms/:roomId/exam/import-questions', (req, res) => {
 // Export Exam Gradebook CSV
 app.get('/api/rooms/:roomId/exam/export-csv', (req, res) => {
   const { roomId } = req.params
-  const sessionToken = req.query.sessionToken
   if (!getRoom(roomId)) return res.status(404).json({ error: 'Room not found' })
-  if (!isHttpHost(roomId, sessionToken, req)) {
+  if (!isHttpHost(roomId, req)) {
     return res.status(403).json({ error: 'Only the host can export gradebook CSV' })
   }
   const csv = exportExamCsv(roomId)
@@ -2026,14 +2245,18 @@ app.get('/api/rooms/:roomId/exam/export-csv', (req, res) => {
 
 // ── Auth Middleware & Endpoints ──
 function requireAuth(req, res, next) {
-  const header = req.headers.authorization || ''
-  const token = header.startsWith('Bearer ') ? header.slice(7) : null
+  const rawBearer = (req.headers.authorization || '').startsWith('Bearer ')
+    ? req.headers.authorization.slice(7).trim()
+    : null
+  const token = req.cookies?.collabos_auth || rawBearer
   const decoded = verifyAuthToken(token)
   if (!decoded) return res.status(401).json({ error: 'Authentication required' })
   const freshUser = getUserById(decoded.id)
   if (!freshUser) return res.status(401).json({ error: 'Account no longer exists' })
+  if (freshUser.status === 'pending') return res.status(403).json({ error: 'Account pending approval' })
   if (freshUser.status === 'suspended') return res.status(403).json({ error: 'Account suspended' })
   req.user = freshUser
+  req.authToken = token
   next()
 }
 
@@ -2048,11 +2271,50 @@ function requireRole(...roles) {
   }
 }
 
+app.get('/api/auth/csrf', (req, res) => {
+  const csrfToken = req.cookies?.collabos_csrf || crypto.randomBytes(24).toString('hex')
+  if (!req.cookies?.collabos_csrf) {
+    res.cookie('collabos_csrf', csrfToken, {
+      httpOnly: false,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+      maxAge: 2 * 60 * 60 * 1000,
+      path: '/',
+    })
+  }
+  res.json({ csrfToken })
+})
+
+app.post('/api/auth/guest', (req, res) => {
+  try {
+    const cleanName = String(req.body?.username || '').trim()
+    if (!cleanName || cleanName.length < 2 || cleanName.length > 40) {
+      return res.status(400).json({ error: 'Username must be between 2 and 40 characters' })
+    }
+    if (isRegisteredUsername(cleanName)) {
+      return res.status(409).json({ error: 'That username belongs to a registered account. Please sign in or choose another name.' })
+    }
+    const existingGuest = verifyGuestToken(req.cookies?.collabos_guest)
+    const guestId = existingGuest?.guestId || `guest:${uuidv4()}`
+    const guestToken = signGuestToken({ guestId, username: cleanName })
+    const csrfToken = req.cookies?.collabos_csrf || crypto.randomBytes(24).toString('hex')
+    setGuestCookies(res, guestToken, csrfToken)
+    res.json({ guestId, username: cleanName, guestToken, csrfToken })
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
 app.post('/api/auth/register', async (req, res) => {
   try {
     const { username, email, password, role } = req.body || {}
     const result = await registerUser({ username, email, password, role })
-    res.status(201).json(result)
+    if (result.token && !result.pendingApproval) {
+      const csrfToken = crypto.randomBytes(24).toString('hex')
+      setAuthCookies(res, result.token, csrfToken)
+      return res.status(201).json({ user: result.user, pendingApproval: false, csrfToken })
+    }
+    res.status(201).json({ user: result.user, pendingApproval: true })
   } catch (err) {
     res.status(400).json({ error: err.message })
   }
@@ -2062,20 +2324,46 @@ app.post('/api/auth/login', async (req, res) => {
   try {
     const { identifier, password, portalRole } = req.body || {}
     const result = await authenticateUser({ identifier, password, expectedRole: portalRole || 'any' })
-    res.json(result)
+    const csrfToken = crypto.randomBytes(24).toString('hex')
+    setAuthCookies(res, result.token, csrfToken)
+    res.json({ user: result.user, csrfToken })
   } catch (err) {
     res.status(401).json({ error: err.message })
   }
 })
 
+app.post('/api/auth/logout', (req, res) => {
+  const rawBearer = (req.headers.authorization || '').startsWith('Bearer ')
+    ? req.headers.authorization.slice(7).trim()
+    : null
+  const tok = req.cookies?.collabos_auth || rawBearer
+  const decoded = verifyAuthToken(tok)
+  if (tok) revokeToken(tok)
+  clearAuthCookies(res)
+  if (decoded?.id) {
+    disconnectUserSockets(decoded.id, 'You have been signed out')
+  }
+  res.json({ success: true })
+})
+
 app.get('/api/auth/me', requireAuth, (req, res) => {
-  res.json({ user: req.user })
+  const csrfToken = req.cookies?.collabos_csrf || crypto.randomBytes(24).toString('hex')
+  if (!req.cookies?.collabos_csrf) {
+    res.cookie('collabos_csrf', csrfToken, {
+      httpOnly: false,
+      sameSite: 'lax',
+      secure: process.env.NODE_ENV === 'production',
+      maxAge: 2 * 60 * 60 * 1000,
+      path: '/',
+    })
+  }
+  res.json({ user: req.user, csrfToken })
 })
 
 // ── Role Portal Dashboards ──
 app.get('/api/student/overview', requireAuth, (req, res) => {
   try {
-    const data = getStudentDashboardOverview(req.user.username)
+    const data = getStudentDashboardOverview(req.user.id)
     const groups = listUserStudyGroups(req.user.username)
     res.json({ ...data, groups })
   } catch (err) {
@@ -2085,7 +2373,7 @@ app.get('/api/student/overview', requireAuth, (req, res) => {
 
 app.get('/api/teacher/overview', requireRole('teacher', 'admin'), (req, res) => {
   try {
-    const data = getTeacherDashboardOverview(req.user.username)
+    const data = getTeacherDashboardOverview(req.user.id, req.user.username)
     res.json(data)
   } catch (err) {
     res.status(500).json({ error: err.message })
@@ -2134,21 +2422,8 @@ app.patch('/api/admin/users/:userId', requireRole('admin'), (req, res) => {
     }
     const updated = updateUserAdmin(userId, req.body || {})
     if (!updated) return res.status(404).json({ error: 'User not found' })
-    if (updated.status === 'suspended') {
-      for (const [, s] of io.sockets.sockets) {
-        if (s.data?.authUser?.id === userId || s.data?.username === updated.username) {
-          const rid = s.data?.roomId
-          s.emit('kicked', { message: 'Your account has been suspended by an administrator' })
-          if (rid) {
-            disconnectYjsForUser(rid, s.data.userKey, updated.username)
-            roomUsers.get(rid)?.delete(s.id)
-            callParticipants.get(rid)?.delete(s.id)
-            broadcastRoomUsers(rid)
-            s.leave(rid)
-          }
-          s.disconnect(true)
-        }
-      }
+    if (updated.status !== 'active') {
+      disconnectUserSockets(userId, `Your account is currently ${updated.status}`)
     }
     res.json({ user: updated })
   } catch (err) {
@@ -2161,6 +2436,7 @@ app.delete('/api/admin/users/:userId', requireRole('admin'), (req, res) => {
   if (userId === req.user.id) return res.status(400).json({ error: 'Cannot delete yourself' })
   const deleted = deleteUserById(userId)
   if (!deleted) return res.status(404).json({ error: 'User not found' })
+  disconnectUserSockets(userId, 'Your account has been deleted by an administrator')
   res.json({ success: true })
 })
 
@@ -2244,7 +2520,7 @@ app.get('/api/groups', requireAuth, (req, res) => {
 app.post('/api/groups', requireAuth, (req, res) => {
   try {
     const { name, description } = req.body || {}
-    const group = createStudyGroup({ name, description, username: req.user.username })
+    const group = createStudyGroup({ name, description, username: req.user.username, userId: req.user.id })
     res.status(201).json({ group })
   } catch (err) {
     res.status(400).json({ error: err.message })
@@ -2339,13 +2615,7 @@ setInterval(() => {
     const remaining = baseMs - (Date.now() - ex.started_at)
     if (remaining <= 0) {
       setExamLifecycle(ex.room_id, 'end')
-      const roomUserMap = roomUsers.get(ex.room_id)
-      const hostSid = roomHosts.get(ex.room_id)
-      if (roomUserMap) {
-        for (const [sid, u] of roomUserMap.entries()) {
-          io.to(sid).emit('exam:state', getExamState(ex.room_id, u.username, sid === hostSid))
-        }
-      }
+      broadcastExamState(ex.room_id)
       io.to(ex.room_id).emit('exam:ended', { message: 'Exam time expired' })
     }
   }

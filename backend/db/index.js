@@ -235,6 +235,26 @@ function runMigrations(db) {
       last_login DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS revoked_tokens (
+      jti TEXT PRIMARY KEY,
+      expires_at INTEGER NOT NULL,
+      revoked_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
+    CREATE TABLE IF NOT EXISTS revoked_users (
+      user_id TEXT PRIMARY KEY,
+      revoked_before INTEGER NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS room_bans (
+      room_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      banned_by TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (room_id, user_id),
+      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+    );
+
     CREATE TABLE IF NOT EXISTS grade_change_requests (
       id TEXT PRIMARY KEY,
       room_id TEXT NOT NULL,
@@ -319,8 +339,71 @@ function runMigrations(db) {
   // Safe migrations for existing collabos.db files
   addColumnIfMissing(db, 'rooms', 'mode', "TEXT DEFAULT 'pairing'")
   addColumnIfMissing(db, 'rooms', 'public_embed', 'INTEGER DEFAULT 0')
+  addColumnIfMissing(db, 'rooms', 'owner_user_id', 'TEXT')
   addColumnIfMissing(db, 'room_participants', 'session_token', 'TEXT')
+  addColumnIfMissing(db, 'room_participants', 'user_id', 'TEXT')
   addColumnIfMissing(db, 'room_notes', 'source_filename', 'TEXT')
+  addColumnIfMissing(db, 'room_notes', 'owner_user_id', 'TEXT')
+  addColumnIfMissing(db, 'exam_submissions', 'user_id', 'TEXT')
+  addColumnIfMissing(db, 'assignment_submissions', 'user_id', 'TEXT')
+  addColumnIfMissing(db, 'exam_proctor_events', 'user_id', 'TEXT')
+
+  // Safe idempotent user_id backfill & index migration
+  const migrateTx = db.transaction(() => {
+    db.exec(`
+      UPDATE room_participants
+      SET user_id = COALESCE(
+        (SELECT u.id FROM users u WHERE lower(u.username) = lower(room_participants.username) LIMIT 1),
+        'legacy:' || username
+      )
+      WHERE user_id IS NULL;
+
+      UPDATE rooms
+      SET owner_user_id = (
+        SELECT rp.user_id FROM room_participants rp
+        WHERE rp.room_id = rooms.id AND rp.role = 'host' AND rp.user_id IS NOT NULL
+        LIMIT 1
+      )
+      WHERE owner_user_id IS NULL;
+
+      UPDATE room_notes
+      SET owner_user_id = COALESCE(
+        (SELECT u.id FROM users u WHERE lower(u.username) = lower(room_notes.owner_username) LIMIT 1),
+        'legacy:' || owner_username
+      )
+      WHERE owner_user_id IS NULL AND scope = 'personal' AND owner_username IS NOT NULL;
+
+      UPDATE exam_submissions
+      SET user_id = COALESCE(
+        (SELECT u.id FROM users u WHERE lower(u.username) = lower(exam_submissions.username) LIMIT 1),
+        'legacy:' || username
+      )
+      WHERE user_id IS NULL;
+
+      UPDATE assignment_submissions
+      SET user_id = COALESCE(
+        (SELECT u.id FROM users u WHERE lower(u.username) = lower(assignment_submissions.username) LIMIT 1),
+        'legacy:' || username
+      )
+      WHERE user_id IS NULL;
+
+      UPDATE exam_proctor_events
+      SET user_id = COALESCE(
+        (SELECT u.id FROM users u WHERE lower(u.username) = lower(exam_proctor_events.username) LIMIT 1),
+        'legacy:' || username
+      )
+      WHERE user_id IS NULL;
+    `)
+
+    db.exec(`
+      CREATE INDEX IF NOT EXISTS idx_room_participants_uid ON room_participants(room_id, user_id);
+      CREATE INDEX IF NOT EXISTS idx_room_notes_owner_uid ON room_notes(room_id, owner_user_id);
+      CREATE INDEX IF NOT EXISTS idx_exam_subs_uid ON exam_submissions(room_id, question_id, user_id);
+      CREATE INDEX IF NOT EXISTS idx_assign_subs_uid ON assignment_submissions(room_id, assignment_id, user_id);
+      CREATE INDEX IF NOT EXISTS idx_rooms_owner_uid ON rooms(owner_user_id);
+    `)
+  })
+  migrateTx()
 }
 
 export function closeDb() {

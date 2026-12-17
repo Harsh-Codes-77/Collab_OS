@@ -168,7 +168,7 @@ export function getAdminDashboardOverview() {
   return { stats, rooms, examMarks, assignmentMarks, gradeRequests, auditLogs }
 }
 
-export function getTeacherDashboardOverview(username) {
+export function getTeacherDashboardOverview(userId, username) {
   const db = getDb()
   const rooms = db.prepare(`
     SELECT r.id, r.name, r.mode,
@@ -178,10 +178,9 @@ export function getTeacherDashboardOverview(username) {
            (SELECT COUNT(*) FROM assignment_submissions WHERE room_id = r.id) as assign_sub_count,
            (SELECT COUNT(*) FROM exam_proctor_events WHERE room_id = r.id) as proctor_count
     FROM rooms r
-    JOIN room_participants rp ON rp.room_id = r.id
-    WHERE rp.username = ? AND rp.role = 'host'
+    WHERE r.owner_user_id = ?
     ORDER BY r.last_active DESC
-  `).all(username)
+  `).all(userId)
 
   const examMarks = db.prepare(`
     SELECT s.id, s.room_id, s.username as student_username, s.score, s.max_score, s.passed_tests, s.total_tests,
@@ -189,11 +188,11 @@ export function getTeacherDashboardOverview(username) {
            strftime('%Y-%m-%dT%H:%M:%SZ', s.submitted_at) as submitted_at
     FROM exam_submissions s
     JOIN exam_questions q ON s.question_id = q.id
-    JOIN room_participants rp ON rp.room_id = s.room_id
-    WHERE rp.username = ? AND rp.role = 'host'
+    JOIN rooms r ON r.id = s.room_id
+    WHERE r.owner_user_id = ?
     ORDER BY s.submitted_at DESC
     LIMIT 100
-  `).all(username)
+  `).all(userId)
 
   const assignmentMarks = db.prepare(`
     SELECT s.id, s.room_id, s.username as student_username, s.score, s.max_points as max_score, s.status, s.feedback, s.graded_by,
@@ -201,11 +200,11 @@ export function getTeacherDashboardOverview(username) {
            strftime('%Y-%m-%dT%H:%M:%SZ', s.submitted_at) as submitted_at
     FROM assignment_submissions s
     JOIN assignments a ON s.assignment_id = a.id
-    JOIN room_participants rp ON rp.room_id = s.room_id
-    WHERE rp.username = ? AND rp.role = 'host'
+    JOIN rooms r ON r.id = s.room_id
+    WHERE r.owner_user_id = ?
     ORDER BY s.submitted_at DESC
     LIMIT 100
-  `).all(username)
+  `).all(userId)
 
   const gradeRequests = db.prepare(`
     SELECT *, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as created_at_iso
@@ -218,7 +217,7 @@ export function getTeacherDashboardOverview(username) {
   return { rooms, examMarks, assignmentMarks, gradeRequests }
 }
 
-export function getStudentDashboardOverview(username) {
+export function getStudentDashboardOverview(userId) {
   const db = getDb()
   const rooms = db.prepare(`
     SELECT r.id, r.name, r.mode, rp.role,
@@ -226,9 +225,9 @@ export function getStudentDashboardOverview(username) {
            strftime('%Y-%m-%dT%H:%M:%SZ', r.last_active) as last_active
     FROM room_participants rp
     JOIN rooms r ON rp.room_id = r.id
-    WHERE rp.username = ?
+    WHERE rp.user_id = ?
     ORDER BY rp.last_joined DESC
-  `).all(username)
+  `).all(userId)
 
   const examMarks = db.prepare(`
     SELECT s.id, s.room_id, s.score, s.max_score, s.passed_tests, s.total_tests,
@@ -237,9 +236,9 @@ export function getStudentDashboardOverview(username) {
     FROM exam_submissions s
     JOIN exam_questions q ON s.question_id = q.id
     LEFT JOIN exams e ON e.room_id = s.room_id
-    WHERE s.username = ?
+    WHERE s.user_id = ?
     ORDER BY s.submitted_at DESC
-  `).all(username)
+  `).all(userId)
 
   const assignmentMarks = db.prepare(`
     SELECT s.id, s.room_id, s.score, s.max_points as max_score, s.status, s.feedback,
@@ -247,9 +246,9 @@ export function getStudentDashboardOverview(username) {
            strftime('%Y-%m-%dT%H:%M:%SZ', s.submitted_at) as submitted_at
     FROM assignment_submissions s
     JOIN assignments a ON s.assignment_id = a.id
-    WHERE s.username = ?
+    WHERE s.user_id = ?
     ORDER BY s.submitted_at DESC
-  `).all(username)
+  `).all(userId)
 
   const availableAssignments = db.prepare(`
     SELECT a.id, a.room_id, a.title, a.max_points, a.due_at, a.language,
@@ -257,7 +256,7 @@ export function getStudentDashboardOverview(username) {
     FROM assignments a
     JOIN room_participants rp ON rp.room_id = a.room_id
     JOIN rooms r ON r.id = a.room_id
-    WHERE rp.username = ?
+    WHERE rp.user_id = ?
     ORDER BY a.created_at DESC
   `).all(username)
 

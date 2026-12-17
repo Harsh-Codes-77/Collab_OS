@@ -1,7 +1,7 @@
 import { getDb } from './index.js'
 import { v4 as uuidv4 } from 'uuid'
 
-export function listAssignments(roomId, username = null, isHost = false) {
+export function listAssignments(roomId, userId = null, isHost = false) {
   const db = getDb()
   const items = db.prepare(`
     SELECT *, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as created_at_iso
@@ -24,14 +24,14 @@ export function listAssignments(roomId, username = null, isHost = false) {
         graded_at: s.graded_at_iso,
         files: safeParseJson(s.files_json, []),
       }))
-    : (username
+    : (userId
         ? db.prepare(`
             SELECT *,
                    strftime('%Y-%m-%dT%H:%M:%SZ', submitted_at) as submitted_at_iso,
                    strftime('%Y-%m-%dT%H:%M:%SZ', graded_at) as graded_at_iso
             FROM assignment_submissions
-            WHERE room_id = ? AND username = ?
-          `).all(roomId, username).map(s => ({
+            WHERE room_id = ? AND user_id = ?
+          `).all(roomId, userId).map(s => ({
             ...s,
             submitted_at: s.submitted_at_iso,
             graded_at: s.graded_at_iso,
@@ -82,31 +82,37 @@ export function deleteAssignment(roomId, assignmentId) {
   return res.changes > 0
 }
 
-export function submitAssignment({ roomId, assignmentId, username, files, notes }) {
+export function submitAssignment({ roomId, assignmentId, userId, username, files, notes }) {
   const db = getDb()
   const assignment = db.prepare('SELECT * FROM assignments WHERE id = ? AND room_id = ?').get(assignmentId, roomId)
   if (!assignment) return null
 
+  const existing = db.prepare('SELECT * FROM assignment_submissions WHERE room_id = ? AND assignment_id = ? AND user_id = ?').get(roomId, assignmentId, userId)
+  if (existing) {
+    db.prepare(`
+      UPDATE assignment_submissions
+      SET username = ?, files_json = ?, notes = ?, status = 'submitted', submitted_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `).run(username, JSON.stringify(files || []), String(notes || '').slice(0, 5000), existing.id)
+    return db.prepare('SELECT * FROM assignment_submissions WHERE id = ?').get(existing.id)
+  }
+
   const id = uuidv4()
   db.prepare(`
-    INSERT INTO assignment_submissions (id, room_id, assignment_id, username, files_json, notes, max_points, status, submitted_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'submitted', CURRENT_TIMESTAMP)
-    ON CONFLICT(room_id, assignment_id, username) DO UPDATE SET
-      files_json = excluded.files_json,
-      notes = excluded.notes,
-      status = 'submitted',
-      submitted_at = CURRENT_TIMESTAMP
+    INSERT INTO assignment_submissions (id, room_id, assignment_id, user_id, username, files_json, notes, max_points, status, submitted_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'submitted', CURRENT_TIMESTAMP)
   `).run(
     id,
     roomId,
     assignmentId,
+    userId,
     username,
     JSON.stringify(files || []),
     String(notes || '').slice(0, 5000),
     assignment.max_points || 100
   )
 
-  return db.prepare('SELECT * FROM assignment_submissions WHERE room_id = ? AND assignment_id = ? AND username = ?').get(roomId, assignmentId, username)
+  return db.prepare('SELECT * FROM assignment_submissions WHERE id = ?').get(id)
 }
 
 export function gradeAssignmentSubmission({ roomId, submissionId, score, feedback, gradedBy }) {

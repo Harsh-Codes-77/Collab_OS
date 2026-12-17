@@ -2,7 +2,7 @@ import { createContext, useContext, useReducer, useMemo, useCallback, useEffect,
 import * as Y from 'yjs'
 import { SocketIOProvider } from 'y-socket.io'
 import { io as socketIOClient } from 'socket.io-client'
-import { generateId, detectLanguage, getUserColor, getSessionToken } from '../utils/helpers'
+import { generateId, detectLanguage, getUserColor, getSessionToken, getCsrfToken, authHeaders } from '../utils/helpers'
 
 const RoomContext = createContext(null)
 
@@ -178,11 +178,12 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
             setModeConfig(ROOM_MODES[data.mode] || ROOM_MODES.pairing)
           }
           if (data.hasPassword) {
-            // Try verifying stored password or session token
+            // Try verifying stored password or session cookie
             const vRes = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/verify-password`, {
               method: 'POST',
-              headers: { 'Content-Type': 'application/json' },
-              body: JSON.stringify({ password: roomPassword || undefined, sessionToken }),
+              credentials: 'include',
+              headers: authHeaders({ 'Content-Type': 'application/json' }),
+              body: JSON.stringify({ password: roomPassword || undefined }),
             })
             if (vRes.ok) {
               setPasswordRequired(false)
@@ -202,15 +203,16 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
     }
     checkAccess()
     return () => { cancelled = true }
-  }, [roomId, sessionToken])
+  }, [roomId, roomPassword, initialModeFromUrl])
 
   const submitPassword = useCallback(async (pw) => {
     setPasswordError('')
     try {
       const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/verify-password`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ password: pw, sessionToken }),
+        credentials: 'include',
+        headers: authHeaders({ 'Content-Type': 'application/json' }),
+        body: JSON.stringify({ password: pw }),
       })
       const data = await res.json()
       if (!res.ok || !data.valid) {
@@ -226,22 +228,23 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
       setPasswordError('Could not verify password')
       return false
     }
-  }, [roomId, sessionToken])
+  }, [roomId])
 
   // ── Connect Yjs provider + main socket once authorized ──
   useEffect(() => {
     if (!authReady) return
+    let cancelled = false
 
     const newProvider = new SocketIOProvider(
       BACKEND_URL,
       roomId,
       ydoc,
       {
-        autoConnect: true,
+        autoConnect: false,
+        withCredentials: true,
         auth: {
           roomId,
           username: userName,
-          sessionToken,
           password: roomPassword || undefined,
         },
       }
@@ -254,7 +257,6 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
     newProvider.awareness.setLocalStateField('user', {
       username: userName,
       color: getUserColor(userName),
-      sessionToken,
       currentFileId: null,
       status: 'idle',
       lastActivity: Date.now(),
@@ -281,6 +283,8 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
 
     const sock = socketIOClient(BACKEND_URL, {
       transports: ['websocket'],
+      autoConnect: false,
+      withCredentials: true,
       reconnection: true,
       reconnectionAttempts: 15,
       reconnectionDelay: 1000,
@@ -295,16 +299,37 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
       }
     }
 
+    let guestTokenMem = ''
+    const initAndConnect = async () => {
+      try {
+        const hasAuthUser = !!localStorage.getItem('collabos-auth-user')
+        if (!hasAuthUser) {
+          const gRes = await fetch(`${BACKEND_URL}/api/auth/guest`, {
+            method: 'POST',
+            credentials: 'include',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ username: userName }),
+          })
+          if (gRes.ok) {
+            const gData = await gRes.json()
+            guestTokenMem = gData.guestToken || ''
+          }
+        }
+      } catch {}
+      if (!cancelled) {
+        sock.connect()
+      }
+    }
+
     sock.on('connect', () => {
       sock.emit('join-room', {
         roomId,
         username: userName,
         password: roomPassword || undefined,
         color: getUserColor(userName),
-        sessionToken,
         clientId: newProvider.awareness.clientID,
         initialMode: initialModeFromUrl || undefined,
-        authToken: localStorage.getItem('collabos-auth-token') || undefined,
+        guestToken: guestTokenMem || undefined,
       })
     })
 
@@ -317,6 +342,10 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
       setPasswordError(message || 'Incorrect password')
       setPasswordRequired(true)
       setAuthReady(false)
+    })
+
+    sock.on('auth-required', ({ message }) => {
+      setRoomError(message || 'Authentication required for this session')
     })
 
     sock.on('room-error', ({ message }) => {
@@ -342,6 +371,17 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
       if (data.userRole) setUserRole(data.userRole)
       setServerReadOnly(!!data.readOnly)
       setHasWriteAccess(!!data.hasWriteAccess)
+      if (data.guestToken) {
+        guestTokenMem = data.guestToken
+      }
+      if (data.userId || data.username) {
+        const curUser = newProvider.awareness.getLocalState()?.user || {}
+        newProvider.awareness.setLocalStateField('user', {
+          ...curUser,
+          username: data.username || userName,
+          userId: data.userId,
+        })
+      }
       if (data.mode && ROOM_MODES[data.mode]) {
         setRoomModeState(data.mode)
         setModeConfig(ROOM_MODES[data.mode])
@@ -351,6 +391,17 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
         dispatch({ type: ACTIONS.SET_FOLLOWING, payload: data.spotlightClientId })
       }
       if (data.isHost) applyInitialMode(data.mode)
+
+      // Connect Yjs ONLY after main socket confirms an active joined session
+      if (newProvider.socket) {
+        newProvider.socket.auth = {
+          roomId,
+          username: data.username || userName,
+          password: roomPassword || undefined,
+          ...(guestTokenMem ? { guestToken: guestTokenMem } : {}),
+        }
+      }
+      newProvider.connect()
     })
 
     sock.on('room:mode-changed', ({ mode }) => {
@@ -401,8 +452,10 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
     })
 
     setMainSocket(sock)
+    initAndConnect()
 
     return () => {
+      cancelled = true
       newProvider.awareness.off('change', updateAwarenessUsers)
       newProvider.disconnect()
       window.removeEventListener('beforeunload', handleBeforeUnload)
@@ -411,17 +464,18 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
       }
       sock.disconnect()
     }
-  }, [authReady, roomId, userName, ydoc, sessionToken, roomPassword])
+  }, [authReady, roomId, userName, ydoc, roomPassword, initialModeFromUrl])
 
-  // Merge awareness users with server authoritative roles by clientId / sessionToken (never collide duplicate names)
+  // Merge awareness users with server authoritative roles by clientId / userId (never collide duplicate names)
   const mergedUsers = useMemo(() => {
     return state.users.map(u => {
       const srv = serverUsers.find(s =>
         (s.clientId != null && u.clientId != null && Number(s.clientId) === Number(u.clientId)) ||
-        (s.sessionToken && u.sessionToken && s.sessionToken === u.sessionToken)
-      ) || serverUsers.find(s => s.clientId == null && !s.sessionToken && s.username === u.username)
+        (s.userId && u.userId && s.userId === u.userId)
+      ) || serverUsers.find(s => s.clientId == null && !s.userId && s.username === u.username)
       return {
         ...u,
+        userId: srv?.userId || u.userId,
         socketId: srv?.socketId || u.socketId,
         userRole: srv?.userRole || u.userRole || 'guest',
         isHost: srv ? !!srv.isHost : false,

@@ -53,6 +53,7 @@ export default function AuthPage({ adminOnly = false }) {
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState('')
+  const [notice, setNotice] = useState('')
   const [submitting, setSubmitting] = useState(false)
 
   const currentPortal = adminOnly ? ADMIN_PORTAL : (PORTALS.find(p => p.id === portal) || PORTALS[0])
@@ -61,11 +62,18 @@ export default function AuthPage({ adminOnly = false }) {
   const handleSubmit = async (e) => {
     e.preventDefault()
     setError('')
+    setNotice('')
     setSubmitting(true)
     try {
       if (mode === 'register' && currentPortal.canRegister) {
         const regRole = portal === 'teacher' ? 'teacher' : 'student'
-        const u = await register({ username, email, password, role: regRole })
+        const res = await register({ username, email, password, role: regRole })
+        if (res?.pendingApproval) {
+          setNotice('Teacher registration submitted! Your account is pending administrator approval before sign-in.')
+          setMode('login')
+          return
+        }
+        const u = res?.user || res
         navigate(portal === 'friends' ? '/friends' : (u.role === 'teacher' ? '/teacher' : '/student'))
       } else {
         const u = await login({ identifier: email, password, portalRole: portal })
@@ -221,6 +229,12 @@ export default function AuthPage({ adminOnly = false }) {
                   style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '13px' }}
                 />
               </div>
+
+              {notice && (
+                <div className="p-2.5 rounded text-xs" style={{ background: 'rgba(56,189,248,0.12)', border: '1px solid rgba(56,189,248,0.35)', color: '#38bdf8' }}>
+                  {notice}
+                </div>
+              )}
 
               {error && (
                 <div className="p-2.5 rounded text-xs" style={{ background: 'var(--color-error-muted)', border: '1px solid var(--color-error-border)', color: 'var(--color-error)' }}>

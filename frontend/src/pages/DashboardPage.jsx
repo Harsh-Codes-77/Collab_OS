@@ -25,11 +25,9 @@ export default function DashboardPage() {
 
     const fetchSessions = async () => {
       try {
-        const headers = {}
-        const tok = localStorage.getItem('collabos-auth-token')
-        if (tok) headers.Authorization = `Bearer ${tok}`
-        headers['x-session-token'] = getSessionToken()
-        const res = await fetch(`${BACKEND_URL}/api/users/${encodeURIComponent(username)}/sessions`, { headers })
+        const res = await fetch(`${BACKEND_URL}/api/users/${encodeURIComponent(username)}/sessions`, {
+          credentials: 'include',
+        })
         if (!res.ok) throw new Error('Failed to load sessions')
         const data = await res.json()
         setSessions(data.sessions || [])
@@ -46,13 +44,11 @@ export default function DashboardPage() {
   const handleRemoveSession = async (e, roomId) => {
     e.stopPropagation()
     try {
-      const headers = {}
-      const tok = localStorage.getItem('collabos-auth-token')
-      if (tok) headers.Authorization = `Bearer ${tok}`
-      headers['x-session-token'] = getSessionToken()
+      const csrfMatch = document.cookie.match(/(?:^|;\s*)collabos_csrf=([^;]+)/)
       const res = await fetch(`${BACKEND_URL}/api/users/${encodeURIComponent(username)}/sessions/${encodeURIComponent(roomId)}`, {
         method: 'DELETE',
-        headers,
+        credentials: 'include',
+        headers: csrfMatch?.[1] ? { 'X-CSRF-Token': decodeURIComponent(csrfMatch[1]) } : undefined,
       })
       if (res.ok) {
         setSessions(prev => prev.filter(s => s.id !== roomId))

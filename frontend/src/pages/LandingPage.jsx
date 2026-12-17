@@ -117,12 +117,14 @@ export default function LandingPage() {
     // Creating a new room via backend API so password, maxParticipants, name & mode are persisted
     setCreating(true)
     try {
-      const sessionToken = getSessionToken()
-      const headers = { 'Content-Type': 'application/json' }
-      const authTok = localStorage.getItem('collabos-auth-token')
-      if (authTok) headers.Authorization = `Bearer ${authTok}`
+      const csrfMatch = document.cookie.match(/(?:^|;\s*)collabos_csrf=([^;]+)/)
+      const headers = {
+        'Content-Type': 'application/json',
+        ...(csrfMatch?.[1] ? { 'X-CSRF-Token': decodeURIComponent(csrfMatch[1]) } : {}),
+      }
       const res = await fetch(`${BACKEND_URL}/api/rooms`, {
         method: 'POST',
+        credentials: 'include',
         headers,
         body: JSON.stringify({
           name: roomName || undefined,
@@ -130,7 +132,6 @@ export default function LandingPage() {
           maxParticipants: maxParticipants ? Number(maxParticipants) : 10,
           defaultLanguage,
           mode,
-          sessionToken,
           username,
         }),
       })

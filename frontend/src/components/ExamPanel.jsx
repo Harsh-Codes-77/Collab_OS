@@ -292,9 +292,8 @@ export default function ExamPanel({ isOpen, onClose }) {
 
   const handleExportCsv = async () => {
     try {
-      const authTok = localStorage.getItem('collabos-auth-token')
-      const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/exam/export-csv?sessionToken=${encodeURIComponent(sessionToken)}`, {
-        headers: authTok ? { Authorization: `Bearer ${authTok}` } : undefined,
+      const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/exam/export-csv`, {
+        credentials: 'include',
       })
       if (!res.ok) throw new Error('Failed to export gradebook CSV')
       const blob = await res.blob()

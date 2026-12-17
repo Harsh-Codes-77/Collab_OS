@@ -6,7 +6,7 @@ function genInviteCode() {
   return 'SQD-' + Math.random().toString(36).substring(2, 6).toUpperCase()
 }
 
-export function createStudyGroup({ name, description = '', username }) {
+export function createStudyGroup({ name, description = '', username, userId = null }) {
   const db = getDb()
   const cleanName = String(name || '').trim()
   if (!cleanName) throw new Error('Group name is required')
@@ -19,6 +19,7 @@ export function createStudyGroup({ name, description = '', username }) {
   upsertRoom(roomId, {
     name: `${cleanName} — Shared Screen`,
     mode: 'friends',
+    owner_user_id: userId || null,
     max_participants: 25,
     default_language: 'javascript',
   })

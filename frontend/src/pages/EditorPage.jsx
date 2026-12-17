@@ -242,13 +242,16 @@ function EditorLayout() {
   const handleFork = useCallback(async () => {
     try {
       addToast('Creating fork...', 'info')
-      const headers = { 'Content-Type': 'application/json' }
-      const tok = localStorage.getItem('collabos-auth-token')
-      if (tok) headers.Authorization = `Bearer ${tok}`
+      const csrfMatch = document.cookie.match(/(?:^|;\s*)collabos_csrf=([^;]+)/)
+      const headers = {
+        'Content-Type': 'application/json',
+        ...(csrfMatch?.[1] ? { 'X-CSRF-Token': decodeURIComponent(csrfMatch[1]) } : {}),
+      }
       const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/fork`, {
         method: 'POST',
+        credentials: 'include',
         headers,
-        body: JSON.stringify({ username: userName, sessionToken })
+        body: JSON.stringify({ username: userName })
       })
       const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.error || 'Fork failed')
@@ -627,7 +630,7 @@ function EditorLayout() {
                   const myClientId = room.provider?.awareness?.clientID
                   const isMe = (myClientId != null && user.clientId != null)
                     ? Number(user.clientId) === Number(myClientId)
-                    : (user.sessionToken ? user.sessionToken === sessionToken : user.username === userName)
+                    : user.username === userName
                   const clientId = user.clientId
 
                   const handleSpotlight = () => {

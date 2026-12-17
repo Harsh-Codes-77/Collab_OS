@@ -4,7 +4,7 @@ import jwt from 'jsonwebtoken'
 import { v4 as uuidv4 } from 'uuid'
 import { getDb } from './index.js'
 
-const JWT_EXPIRES_IN = '7d'
+const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '2h'
 
 let runtimeJwtSecret = null
 
@@ -34,7 +34,15 @@ function getJwtSecret() {
 
 export function signAuthToken(user) {
   return jwt.sign(
-    { id: user.id, username: user.username, email: user.email, role: user.role },
+    {
+      kind: 'user',
+      id: user.id,
+      username: user.username,
+      email: user.email,
+      role: user.role,
+      jti: uuidv4(),
+      issuedAtMs: Date.now(),
+    },
     getJwtSecret(),
     { expiresIn: JWT_EXPIRES_IN }
   )
@@ -43,10 +51,83 @@ export function signAuthToken(user) {
 export function verifyAuthToken(token) {
   if (!token) return null
   try {
-    return jwt.verify(token, getJwtSecret())
+    const decoded = jwt.verify(token, getJwtSecret())
+    if (!decoded || decoded.kind === 'guest') return null
+    const db = getDb()
+    if (decoded.jti) {
+      const revoked = db.prepare('SELECT 1 FROM revoked_tokens WHERE jti = ?').get(decoded.jti)
+      if (revoked) return null
+    }
+    if (decoded.id) {
+      const revokedUser = db.prepare('SELECT revoked_before FROM revoked_users WHERE user_id = ?').get(decoded.id)
+      if (revokedUser && (!decoded.issuedAtMs || decoded.issuedAtMs <= revokedUser.revoked_before)) {
+        return null
+      }
+    }
+    return decoded
   } catch {
     return null
   }
+}
+
+export function signGuestToken({ guestId, username }) {
+  return jwt.sign(
+    {
+      kind: 'guest',
+      guestId,
+      username,
+      jti: uuidv4(),
+      issuedAtMs: Date.now(),
+    },
+    getJwtSecret(),
+    { expiresIn: JWT_EXPIRES_IN }
+  )
+}
+
+export function verifyGuestToken(token) {
+  if (!token) return null
+  try {
+    const decoded = jwt.verify(token, getJwtSecret())
+    if (!decoded || decoded.kind !== 'guest' || !decoded.guestId || !decoded.username) return null
+    const db = getDb()
+    if (decoded.jti) {
+      const revoked = db.prepare('SELECT 1 FROM revoked_tokens WHERE jti = ?').get(decoded.jti)
+      if (revoked) return null
+    }
+    return decoded
+  } catch {
+    return null
+  }
+}
+
+export function revokeToken(token) {
+  if (!token) return
+  try {
+    const decoded = jwt.verify(token, getJwtSecret())
+    if (decoded?.jti) {
+      const db = getDb()
+      const expMs = decoded.exp ? decoded.exp * 1000 : Date.now() + 7200_000
+      db.prepare('INSERT OR IGNORE INTO revoked_tokens (jti, expires_at) VALUES (?, ?)').run(decoded.jti, expMs)
+      db.prepare('DELETE FROM revoked_tokens WHERE expires_at < ?').run(Date.now())
+    }
+  } catch {}
+}
+
+export function revokeUserTokens(userId) {
+  if (!userId) return
+  const db = getDb()
+  db.prepare(`
+    INSERT INTO revoked_users (user_id, revoked_before) VALUES (?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET revoked_before = excluded.revoked_before
+  `).run(userId, Date.now())
+}
+
+export function isRegisteredUsername(username) {
+  const clean = String(username || '').trim()
+  if (!clean) return false
+  const db = getDb()
+  const row = db.prepare('SELECT id FROM users WHERE lower(username) = lower(?) LIMIT 1').get(clean)
+  return !!row
 }
 
 export async function ensureSeedUsers() {
@@ -90,13 +171,18 @@ export async function registerUser({ username, email, password, role = 'student'
 
   const hash = await bcrypt.hash(String(password), 10)
   const id = uuidv4()
+  const initialStatus = safeRole === 'teacher' ? 'pending' : 'active'
+
   db.prepare(`
     INSERT INTO users (id, username, email, password_hash, role, status)
-    VALUES (?, ?, ?, ?, ?, 'active')
-  `).run(id, cleanName, cleanEmail, hash, safeRole)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(id, cleanName, cleanEmail, hash, safeRole, initialStatus)
 
   const user = getUserById(id)
-  return { user, token: signAuthToken(user) }
+  if (initialStatus === 'pending') {
+    return { user, token: null, pendingApproval: true }
+  }
+  return { user, token: signAuthToken(user), pendingApproval: false }
 }
 
 export async function authenticateUser({ identifier, password, expectedRole = null }) {
@@ -109,10 +195,12 @@ export async function authenticateUser({ identifier, password, expectedRole = nu
   `).get(cleanId, cleanId)
 
   if (!row) throw new Error('Invalid credentials')
-  if (row.status === 'suspended') throw new Error('This account has been suspended by an administrator')
 
   const valid = await bcrypt.compare(String(password), row.password_hash)
   if (!valid) throw new Error('Invalid credentials')
+
+  if (row.status === 'pending') throw new Error('Your teacher account is pending administrator approval')
+  if (row.status === 'suspended') throw new Error('This account has been suspended by an administrator')
 
   if (expectedRole && expectedRole !== 'any') {
     if (expectedRole === 'friends' && !['student', 'teacher', 'admin'].includes(row.role)) {
@@ -145,7 +233,7 @@ export function listAllUsers() {
            strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as created_at,
            strftime('%Y-%m-%dT%H:%M:%SZ', last_login) as last_login
     FROM users
-    ORDER BY created_at DESC
+    ORDER BY CASE WHEN status = 'pending' THEN 0 ELSE 1 END, created_at DESC
   `).all()
 }
 
@@ -157,18 +245,22 @@ export function updateUserAdmin(userId, { role, status }) {
     fields.push('role = ?')
     values.push(role)
   }
-  if (status && ['active', 'suspended'].includes(status)) {
+  if (status && ['active', 'pending', 'suspended'].includes(status)) {
     fields.push('status = ?')
     values.push(status)
   }
   if (fields.length === 0) return getUserById(userId)
   values.push(userId)
   db.prepare(`UPDATE users SET ${fields.join(', ')} WHERE id = ?`).run(...values)
+  if (status && status !== 'active') {
+    revokeUserTokens(userId)
+  }
   return getUserById(userId)
 }
 
 export function deleteUserById(userId) {
   const db = getDb()
+  revokeUserTokens(userId)
   const res = db.prepare('DELETE FROM users WHERE id = ?').run(userId)
   return res.changes > 0
 }

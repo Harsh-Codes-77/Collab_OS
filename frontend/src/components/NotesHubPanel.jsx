@@ -129,6 +129,11 @@ export default function NotesHubPanel({ isOpen, onClose }) {
 
       const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/notes/upload`, {
         method: 'POST',
+        credentials: 'include',
+        headers: (() => {
+          const m = document.cookie.match(/(?:^|;\s*)collabos_csrf=([^;]+)/)
+          return m?.[1] ? { 'X-CSRF-Token': decodeURIComponent(m[1]) } : undefined
+        })(),
         body: fd,
       })
       const data = await res.json()
