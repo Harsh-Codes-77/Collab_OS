@@ -50,7 +50,7 @@ import {
 
 const upload = multer({
   storage: multer.memoryStorage(),
-  limits: { fileSize: 10 * 1024 * 1024 },
+  limits: { fileSize: 5 * 1024 * 1024 },
 })
 
 const app = express()
@@ -59,16 +59,21 @@ const httpServer = createServer(app)
 // ── Config ──
 const PORT = process.env.PORT || 5000
 const DEFAULT_ORIGINS = 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173'
-const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || DEFAULT_ORIGINS).split(',').map(s => s.trim())
+const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || DEFAULT_ORIGINS).split(',').map(s => s.trim()).filter(Boolean)
+
+function isOriginAllowed(origin) {
+  if (!origin) return true
+  return ALLOWED_ORIGINS.includes('*') || ALLOWED_ORIGINS.includes(origin)
+}
 
 // ── Middleware ──
 app.use(cookieParser())
 app.use(cors({
   origin: (origin, callback) => {
-    if (!origin || ALLOWED_ORIGINS.includes(origin) || ALLOWED_ORIGINS.includes('*')) {
+    if (isOriginAllowed(origin)) {
       callback(null, true)
     } else {
-      callback(null, true)
+      callback(null, false)
     }
   },
   credentials: true,
@@ -161,8 +166,41 @@ await ensureSeedUsers()
 
 // ── Socket.IO ──
 const io = new Server(httpServer, {
-  cors: { origin: true, credentials: true, methods: ['GET', 'POST'] },
+  cors: {
+    origin: (origin, callback) => {
+      if (isOriginAllowed(origin)) callback(null, true)
+      else callback(new Error('Origin not allowed by CORS'), false)
+    },
+    credentials: true,
+    methods: ['GET', 'POST'],
+  },
+  allowRequest: (req, callback) => {
+    const origin = req.headers.origin
+    if (isOriginAllowed(origin)) callback(null, true)
+    else callback('Origin not allowed', false)
+  },
 })
+
+const passwordAttemptBuckets = new Map() // `${ip}|${roomId}` -> { count, resetTime }
+
+function checkPasswordRateLimit(ip, roomId) {
+  const maxAttempts = Math.max(1, Number(process.env.MAX_PASSWORD_ATTEMPTS_PER_MIN) || 8)
+  const key = `${ip || 'unknown'}|${roomId}`
+  const now = Date.now()
+  let bucket = passwordAttemptBuckets.get(key)
+  if (!bucket || now > bucket.resetTime) {
+    bucket = { count: 0, resetTime: now + 60_000 }
+    passwordAttemptBuckets.set(key, bucket)
+  }
+  if (bucket.count >= maxAttempts) {
+    return { allowed: false, retryAfterMs: bucket.resetTime - now }
+  }
+  return {
+    allowed: true,
+    recordFailure() { bucket.count++ },
+    clear() { passwordAttemptBuckets.delete(key) },
+  }
+}
 
 // ── Room management state ──
 const activeRooms = new Map()      // roomId -> { ydoc, saveTimer, lastActivity }
@@ -309,14 +347,144 @@ function isSocketHost(socket) {
   return !!dbRoom?.owner_user_id && dbRoom.owner_user_id === socket.data.userId
 }
 
+function getIdentityFromSocket(socket) {
+  if (!socket?.data?.userId) return null
+  return {
+    kind: socket.data.authUser ? 'user' : 'guest',
+    userId: socket.data.userId,
+    username: socket.data.username,
+    role: socket.data.userRole || 'guest',
+    user: socket.data.authUser || null,
+  }
+}
+
+export function canAccessRoom(identity, roomId, action, ctx = {}) {
+  if (!roomId) return { ok: false, status: 400, reason: 'Room ID is required' }
+  const dbRoom = getRoom(roomId)
+  if (!dbRoom) return { ok: false, status: 404, reason: 'Room not found' }
+
+  if (action === 'room:embed') {
+    return isEmbedEnabledForRoom(roomId)
+      ? { ok: true }
+      : { ok: false, status: 403, reason: 'Embed is disabled by host' }
+  }
+
+  if (!identity || !identity.userId || identity.kind === 'revoked' || identity.kind === 'invalid') {
+    return { ok: false, status: 401, reason: 'Authentication required' }
+  }
+
+  if (isUserBanned(roomId, identity.userId) || kickedKeys.get(roomId)?.has(identity.userId)) {
+    return { ok: false, status: 403, reason: 'You have been removed from this room' }
+  }
+
+  const mode = dbRoom.mode || 'pairing'
+  if (['teaching', 'interview', 'exam'].includes(mode) && identity.kind !== 'user') {
+    return { ok: false, status: 401, reason: 'Registered account required for this room mode' }
+  }
+
+  const isOwner = !!(dbRoom.owner_user_id && dbRoom.owner_user_id === identity.userId)
+  const isHost = isOwner && !(identity.role === 'student' && ['exam', 'teaching', 'interview'].includes(mode))
+
+  const hasJoinedSocket = Array.from(roomUsers.get(roomId)?.values() || []).some((u) => u.userId === identity.userId)
+  const hasJoinedDb = !!getDb().prepare('SELECT 1 FROM room_participants WHERE room_id = ? AND user_id = ? LIMIT 1').get(roomId, identity.userId)
+  const isMember = isOwner || hasJoinedSocket || hasJoinedDb
+
+  const passwordPassed = !dbRoom.password_hash || isOwner || !!authorizedTokens.get(roomId)?.has(identity.userId)
+
+  if (['yjs:connect', 'yjs:write', 'checkpoint:list', 'checkpoint:preview', 'checkpoint:save', 'checkpoint:restore', 'room:fork', 'document:extract', 'notes:upload', 'notes:list', 'notes:save', 'notes:delete', 'exam:import', 'exam:export', 'execute', 'chat:send', 'chat:read', 'host:manage', 'room:set-mode', 'room:set-embed', 'room:delete', 'exam:manage', 'exam:lifecycle', 'exam:manual-grade', 'assignments:manage', 'interview:manage'].includes(action)) {
+    if (!passwordPassed) {
+      return { ok: false, status: 403, reason: 'Room password required' }
+    }
+    if (!isMember) {
+      return { ok: false, status: 403, reason: 'You must be a member of this room' }
+    }
+  }
+
+  switch (action) {
+    case 'yjs:connect':
+      return hasJoinedSocket
+        ? { ok: true, isHost }
+        : { ok: false, status: 403, reason: 'No active joined session for this room' }
+
+    case 'yjs:write':
+    case 'checkpoint:save':
+    case 'execute':
+    case 'chat:send':
+      if (!hasJoinedSocket) return { ok: false, status: 403, reason: 'Not joined to room' }
+      if (ctx.socket && isUserReadOnly(roomId, ctx.socket)) {
+        return { ok: false, status: 403, reason: 'Read-only access' }
+      }
+      return { ok: true, isHost }
+
+    case 'checkpoint:restore':
+      if (!hasJoinedSocket) return { ok: false, status: 403, reason: 'Not joined to room' }
+      if (['teaching', 'exam'].includes(mode) && !isHost) {
+        return { ok: false, status: 403, reason: 'Only the host can restore save points in Teaching or Exam rooms' }
+      }
+      if (ctx.socket && isUserReadOnly(roomId, ctx.socket)) {
+        return { ok: false, status: 403, reason: 'Read-only participants cannot restore save points' }
+      }
+      return { ok: true, isHost }
+
+    case 'checkpoint:list':
+    case 'checkpoint:preview':
+    case 'notes:list':
+    case 'chat:read':
+      return hasJoinedSocket ? { ok: true, isHost } : { ok: false, status: 403, reason: 'Not joined to room' }
+
+    case 'room:fork':
+      if (mode === 'exam' && !isOwner) {
+        return { ok: false, status: 403, reason: 'Only the room owner can fork exam rooms' }
+      }
+      if (identity.role === 'student' && ['teaching', 'interview'].includes(mode)) {
+        return { ok: false, status: 403, reason: 'Students cannot fork teaching or interview rooms' }
+      }
+      return { ok: true, isHost }
+
+    case 'document:extract':
+      if (identity.kind !== 'user') return { ok: false, status: 401, reason: 'Login required' }
+      if (identity.role === 'student') return { ok: false, status: 403, reason: 'Students cannot extract exam questions from documents' }
+      return { ok: true, isHost }
+
+    case 'notes:upload':
+      if (identity.kind !== 'user') return { ok: false, status: 401, reason: 'Login required to upload notes' }
+      if (ctx.scope === 'host_private' && !isHost) {
+        return { ok: false, status: 403, reason: 'Only the host can upload private host notes' }
+      }
+      if (ctx.scope === 'shared' && mode === 'teaching' && !isHost) {
+        return { ok: false, status: 403, reason: 'Shared notes are read-only during Teaching broadcast' }
+      }
+      return { ok: true, isHost }
+
+    case 'exam:import':
+    case 'exam:export':
+    case 'host:manage':
+    case 'room:set-mode':
+    case 'room:set-embed':
+    case 'room:delete':
+    case 'exam:manage':
+    case 'exam:lifecycle':
+    case 'assignments:manage':
+    case 'interview:manage':
+      return isHost ? { ok: true, isHost: true } : { ok: false, status: 403, reason: 'Only the room host can perform this action' }
+
+    case 'exam:manual-grade':
+      return identity.role === 'admin'
+        ? { ok: true, isHost }
+        : { ok: false, status: 403, reason: 'Only Administrator can override exam marks' }
+
+    default:
+      return { ok: true, isHost }
+  }
+}
+
 function isUserReadOnly(roomId, socket) {
   if (isSocketHost(socket)) return false
   const user = roomUsers.get(roomId)?.get(socket.id)
   if (!user) return false
   if (user.readOnly) return true
   const dbRoom = getRoom(roomId)
-  const yMetaMode = activeRooms.get(roomId)?.ydoc?.getMap('metadata')?.get('roomMode')
-  const mode = yMetaMode || dbRoom?.mode || 'pairing'
+  const mode = dbRoom?.mode || 'pairing'
   if (mode === 'teaching' && !user.hasWriteAccess) return true
   if (mode === 'exam') {
     const exam = getExamState(roomId, null, false).exam
@@ -326,11 +494,6 @@ function isUserReadOnly(roomId, socket) {
 }
 
 function isEmbedEnabledForRoom(roomId) {
-  const active = activeRooms.get(roomId)
-  if (active) {
-    const metaVal = active.ydoc.getMap('metadata').get('publicEmbedEnabled')
-    if (metaVal !== undefined) return !!metaVal
-  }
   const dbRoom = getRoom(roomId)
   return !!dbRoom?.public_embed
 }
@@ -442,33 +605,30 @@ if (ySocketIO.nsp) {
         return next(new Error('Authentication required for Yjs connection'))
       }
 
-      if (isUserBanned(roomId, identity.userId) || kickedKeys.get(roomId)?.has(identity.userId)) {
-        return next(new Error('You have been kicked from this room'))
-      }
-
-      const roomUserMap = roomUsers.get(roomId)
-      const hasJoinedSession = roomUserMap
-        ? Array.from(roomUserMap.values()).some((u) => u.userId === identity.userId)
-        : false
-      if (!hasJoinedSession) {
-        return next(new Error('No active joined session for this room'))
-      }
-
-      if (dbRoom?.password_hash) {
-        const isAlreadyAuthorized = authorizedTokens.get(roomId)?.has(identity.userId)
-        if (!isAlreadyAuthorized) {
-          if (!password) return next(new Error('Password required'))
-          const valid = await bcrypt.compare(password, dbRoom.password_hash)
-          if (!valid) return next(new Error('Invalid password'))
-          if (!authorizedTokens.has(roomId)) authorizedTokens.set(roomId, new Set())
-          authorizedTokens.get(roomId).add(identity.userId)
+      if (dbRoom?.password_hash && password && !authorizedTokens.get(roomId)?.has(identity.userId)) {
+        const ip = socket.handshake.address || socket.conn?.remoteAddress
+        const rate = checkPasswordRateLimit(ip, roomId)
+        if (!rate.allowed) return next(new Error('Too many password attempts. Please wait a minute.'))
+        const valid = await bcrypt.compare(String(password), dbRoom.password_hash)
+        if (!valid) {
+          rate.recordFailure()
+          return next(new Error('Invalid password'))
         }
+        rate.clear()
+        if (!authorizedTokens.has(roomId)) authorizedTokens.set(roomId, new Set())
+        authorizedTokens.get(roomId).add(identity.userId)
+      }
+
+      const access = canAccessRoom(identity, roomId, 'yjs:connect')
+      if (!access.ok) {
+        return next(new Error(access.reason))
       }
 
       socket.data.roomId = roomId
       socket.data.userId = identity.userId
       socket.data.username = identity.username
       socket.data.userRole = identity.role
+      socket.data.authUser = identity.user || null
       socket.data.userKey = identity.userId
       return next()
     } catch (err) {
@@ -485,9 +645,6 @@ if (ySocketIO.nsp) {
         }
         const roomId = socket.data.roomId
         const userId = socket.data.userId
-        if (!userId || isUserBanned(roomId, userId) || kickedKeys.get(roomId)?.has(userId)) {
-          return next(new Error('Kicked'))
-        }
         const roomUserMap = roomUsers.get(roomId)
         let mainSock = null
         if (roomUserMap) {
@@ -498,11 +655,9 @@ if (ySocketIO.nsp) {
             }
           }
         }
-        if (!mainSock) {
-          return next(new Error('No active joined session'))
-        }
-        if (isUserReadOnly(roomId, mainSock)) {
-          return next(new Error('Read-only access'))
+        const access = canAccessRoom(getIdentityFromSocket(socket), roomId, 'yjs:write', { socket: mainSock })
+        if (!access.ok || !mainSock) {
+          return next(new Error(access.reason || 'Read-only access'))
         }
       }
       return next()
@@ -547,11 +702,6 @@ ySocketIO.on('document-loaded', (ydoc) => {
 
   const yFileTree = ydoc.getArray('fileTree')
   const yMeta = ydoc.getMap('metadata')
-  if (dbRoom?.mode && !yMeta.get('roomMode')) {
-    ydoc.transact(() => {
-      yMeta.set('roomMode', dbRoom.mode)
-    })
-  }
   if (yFileTree.length === 0 && !yMeta.get('initialized')) {
     const fileId = Math.random().toString(36).substring(2, 9)
     const yFiles = ydoc.getMap('files')
@@ -566,12 +716,6 @@ ySocketIO.on('document-loaded', (ydoc) => {
         parentId: null,
         language: dbRoom?.default_language || 'javascript',
       }])
-      if (dbRoom?.mode && !yMeta.get('roomMode')) {
-        yMeta.set('roomMode', dbRoom.mode)
-      }
-      if (dbRoom?.public_embed) {
-        yMeta.set('publicEmbedEnabled', true)
-      }
       yMeta.set('initialized', true)
     })
 
@@ -582,20 +726,6 @@ ySocketIO.on('document-loaded', (ydoc) => {
       console.error(`Failed to save initial snapshot for room ${roomId}:`, err.message)
     }
   }
-
-  // Keep SQLite rooms.mode / rooms.public_embed synced with yMeta
-  yMeta.observe(() => {
-    try {
-      const mode = yMeta.get('roomMode')
-      const embed = yMeta.get('publicEmbedEnabled')
-      const updates = {}
-      if (mode) updates.mode = mode
-      if (embed !== undefined) updates.public_embed = !!embed
-      if (Object.keys(updates).length > 0 && getRoom(roomId)) {
-        updateRoom(roomId, updates)
-      }
-    } catch {}
-  })
 
   activeRooms.set(roomId, { ydoc, saveTimer: null, lastActivity: Date.now() })
 
@@ -709,19 +839,27 @@ io.on('connection', (socket) => {
       return
     }
 
-    // Password check (keyed by verified userId)
+    // Password check (keyed by verified userId) + rate limit per IP and room
     if (room?.password_hash) {
       const alreadyAuth = authorizedTokens.get(roomId)?.has(userKey)
       if (!alreadyAuth) {
+        const ip = socket.handshake.address || socket.conn?.remoteAddress
+        const rate = checkPasswordRateLimit(ip, roomId)
+        if (!rate.allowed) {
+          socket.emit('room-error', { message: 'Too many password attempts. Please wait a minute.' })
+          return
+        }
         if (!password) {
           socket.emit('password-required', { roomId })
           return
         }
         const valid = await bcrypt.compare(password, room.password_hash)
         if (!valid) {
+          rate.recordFailure()
           socket.emit('password-invalid', { roomId, message: 'Incorrect room password' })
           return
         }
+        rate.clear()
         if (!authorizedTokens.has(roomId)) authorizedTokens.set(roomId, new Set())
         authorizedTokens.get(roomId).add(userKey)
       }
@@ -838,7 +976,8 @@ io.on('connection', (socket) => {
   // ── Chat ──
   safeOn(socket, 'chat:send', ({ message }) => {
     const roomId = socket.data.roomId
-    if (!roomId || !message || typeof message !== 'string') return
+    if (!canAccessRoom(getIdentityFromSocket(socket), roomId, 'chat:send', { socket }).ok) return
+    if (!message || typeof message !== 'string') return
     const sanitized = message.slice(0, 2000).trim()
     if (!sanitized) return
 
@@ -870,6 +1009,7 @@ io.on('connection', (socket) => {
 
   safeOn(socket, 'chat:history', ({ roomId }) => {
     if (!roomId || socket.data.roomId !== roomId) return
+    if (!canAccessRoom(getIdentityFromSocket(socket), roomId, 'chat:read').ok) return
     const messages = loadMessages(roomId, 200)
     socket.emit('chat:history', { messages })
   })
@@ -970,17 +1110,14 @@ io.on('connection', (socket) => {
 
   safeOn(socket, 'host:set-mode', ({ mode }) => {
     const roomId = socket.data.roomId
-    if (!roomId || !isSocketHost(socket)) return
+    const access = canAccessRoom(getIdentityFromSocket(socket), roomId, 'room:set-mode')
+    if (!access.ok) return
     if (!['pairing', 'teaching', 'interview', 'exam', 'friends'].includes(mode)) return
     if (socket.data.userRole === 'student' && ['exam', 'teaching', 'interview'].includes(mode)) {
       socket.emit('room-error', { message: 'Students cannot switch rooms to Exam, Teaching, or Interview mode' })
       return
     }
     updateRoom(roomId, { mode })
-    const active = activeRooms.get(roomId)
-    if (active) {
-      active.ydoc.getMap('metadata').set('roomMode', mode)
-    }
     if (mode !== 'teaching') {
       roomSpotlights.delete(roomId)
     }
@@ -1002,12 +1139,9 @@ io.on('connection', (socket) => {
 
   safeOn(socket, 'host:set-embed', ({ enabled }) => {
     const roomId = socket.data.roomId
-    if (!roomId || !isSocketHost(socket)) return
+    const access = canAccessRoom(getIdentityFromSocket(socket), roomId, 'room:set-embed')
+    if (!access.ok) return
     updateRoom(roomId, { public_embed: !!enabled })
-    const active = activeRooms.get(roomId)
-    if (active) {
-      active.ydoc.getMap('metadata').set('publicEmbedEnabled', !!enabled)
-    }
     if (!enabled) {
       disconnectYjsEmbeds(roomId)
     }
@@ -1096,13 +1230,9 @@ io.on('connection', (socket) => {
     }
 
     const roomId = socket.data.roomId
-    if (!roomId) {
-      sendResult({ error: 'Not in a room', stdout: '', stderr: 'Not connected to a room', exitCode: 1, executionTime: 0 })
-      return
-    }
-
-    if (isUserReadOnly(roomId, socket)) {
-      sendResult({ error: 'Read-only access', stdout: '', stderr: 'Execution disabled in read-only mode.', exitCode: 1, executionTime: 0 })
+    const access = canAccessRoom(getIdentityFromSocket(socket), roomId, 'execute', { socket })
+    if (!access.ok) {
+      sendResult({ error: access.reason, stdout: '', stderr: access.reason, exitCode: 1, executionTime: 0 })
       return
     }
 
@@ -1129,12 +1259,9 @@ io.on('connection', (socket) => {
   // ── Checkpoints ──
   safeOn(socket, 'checkpoint:save', ({ label }) => {
     const roomId = socket.data.roomId
-    if (!roomId) {
-      socket.emit('checkpoint:error', { message: 'Room session not found' })
-      return
-    }
-    if (isUserReadOnly(roomId, socket)) {
-      socket.emit('checkpoint:error', { message: 'Read-only participants cannot create checkpoints' })
+    const access = canAccessRoom(getIdentityFromSocket(socket), roomId, 'checkpoint:save', { socket })
+    if (!access.ok) {
+      socket.emit('checkpoint:error', { message: access.reason })
       return
     }
 
@@ -1166,19 +1293,21 @@ io.on('connection', (socket) => {
 
   safeOn(socket, 'checkpoint:list', ({ roomId }) => {
     if (!roomId || socket.data.roomId !== roomId) return
+    const access = canAccessRoom(getIdentityFromSocket(socket), roomId, 'checkpoint:list')
+    if (!access.ok) return
     const checkpoints = loadCheckpoints(roomId)
     socket.emit('checkpoint:list', { checkpoints })
   })
 
   safeOn(socket, 'checkpoint:restore', ({ checkpointId }) => {
     const roomId = socket.data.roomId
-    if (!roomId) return
-    if (isUserReadOnly(roomId, socket)) {
-      socket.emit('checkpoint:error', { message: 'Read-only participants cannot restore checkpoints' })
+    const access = canAccessRoom(getIdentityFromSocket(socket), roomId, 'checkpoint:restore', { socket })
+    if (!access.ok) {
+      socket.emit('checkpoint:error', { message: access.reason })
       return
     }
 
-    const snapshot = loadCheckpointSnapshot(checkpointId)
+    const snapshot = loadCheckpointSnapshot(checkpointId, roomId)
     const roomData = activeRooms.get(roomId)
 
     if (snapshot && roomData) {
@@ -1208,7 +1337,9 @@ io.on('connection', (socket) => {
   safeOn(socket, 'checkpoint:preview', ({ checkpointId }) => {
     const roomId = socket.data.roomId
     if (!roomId || !checkpointId) return
-    const snapshot = loadCheckpointSnapshot(checkpointId)
+    const access = canAccessRoom(getIdentityFromSocket(socket), roomId, 'checkpoint:preview')
+    if (!access.ok) return
+    const snapshot = loadCheckpointSnapshot(checkpointId, roomId)
     if (!snapshot) return
     const tempDoc = new Y.Doc()
     Y.applyUpdate(tempDoc, new Uint8Array(snapshot))
@@ -1228,9 +1359,9 @@ io.on('connection', (socket) => {
   // ── Notes Hub (Shared, Personal, Host Private) ──
   safeOn(socket, 'notes:list', () => {
     const roomId = socket.data.roomId
-    if (!roomId) return
-    const isHost = isSocketHost(socket)
-    const notes = listNotes(roomId, socket.data.userId, isHost)
+    const access = canAccessRoom(getIdentityFromSocket(socket), roomId, 'notes:list')
+    if (!access.ok) return
+    const notes = listNotes(roomId, socket.data.userId, access.isHost)
     socket.emit('notes:list', notes)
   })
 
@@ -1239,7 +1370,9 @@ io.on('connection', (socket) => {
     if (!roomId) return
     if (!['shared', 'personal', 'host_private'].includes(scope)) return
 
-    const isHost = isSocketHost(socket)
+    const access = canAccessRoom(getIdentityFromSocket(socket), roomId, 'notes:save', { socket })
+    if (!access.ok) return
+    const isHost = access.isHost
     if (scope === 'host_private' && !isHost) {
       socket.emit('room-error', { message: 'Only the host can modify private host notes' })
       return
@@ -1962,14 +2095,22 @@ app.post('/api/rooms/:roomId/verify-password', async (req, res) => {
 
   const identity = resolveHttpIdentity(req)
   const { password } = req.body || {}
-  if (identity?.userId && authorizedTokens.get(room.id)?.has(identity.userId)) {
+  if (identity?.userId && (room.owner_user_id === identity.userId || authorizedTokens.get(room.id)?.has(identity.userId))) {
     return res.json({ valid: true })
+  }
+  const rate = checkPasswordRateLimit(req.ip, room.id)
+  if (!rate.allowed) {
+    return res.status(429).json({ valid: false, error: 'Too many password attempts. Please wait a minute.' })
   }
   if (!password) return res.status(401).json({ valid: false, error: 'Password required' })
 
   const valid = await bcrypt.compare(String(password), room.password_hash)
-  if (!valid) return res.status(401).json({ valid: false, error: 'Incorrect password' })
+  if (!valid) {
+    rate.recordFailure()
+    return res.status(401).json({ valid: false, error: 'Incorrect password' })
+  }
 
+  rate.clear()
   if (identity?.userId) {
     if (!authorizedTokens.has(room.id)) authorizedTokens.set(room.id, new Set())
     authorizedTokens.get(room.id).add(identity.userId)
@@ -1977,13 +2118,13 @@ app.post('/api/rooms/:roomId/verify-password', async (req, res) => {
   res.json({ valid: true })
 })
 
-// Embed check (actually validates room existence & publicEmbedEnabled)
+// Embed check (validates room existence & publicEmbedEnabled via canAccessRoom)
 const embedLimiter = rateLimit({ windowMs: 60 * 1000, max: 100, standardHeaders: true, legacyHeaders: false })
 app.get('/api/rooms/:roomId/embed', embedLimiter, (req, res) => {
   const room = getRoom(req.params.roomId)
   if (!room) return res.status(404).json({ enabled: false, error: 'Room not found' })
-  const enabled = isEmbedEnabledForRoom(req.params.roomId)
-  if (!enabled) return res.status(403).json({ enabled: false, error: 'Embed is disabled by host' })
+  const access = canAccessRoom(null, req.params.roomId, 'room:embed')
+  if (!access.ok) return res.status(access.status).json({ enabled: false, error: access.reason })
   res.json({ success: true, enabled: true, name: room.name })
 })
 
@@ -1991,19 +2132,21 @@ app.get('/api/rooms/:roomId/embed', embedLimiter, (req, res) => {
 app.post('/api/rooms/:roomId/fork', async (req, res) => {
   const sourceRoomId = req.params.roomId
   const dbRoom = getRoom(sourceRoomId)
-  const rawAuth = req.headers.authorization?.replace('Bearer ', '')
-  const reqUser = rawAuth ? verifyAuthToken(rawAuth) : null
-  if (dbRoom?.mode === 'exam' && reqUser?.role === 'student') {
-    return res.status(403).json({ error: 'Exam rooms cannot be forked by students' })
+  if (!dbRoom) return res.status(404).json({ error: 'Room not found or empty' })
+  const identity = resolveHttpIdentity(req)
+  const access = canAccessRoom(identity, sourceRoomId, 'room:fork')
+  if (!access.ok) {
+    return res.status(access.status).json({ error: access.reason })
   }
 
   let sourceYdoc = activeRooms.get(sourceRoomId)?.ydoc
 
   if (!sourceYdoc) {
     const snapshot = loadSnapshot(sourceRoomId)
-    if (!snapshot) return res.status(404).json({ error: 'Room not found or empty' })
     sourceYdoc = new Y.Doc()
-    Y.applyUpdate(sourceYdoc, new Uint8Array(snapshot))
+    if (snapshot) {
+      Y.applyUpdate(sourceYdoc, new Uint8Array(snapshot))
+    }
   }
 
   const newRoomId = `${sourceRoomId.slice(0, 30)}-fork-${Math.random().toString(36).substring(2, 6)}`
@@ -2025,27 +2168,28 @@ app.post('/api/rooms/:roomId/fork', async (req, res) => {
       }
     })
 
-    const sourceMeta = sourceYdoc.getMap('metadata')
     const newMeta = newYdoc.getMap('metadata')
-    newMeta.set('roomMode', sourceMeta.get('roomMode') || 'pairing')
     newMeta.set('forkedFrom', sourceRoomId)
     newMeta.set('initialized', true)
   })
 
-  const { username, sessionToken } = req.body || {}
   upsertRoom(newRoomId, {
-    name: dbRoom ? `${dbRoom.name} (Fork)` : newRoomId,
-    password_hash: null, // Forks start open so collaborator can join cleanly
-    max_participants: dbRoom?.max_participants || 10,
-    default_language: dbRoom?.default_language || 'javascript',
-    host_session_id: sessionToken || null,
-    mode: dbRoom?.mode || 'pairing',
+    name: `${dbRoom.name} (Fork)`,
+    password_hash: dbRoom.password_hash || null,
+    max_participants: dbRoom.max_participants || 10,
+    default_language: dbRoom.default_language || 'javascript',
+    owner_user_id: identity.userId,
+    mode: dbRoom.mode || 'pairing',
   })
+
+  if (!authorizedTokens.has(newRoomId)) authorizedTokens.set(newRoomId, new Set())
+  authorizedTokens.get(newRoomId).add(identity.userId)
+  upsertRoomParticipant(newRoomId, identity.userId, identity.username, 'host')
 
   const update = Y.encodeStateAsUpdate(newYdoc)
   saveSnapshot(newRoomId, Buffer.from(update))
 
-  io.to(sourceRoomId).emit('fork:created', { newRoomId, byUsername: username })
+  io.to(sourceRoomId).emit('fork:created', { newRoomId, byUsername: identity.username })
   res.json({ newRoomId })
 })
 
@@ -2110,15 +2254,12 @@ function isHttpHost(roomId, req = null) {
 }
 
 // Extract text, summary, and structured/generated questions from uploaded file or pasted text
-app.post('/api/rooms/:roomId/extract-document', upload.single('file'), async (req, res) => {
+app.post('/api/rooms/:roomId/extract-document', requireAuth, upload.single('file'), async (req, res) => {
   try {
     const { roomId } = req.params
-    if (!getRoom(roomId)) return res.status(404).json({ error: 'Room not found' })
-    const rawToken = (req.headers.authorization || '').replace(/^Bearer\s+/i, '')
-    const authUser = rawToken ? getUserById(verifyAuthToken(rawToken)?.id) : null
-    if (authUser?.role === 'student') {
-      return res.status(403).json({ error: 'Students cannot extract exam questions from documents' })
-    }
+    const identity = resolveHttpIdentity(req)
+    const access = canAccessRoom(identity, roomId, 'document:extract')
+    if (!access.ok) return res.status(access.status).json({ error: access.reason })
 
     let rawText = ''
     let filename = req.body?.filename || 'pasted-material.txt'
@@ -2145,33 +2286,19 @@ app.post('/api/rooms/:roomId/extract-document', upload.single('file'), async (re
       mode: extracted.mode,
     })
   } catch (err) {
-    res.status(500).json({ error: err.message })
+    res.status(err.statusCode || 500).json({ error: err.message })
   }
 })
 
 // Upload a document directly into Notes Hub
-app.post('/api/rooms/:roomId/notes/upload', upload.single('file'), async (req, res) => {
+app.post('/api/rooms/:roomId/notes/upload', requireAuth, upload.single('file'), async (req, res) => {
   try {
     const { roomId } = req.params
-    if (!getRoom(roomId)) return res.status(404).json({ error: 'Room not found' })
-    if (!req.file) return res.status(400).json({ error: 'File required' })
-
     const identity = resolveHttpIdentity(req)
     const scope = ['shared', 'personal', 'host_private'].includes(req.body?.scope) ? req.body.scope : 'shared'
-    const isHost = isHttpHost(roomId, req)
-    const dbRoom = getRoom(roomId)
-    const actorUsername = identity?.username || 'Anonymous'
-    const actorUserId = identity?.userId || null
-
-    if (scope === 'host_private' && !isHost) {
-      return res.status(403).json({ error: 'Only the host can upload private host notes' })
-    }
-    if (scope === 'personal' && !actorUserId) {
-      return res.status(401).json({ error: 'Signed identity required for personal notes' })
-    }
-    if (scope === 'shared' && dbRoom?.mode === 'teaching' && !isHost) {
-      return res.status(403).json({ error: 'Shared notes are read-only during Teaching broadcast' })
-    }
+    const access = canAccessRoom(identity, roomId, 'notes:upload', { scope })
+    if (!access.ok) return res.status(access.status).json({ error: access.reason })
+    if (!req.file) return res.status(400).json({ error: 'File required' })
 
     const filename = req.file.originalname || 'note.txt'
     const rawText = await extractTextFromFile(req.file.buffer, filename, req.file.mimetype)
@@ -2184,11 +2311,11 @@ app.post('/api/rooms/:roomId/notes/upload', upload.single('file'), async (req, r
       id: uuidv4(),
       roomId,
       scope,
-      ownerUsername: scope === 'personal' ? actorUsername : null,
-      ownerUserId: scope === 'personal' ? actorUserId : null,
+      ownerUsername: scope === 'personal' ? identity.username : null,
+      ownerUserId: scope === 'personal' ? identity.userId : null,
       title: filename.replace(/\.[^.]+$/, ''),
       content: summaryMd.slice(0, 50000),
-      updatedBy: actorUsername,
+      updatedBy: identity.username,
       sourceFilename: filename,
     })
 
@@ -2198,7 +2325,7 @@ app.post('/api/rooms/:roomId/notes/upload', upload.single('file'), async (req, r
 
     res.json({ note, rawText: rawText.slice(0, 50000) })
   } catch (err) {
-    res.status(500).json({ error: err.message })
+    res.status(err.statusCode || 500).json({ error: err.message })
   }
 })
 
@@ -2207,9 +2334,9 @@ app.post('/api/rooms/:roomId/exam/import-questions', (req, res) => {
   try {
     const { roomId } = req.params
     const { questions } = req.body || {}
-    if (!getRoom(roomId)) return res.status(404).json({ error: 'Room not found' })
-    if (!isHttpHost(roomId, req)) {
-      return res.status(403).json({ error: 'Only the room host can import exam questions' })
+    const access = canAccessRoom(resolveHttpIdentity(req), roomId, 'exam:import')
+    if (!access.ok) {
+      return res.status(access.status).json({ error: access.reason })
     }
     if (!Array.isArray(questions) || questions.length === 0) {
       return res.status(400).json({ error: 'No questions to import' })
@@ -2233,9 +2360,9 @@ app.post('/api/rooms/:roomId/exam/import-questions', (req, res) => {
 // Export Exam Gradebook CSV
 app.get('/api/rooms/:roomId/exam/export-csv', (req, res) => {
   const { roomId } = req.params
-  if (!getRoom(roomId)) return res.status(404).json({ error: 'Room not found' })
-  if (!isHttpHost(roomId, req)) {
-    return res.status(403).json({ error: 'Only the host can export gradebook CSV' })
+  const access = canAccessRoom(resolveHttpIdentity(req), roomId, 'exam:export')
+  if (!access.ok) {
+    return res.status(access.status).json({ error: access.reason })
   }
   const csv = exportExamCsv(roomId)
   res.setHeader('Content-Type', 'text/csv; charset=utf-8')

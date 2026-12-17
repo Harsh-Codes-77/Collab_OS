@@ -7,31 +7,105 @@ import mammoth from 'mammoth'
 
 const execFileAsync = promisify(execFile)
 
+const MAX_EXTRACTED_CHARS = 100_000
+const PARSE_TIMEOUT_MS = 5000
+const ALLOWED_UPLOAD_EXTS = new Set(['.pdf', '.docx', '.txt', '.md', '.csv', '.json'])
+const ALLOWED_UPLOAD_MIMES = new Set([
+  'application/pdf',
+  'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  'text/plain',
+  'text/markdown',
+  'text/x-markdown',
+  'text/csv',
+  'application/csv',
+  'application/json',
+  'text/json',
+  'application/octet-stream',
+])
+
+export function validateUploadedFile(buffer, originalName = '', mimetype = '') {
+  if (!Buffer.isBuffer(buffer) || buffer.length === 0) {
+    return { valid: false, error: 'Uploaded file is empty' }
+  }
+  if (buffer.length > 5 * 1024 * 1024) {
+    return { valid: false, error: 'Uploaded file exceeds 5MB limit' }
+  }
+
+  const ext = path.extname(String(originalName || '')).toLowerCase()
+  if (!ALLOWED_UPLOAD_EXTS.has(ext)) {
+    return { valid: false, error: 'Unsupported file type. Allowed: .pdf, .docx, .txt, .md, .csv, .json' }
+  }
+  if (mimetype && !ALLOWED_UPLOAD_MIMES.has(mimetype.toLowerCase())) {
+    return { valid: false, error: `Unsupported MIME type: ${mimetype}` }
+  }
+
+  if (ext === '.pdf') {
+    if (buffer.subarray(0, 5).toString('ascii') !== '%PDF-') {
+      return { valid: false, error: 'Invalid PDF file signature' }
+    }
+    return { valid: true }
+  }
+
+  if (ext === '.docx') {
+    if (!(buffer[0] === 0x50 && buffer[1] === 0x4b && buffer[2] === 0x03 && buffer[3] === 0x04)) {
+      return { valid: false, error: 'Invalid DOCX archive signature' }
+    }
+    return { valid: true }
+  }
+
+  // Reject binary / executable signatures in text files
+  if (buffer.includes(0x00)) {
+    return { valid: false, error: 'Binary content is not allowed in text document uploads' }
+  }
+  return { valid: true }
+}
+
 /**
  * Extract raw text from an uploaded buffer based on extension / mimetype.
  */
 export async function extractTextFromFile(buffer, originalName = '', mimetype = '') {
+  const check = validateUploadedFile(buffer, originalName, mimetype)
+  if (!check.valid) {
+    const err = new Error(check.error)
+    err.statusCode = 415
+    throw err
+  }
+
   const ext = path.extname(originalName).toLowerCase()
 
-  if (ext === '.pdf' || mimetype === 'application/pdf') {
+  if (ext === '.pdf') {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'collabos-pdf-'))
     const pdfPath = path.join(tmpDir, 'doc.pdf')
     try {
       await fs.writeFile(pdfPath, buffer)
-      const { stdout } = await execFileAsync('pdftotext', ['-layout', pdfPath, '-'], { maxBuffer: 10 * 1024 * 1024 })
-      return normalizeExtractedText(stdout)
+      const { stdout } = await execFileAsync('pdftotext', ['-layout', pdfPath, '-'], {
+        maxBuffer: 2 * 1024 * 1024,
+        timeout: PARSE_TIMEOUT_MS,
+      })
+      return normalizeExtractedText(stdout).slice(0, MAX_EXTRACTED_CHARS)
     } finally {
       await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {})
     }
   }
 
-  if (ext === '.docx' || mimetype === 'application/vnd.openxmlformats-officedocument.wordprocessingml.document') {
-    const res = await mammoth.extractRawText({ buffer })
-    return normalizeExtractedText(res.value || '')
+  if (ext === '.docx') {
+    let timeoutHandle
+    const timeoutPromise = new Promise((_, reject) => {
+      timeoutHandle = setTimeout(() => reject(new Error('DOCX parsing timed out')), PARSE_TIMEOUT_MS)
+    })
+    try {
+      const res = await Promise.race([
+        mammoth.extractRawText({ buffer }),
+        timeoutPromise,
+      ])
+      return normalizeExtractedText(res.value || '').slice(0, MAX_EXTRACTED_CHARS)
+    } finally {
+      clearTimeout(timeoutHandle)
+    }
   }
 
-  // Plaintext, Markdown, CSV, JSON, code files
-  return normalizeExtractedText(buffer.toString('utf8'))
+  // Plaintext, Markdown, CSV, JSON
+  return normalizeExtractedText(buffer.toString('utf8')).slice(0, MAX_EXTRACTED_CHARS)
 }
 
 function normalizeExtractedText(text) {

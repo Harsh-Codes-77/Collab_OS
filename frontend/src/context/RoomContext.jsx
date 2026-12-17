@@ -290,14 +290,7 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
       reconnectionDelay: 1000,
     })
 
-    const applyInitialMode = (serverMode = null) => {
-      const targetMode = initialModeFromUrl && ROOM_MODES[initialModeFromUrl]
-        ? initialModeFromUrl
-        : (serverMode && ROOM_MODES[serverMode] ? serverMode : null)
-      if (targetMode && !yMeta.get('roomMode')) {
-        yMeta.set('roomMode', targetMode)
-      }
-    }
+    const applyInitialMode = () => {}
 
     let guestTokenMem = ''
     const initAndConnect = async () => {
@@ -386,6 +379,7 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
         setRoomModeState(data.mode)
         setModeConfig(ROOM_MODES[data.mode])
       }
+      setPublicEmbedState(!!data.publicEmbedEnabled)
       if (data.users) setServerUsers(data.users)
       if (data.spotlightClientId && !data.isHost && newProvider.awareness.clientID !== data.spotlightClientId) {
         dispatch({ type: ACTIONS.SET_FOLLOWING, payload: data.spotlightClientId })
@@ -409,6 +403,10 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
         setRoomModeState(mode)
         setModeConfig(ROOM_MODES[mode])
       }
+    })
+
+    sock.on('room:embed-changed', ({ enabled }) => {
+      setPublicEmbedState(!!enabled)
     })
 
     sock.on('users-updated', ({ users: srvUsers }) => {
@@ -564,15 +562,9 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
     return () => clearInterval(interval)
   }, [provider, yFiles, yFileTree, userName])
 
-  // Sync yMeta for roomMode, publicEmbedEnabled, forkedFrom
+  // Sync yMeta only for forkedFrom (roomMode and publicEmbedEnabled live strictly on server)
   useEffect(() => {
     const updateMeta = () => {
-      const mode = yMeta.get('roomMode')
-      if (mode && ROOM_MODES[mode]) {
-        setRoomModeState(mode)
-        setModeConfig(ROOM_MODES[mode])
-      }
-      setPublicEmbedState(!!yMeta.get('publicEmbedEnabled'))
       setForkedFrom(yMeta.get('forkedFrom') || null)
     }
     updateMeta()
@@ -860,18 +852,16 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
     yComments.delete(idx, 1)
   }, [yComments, isReadOnly])
 
-  // ── Host controls ──
+  // ── Host controls (server-authoritative) ──
   const setRoomMode = useCallback((mode) => {
-    if (!isHost) return
-    yMeta.set('roomMode', mode)
-    if (mainSocket) mainSocket.emit('host:set-mode', { mode })
-  }, [isHost, yMeta, mainSocket])
+    if (!isHost || !mainSocket) return
+    mainSocket.emit('host:set-mode', { mode })
+  }, [isHost, mainSocket])
 
   const setPublicEmbedEnabled = useCallback((enabled) => {
-    if (!isHost) return
-    yMeta.set('publicEmbedEnabled', !!enabled)
-    if (mainSocket) mainSocket.emit('host:set-embed', { enabled: !!enabled })
-  }, [isHost, yMeta, mainSocket])
+    if (!isHost || !mainSocket) return
+    mainSocket.emit('host:set-embed', { enabled: !!enabled })
+  }, [isHost, mainSocket])
 
   const kickUser = useCallback((targetSocketId) => {
     if (!isHost || !mainSocket || !targetSocketId) return

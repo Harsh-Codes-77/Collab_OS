@@ -87,16 +87,6 @@ export default function EmbedPage() {
   }, [roomId, ydoc])
 
   useEffect(() => {
-    const updateMeta = () => {
-      const val = yMeta.get('publicEmbedEnabled')
-      if (val === false) setPublicEmbedEnabled(false)
-      else if (val === true) setPublicEmbedEnabled(true)
-    }
-    yMeta.observe(updateMeta)
-    return () => yMeta.unobserve(updateMeta)
-  }, [yMeta])
-
-  useEffect(() => {
     const updateFiles = () => {
       const fileArr = yFileTree.toArray().filter(f => f.type === 'file')
       setFiles(fileArr)

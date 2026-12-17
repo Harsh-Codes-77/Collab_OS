@@ -54,10 +54,10 @@ export function loadCheckpoints(roomId) {
 }
 
 /**
- * Load a specific checkpoint snapshot.
+ * Load a specific checkpoint snapshot scoped to its room.
  */
-export function loadCheckpointSnapshot(id) {
+export function loadCheckpointSnapshot(id, roomId) {
   const db = getDb()
-  const row = db.prepare('SELECT snapshot FROM checkpoints WHERE id = ?').get(id)
+  const row = db.prepare('SELECT snapshot FROM checkpoints WHERE id = ? AND room_id = ?').get(id, roomId)
   return row ? row.snapshot : null
 }
