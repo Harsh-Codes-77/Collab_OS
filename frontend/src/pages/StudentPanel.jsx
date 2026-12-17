@@ -25,9 +25,9 @@ export default function StudentPanel() {
     }
     authFetch('/api/student/overview')
       .then(res => setData(res))
-      .catch(() => {})
+      .catch(err => addToast(err.message || 'Failed to load student overview', 'error'))
       .finally(() => setFetching(false))
-  }, [user, loading, navigate, authFetch])
+  }, [user, loading, navigate, authFetch, addToast])
 
   if (loading || !user) return null
 

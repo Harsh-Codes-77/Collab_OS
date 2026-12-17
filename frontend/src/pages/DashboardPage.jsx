@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
+import { useAuth } from '../context/AuthContext'
 import { Code2, ArrowLeft, Clock, Users, Search, Play, Lock, Trash2, Plus } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 
@@ -7,15 +8,17 @@ const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 export default function DashboardPage() {
   const navigate = useNavigate()
+  const { user: authUser, loading: authLoading } = useAuth()
   const [sessions, setSessions] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState(null)
   const [search, setSearch] = useState('')
   const [modeFilter, setModeFilter] = useState('all')
 
-  const username = localStorage.getItem('collabos-username')
+  const username = authUser?.username || localStorage.getItem('collabos-username')
 
   useEffect(() => {
+    if (authLoading) return
     if (!username) {
       navigate('/')
       return
@@ -26,8 +29,8 @@ export default function DashboardPage() {
         const res = await fetch(`${BACKEND_URL}/api/users/${encodeURIComponent(username)}/sessions`, {
           credentials: 'include',
         })
-        if (!res.ok) throw new Error('Failed to load sessions')
-        const data = await res.json()
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) throw new Error(data.error || 'Failed to load sessions')
         setSessions(data.sessions || [])
       } catch (err) {
         setError(err.message)
@@ -37,7 +40,7 @@ export default function DashboardPage() {
     }
 
     fetchSessions()
-  }, [username, navigate])
+  }, [authLoading, username, navigate])
 
   const handleRemoveSession = async (e, roomId) => {
     e.stopPropagation()

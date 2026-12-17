@@ -1,8 +1,10 @@
 import crypto from 'crypto'
+import fs from 'fs'
+import path from 'path'
 import bcrypt from 'bcrypt'
 import jwt from 'jsonwebtoken'
 import { v4 as uuidv4 } from 'uuid'
-import { getDb } from './index.js'
+import { getDb, DB_PATH } from './index.js'
 
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '2h'
 
@@ -27,7 +29,23 @@ function getJwtSecret() {
     return process.env.JWT_SECRET
   }
   if (!runtimeJwtSecret) {
-    runtimeJwtSecret = crypto.randomBytes(32).toString('hex')
+    const secretFile = `${path.resolve(DB_PATH)}.jwt-secret`
+    try {
+      if (fs.existsSync(secretFile)) {
+        const stored = fs.readFileSync(secretFile, 'utf8').trim()
+        if (stored.length >= 32) runtimeJwtSecret = stored
+      }
+    } catch {
+      // fall through to generate ephemeral secret
+    }
+    if (!runtimeJwtSecret) {
+      runtimeJwtSecret = crypto.randomBytes(32).toString('hex')
+      try {
+        fs.writeFileSync(secretFile, runtimeJwtSecret, { mode: 0o600 })
+      } catch {
+        // ignore if DB dir is read-only
+      }
+    }
   }
   return runtimeJwtSecret
 }

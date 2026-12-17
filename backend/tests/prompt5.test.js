@@ -86,8 +86,8 @@ test('Prompt 5.6: Logged-in username takes precedence over ?username= and Dashbo
   )
   assert.match(
     editorPage,
-    /authUsername\s*\|\|\s*searchParams\.get\(['"]username['"]\)/,
-    'Logged-in authUsername must take precedence over ?username='
+    /(?:authUsername|authUser\?\.username)\s*\|\|\s*searchParams\.get\(['"]username['"]\)/,
+    'Logged-in username must take precedence over ?username='
   )
 
   const dashboard = readFrontend('pages/DashboardPage.jsx')

@@ -259,7 +259,7 @@ export function getStudentDashboardOverview(userId) {
     JOIN rooms r ON r.id = a.room_id
     WHERE rp.user_id = ?
     ORDER BY a.created_at DESC
-  `).all(username)
+  `).all(userId)
 
   return { rooms, examMarks, assignmentMarks, availableAssignments }
 }

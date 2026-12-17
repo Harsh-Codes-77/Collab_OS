@@ -104,16 +104,14 @@ const initialState = {
   followingId: null,
 }
 
-export function RoomProvider({ roomId, userName, initialModeFromUrl = null, children }) {
+export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAuthenticated = false, authUserRole = 'guest', children }) {
   const [state, dispatch] = useReducer(reducer, initialState)
   const [provider, setProvider] = useState(null)
   const [mainSocket, setMainSocket] = useState(null)
   const [sessionToken] = useState(() => getSessionToken())
 
   const [isHost, setIsHost] = useState(false)
-  const [userRole, setUserRole] = useState(() => {
-    try { return JSON.parse(localStorage.getItem('collabos-auth-user') || 'null')?.role || 'guest' } catch { return 'guest' }
-  })
+  const [userRole, setUserRole] = useState(isAuthenticated ? authUserRole : 'guest')
   const [serverReadOnly, setServerReadOnly] = useState(false)
   const [hasWriteAccess, setHasWriteAccess] = useState(false)
   const [roomMode, setRoomModeState] = useState(initialModeFromUrl || 'pairing')
@@ -294,22 +292,28 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
 
     let guestTokenMem = ''
     const initAndConnect = async () => {
-      try {
-        const hasAuthUser = !!localStorage.getItem('collabos-auth-user')
-        if (!hasAuthUser) {
+      if (!isAuthenticated) {
+        try {
           const gRes = await fetch(`${BACKEND_URL}/api/auth/guest`, {
             method: 'POST',
             credentials: 'include',
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ username: userName }),
           })
-          if (gRes.ok) {
-            const gData = await gRes.json()
-            guestTokenMem = gData.guestToken || ''
+          const gData = await gRes.json().catch(() => ({}))
+          if (!gRes.ok) {
+            if (!cancelled) {
+              setRoomError(gData.error || 'Authentication required for this username')
+            }
+            return
           }
+          guestTokenMem = gData.guestToken || ''
+        } catch {
+          if (!cancelled) {
+            setRoomError('Unable to reach server for session authentication')
+          }
+          return
         }
-      } catch (err) {
-        void err
       }
       if (!cancelled) {
         sock.connect()
@@ -464,7 +468,7 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, chil
       }
       sock.disconnect()
     }
-  }, [authReady, roomId, userName, ydoc, roomPassword, initialModeFromUrl])
+  }, [authReady, roomId, userName, isAuthenticated, ydoc, roomPassword, initialModeFromUrl])
 
   // Merge awareness users with server authoritative roles by clientId / userId (never collide duplicate names)
   const mergedUsers = useMemo(() => {

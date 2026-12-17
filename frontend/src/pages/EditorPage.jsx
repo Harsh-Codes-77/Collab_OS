@@ -7,6 +7,7 @@ import {
   Video, PenTool, MessageSquarePlus, Lock, UserX, Crown, ShieldOff, ClipboardList, Upload, Users, X, MoreHorizontal
 } from 'lucide-react'
 import { RoomProvider, useRoom, ROOM_MODES } from '../context/RoomContext'
+import { useAuth } from '../context/AuthContext'
 import { useToast } from '../components/Toast'
 import FileTree from '../components/FileTree'
 import TabBar from '../components/TabBar'
@@ -36,14 +37,13 @@ export default function EditorPage() {
   const { roomId } = useParams()
   const [searchParams] = useSearchParams()
   const navigate = useNavigate()
-  const authUsername = (() => {
-    try { return JSON.parse(localStorage.getItem('collabos-auth-user') || 'null')?.username || null } catch { return null }
-  })()
-  const userName = authUsername || searchParams.get('username')
+  const { user: authUser, loading: authLoading } = useAuth()
+  const userName = authUser?.username || searchParams.get('username')
   const modeParam = searchParams.get('mode')
   const parsed = parseRoomInput(roomId)
 
   useEffect(() => {
+    if (authLoading) return
     if (parsed.valid && parsed.roomId !== roomId) {
       const qs = new URLSearchParams()
       if (userName) qs.set('username', userName)
@@ -54,12 +54,26 @@ export default function EditorPage() {
     if (!userName) {
       navigate(`/?room=${encodeURIComponent(parsed.valid ? parsed.roomId : roomId)}`)
     }
-  }, [userName, roomId, parsed.valid, parsed.roomId, modeParam, navigate])
+  }, [authLoading, userName, roomId, parsed.valid, parsed.roomId, modeParam, navigate])
+
+  if (authLoading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-xs" style={{ background: 'var(--color-bg)', color: 'var(--color-text-3)', fontFamily: 'var(--font-ui)' }}>
+        Verifying session...
+      </div>
+    )
+  }
 
   if (!userName || (parsed.valid && parsed.roomId !== roomId)) return null
 
   return (
-    <RoomProvider roomId={parsed.valid ? parsed.roomId : roomId} userName={userName} initialModeFromUrl={modeParam}>
+    <RoomProvider
+      roomId={parsed.valid ? parsed.roomId : roomId}
+      userName={userName}
+      initialModeFromUrl={modeParam}
+      isAuthenticated={!!authUser}
+      authUserRole={authUser?.role || 'guest'}
+    >
       <EditorLayout />
     </RoomProvider>
   )
@@ -71,7 +85,7 @@ function EditorLayout() {
   const {
     users, roomId, userName, userRole, files, activeFileId, getFileContent, awaySummary,
     setAwaySummary, isHost, isReadOnly, roomMode, forkedFrom,
-    passwordRequired, passwordError, submitPassword, kickedMessage, roomDeletedMessage,
+    passwordRequired, passwordError, submitPassword, roomError, kickedMessage, roomDeletedMessage,
     comments
   } = room
   const { addToast } = useToast()
@@ -297,16 +311,23 @@ function EditorLayout() {
     setPwChecking(false)
   }
 
-  // Kicked or Room Deleted Blocking Screen
-  if (kickedMessage || roomDeletedMessage) {
+  // Kicked, Room Deleted, or Auth/Access Blocking Screen
+  if (kickedMessage || roomDeletedMessage || roomError) {
     return (
       <div className="min-h-screen flex items-center justify-center p-4" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
         <div className="max-w-sm w-full p-6 rounded-lg text-center space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
           <ShieldOff size={32} className="mx-auto" style={{ color: 'var(--color-error)' }} />
-          <h2 style={{ fontSize: '16px', fontWeight: 600 }}>{kickedMessage || roomDeletedMessage}</h2>
-          <button onClick={() => navigate('/')} className="px-4 py-2 rounded-md cursor-pointer border-none font-semibold" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px' }}>
-            Return Home
-          </button>
+          <h2 style={{ fontSize: '16px', fontWeight: 600 }}>{kickedMessage || roomDeletedMessage || roomError}</h2>
+          <div className="flex items-center justify-center gap-2 pt-1">
+            {roomError && (
+              <button onClick={() => navigate('/login')} className="px-4 py-2 rounded-md cursor-pointer border-none font-semibold" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px' }}>
+                Sign In
+              </button>
+            )}
+            <button onClick={() => navigate('/')} className="px-4 py-2 rounded-md cursor-pointer font-semibold" style={{ background: roomError ? 'var(--color-surface-raised)' : 'var(--color-accent)', border: roomError ? '1px solid var(--color-border)' : 'none', color: roomError ? 'var(--color-text)' : 'var(--color-text-8)', fontSize: '13px' }}>
+              Return Home
+            </button>
+          </div>
         </div>
       </div>
     )

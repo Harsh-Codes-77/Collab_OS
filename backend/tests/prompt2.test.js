@@ -372,6 +372,13 @@ describe('Prompt 2: Identity, signed sessions, owner host, Yjs auth, userId migr
     const sJson = await sReg.json()
     const sCookies = extractCookies(sReg)
 
+    const stuOvRes = await fetch(`${srv.baseUrl}/api/student/overview`, {
+      headers: { Cookie: sCookies.headerString },
+    })
+    assert.equal(stuOvRes.status, 200, 'Student dashboard overview must return 200 OK')
+    const stuOvJson = await stuOvRes.json()
+    assert.ok(Array.isArray(stuOvJson.availableAssignments), 'Student overview must return availableAssignments')
+
     // Join room on BOTH main socket AND Yjs socket
     const mainSock = await connectSocket(srv.baseUrl, { extraHeaders: { Cookie: sCookies.headerString } })
     cleanups.push(async () => mainSock.close())

@@ -12,6 +12,7 @@ dist/
 *.db
 *.db-shm
 *.db-wal
+*.jwt-secret
 
 # Temporary test scripts
 test-yjs*.js
