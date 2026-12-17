@@ -1,5 +1,15 @@
 import { getDb } from './index.js'
 
+export function sanitizeInterviewPrompt(prompt, includePrivate = false) {
+  if (!prompt || includePrivate) return prompt
+  const safeTests = Array.isArray(prompt.testCases)
+    ? prompt.testCases.map(tc => tc?.isHidden
+        ? { id: tc.id, isHidden: true, input: '[Hidden]', expectedOutput: '[Hidden]' }
+        : tc)
+    : []
+  return { ...prompt, testCases: safeTests }
+}
+
 export function getInterviewState(roomId, includePrivate = false) {
   const db = getDb()
   let row = db.prepare('SELECT * FROM interview_evaluations WHERE room_id = ?').get(roomId)
@@ -22,7 +32,7 @@ export function getInterviewState(roomId, includePrivate = false) {
 
   const publicState = {
     roomId,
-    activePrompt,
+    activePrompt: sanitizeInterviewPrompt(activePrompt, includePrivate),
     timerDuration: row.timer_duration ?? 2700,
     timerRemaining: remaining,
     timerRunning: !!row.timer_running,

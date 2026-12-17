@@ -144,7 +144,7 @@ export default function AdminPanel() {
             { label: 'Active Rooms', val: stats.totalRooms ?? 0 },
             { label: 'Exam & Task Subs', val: (stats.examSubmissions ?? 0) + (stats.assignmentSubmissions ?? 0) },
             { label: 'Pending Grade Reqs', val: stats.pendingGradeRequests ?? 0, highlight: (stats.pendingGradeRequests ?? 0) > 0 },
-            { label: 'Proctor Alerts', val: stats.proctorAlerts ?? 0 },
+            { label: 'Activity Signals', val: stats.proctorAlerts ?? 0 },
           ].map(s => (
             <div key={s.label} className="p-3.5 rounded-lg" style={{ background: 'var(--color-surface)', border: `1px solid ${s.highlight ? 'var(--color-accent-border)' : 'var(--color-border)'}` }}>
               <div className="eyebrow" style={{ fontSize: '10px' }}>{s.label}</div>

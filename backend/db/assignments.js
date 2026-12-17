@@ -89,6 +89,9 @@ export function submitAssignment({ roomId, assignmentId, userId, username, files
 
   const existing = db.prepare('SELECT * FROM assignment_submissions WHERE room_id = ? AND assignment_id = ? AND user_id = ?').get(roomId, assignmentId, userId)
   if (existing) {
+    if (existing.status === 'graded') {
+      return { blocked: true, error: 'Assignment is already graded and locked. Ask the host to reopen it before resubmitting.' }
+    }
     db.prepare(`
       UPDATE assignment_submissions
       SET username = ?, files_json = ?, notes = ?, status = 'submitted', submitted_at = CURRENT_TIMESTAMP
@@ -113,6 +116,17 @@ export function submitAssignment({ roomId, assignmentId, userId, username, files
   )
 
   return db.prepare('SELECT * FROM assignment_submissions WHERE id = ?').get(id)
+}
+
+export function reopenAssignmentSubmission({ roomId, submissionId }) {
+  const db = getDb()
+  const res = db.prepare(`
+    UPDATE assignment_submissions
+    SET status = 'reopened'
+    WHERE id = ? AND room_id = ? AND status = 'graded'
+  `).run(submissionId, roomId)
+  if (res.changes === 0) return null
+  return db.prepare('SELECT * FROM assignment_submissions WHERE id = ?').get(submissionId)
 }
 
 export function gradeAssignmentSubmission({ roomId, submissionId, score, feedback, gradedBy }) {

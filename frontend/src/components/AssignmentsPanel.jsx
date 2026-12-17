@@ -288,21 +288,29 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
 
                     {!isHost && (
                       <div className="space-y-2 pt-2" style={{ borderTop: '1px solid var(--color-border)' }}>
-                        <label className="flex items-center gap-2 text-[11px] cursor-pointer" style={{ color: 'var(--color-text-3)' }}>
-                          <input type="checkbox" checked={submitAllFiles} onChange={e => setSubmitAllFiles(e.target.checked)} />
-                          Submit all workspace files ({files.filter(f => f.type === 'file').length})
-                        </label>
-                        <input
-                          type="text"
-                          value={submitNotes}
-                          onChange={e => setSubmitNotes(e.target.value)}
-                          placeholder="Optional notes for instructor..."
-                          className="w-full px-2.5 py-1.5 rounded outline-none text-xs"
-                          style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
-                        />
-                        <button onClick={() => handleSubmit(selected)} className="w-full py-2 rounded flex items-center justify-center gap-1.5 cursor-pointer border-none font-semibold" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '12px' }}>
-                          <Send size={12} /> {mySub ? 'Resubmit Assignment' : 'Submit Assignment'}
-                        </button>
+                        {mySub?.status === 'graded' ? (
+                          <div className="p-2 rounded text-[11px] font-medium" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: '#f0c35a' }}>
+                            This assignment has been graded. Resubmission is locked unless reopened by the host.
+                          </div>
+                        ) : (
+                          <>
+                            <label className="flex items-center gap-2 text-[11px] cursor-pointer" style={{ color: 'var(--color-text-3)' }}>
+                              <input type="checkbox" checked={submitAllFiles} onChange={e => setSubmitAllFiles(e.target.checked)} />
+                              Submit all workspace files ({files.filter(f => f.type === 'file').length})
+                            </label>
+                            <input
+                              type="text"
+                              value={submitNotes}
+                              onChange={e => setSubmitNotes(e.target.value)}
+                              placeholder="Optional notes for instructor..."
+                              className="w-full px-2.5 py-1.5 rounded outline-none text-xs"
+                              style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+                            />
+                            <button onClick={() => handleSubmit(selected)} className="w-full py-2 rounded flex items-center justify-center gap-1.5 cursor-pointer border-none font-semibold" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '12px' }}>
+                              <Send size={12} /> {mySub ? 'Resubmit Assignment' : 'Submit Assignment'}
+                            </button>
+                          </>
+                        )}
                       </div>
                     )}
 
@@ -423,6 +431,17 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
                     </div>
                     <button onClick={() => handleRequestGradeChange(inspectSub)} className="w-full py-1.5 rounded flex items-center justify-center gap-1 cursor-pointer font-semibold text-xs" style={{ background: 'var(--color-accent-muted)', color: 'var(--color-accent)', border: '1px solid var(--color-accent-border)' }}>
                       <Award size={12} /> Request Admin Grade Change
+                    </button>
+                    <button
+                      onClick={() => {
+                        mainSocket?.emit('assignments:reopen', { submissionId: inspectSub.id })
+                        setInspectSub(null)
+                        addToast('Assignment reopened for student resubmit', 'success')
+                      }}
+                      className="w-full py-1.5 rounded cursor-pointer text-xs font-medium"
+                      style={{ background: 'var(--color-surface-raised)', color: 'var(--color-text)', border: '1px solid var(--color-border)' }}
+                    >
+                      Reopen for Student Resubmit
                     </button>
                   </div>
                 ) : (

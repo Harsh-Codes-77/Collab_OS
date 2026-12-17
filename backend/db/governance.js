@@ -50,7 +50,7 @@ export function overrideGradeAsAdmin({ roomId, targetType, submissionId, newScor
       oldScore = sub.score ?? 0
       maxScore = sub.max_score ?? 100
       const clamped = Math.max(0, Math.min(maxScore, parseInt(newScore, 10) || 0))
-      db.prepare('UPDATE exam_submissions SET score = ? WHERE id = ?').run(clamped, submissionId)
+      db.prepare('UPDATE exam_submissions SET score = ?, is_admin_override = 1 WHERE id = ?').run(clamped, submissionId)
       logAudit(db, { roomId, targetType, submissionId, studentUsername, oldScore, newScore: clamped, actorUsername: adminUsername, actorRole: 'admin', reason })
       return clamped
     } else {
@@ -110,7 +110,7 @@ export function getAdminDashboardOverview() {
     totalUsers: db.prepare('SELECT COUNT(*) as c FROM users').get().c,
     teachers: db.prepare(`SELECT COUNT(*) as c FROM users WHERE role = 'teacher'`).get().c,
     students: db.prepare(`SELECT COUNT(*) as c FROM users WHERE role = 'student'`).get().c,
-    totalRooms: db.prepare('SELECT COUNT(*) as c FROM rooms').get().c,
+    totalRooms: db.prepare('SELECT COUNT(*) as c FROM rooms WHERE deleted_at IS NULL').get().c,
     examSubmissions: db.prepare('SELECT COUNT(*) as c FROM exam_submissions').get().c,
     assignmentSubmissions: db.prepare('SELECT COUNT(*) as c FROM assignment_submissions').get().c,
     proctorAlerts: db.prepare('SELECT COUNT(*) as c FROM exam_proctor_events').get().c,
@@ -126,6 +126,7 @@ export function getAdminDashboardOverview() {
            (SELECT COUNT(*) FROM room_participants WHERE room_id = r.id) as participant_count,
            (SELECT username FROM room_participants WHERE room_id = r.id AND role = 'host' LIMIT 1) as host_username
     FROM rooms r
+    WHERE r.deleted_at IS NULL
     ORDER BY r.last_active DESC
     LIMIT 100
   `).all()
@@ -178,7 +179,7 @@ export function getTeacherDashboardOverview(userId, username) {
            (SELECT COUNT(*) FROM assignment_submissions WHERE room_id = r.id) as assign_sub_count,
            (SELECT COUNT(*) FROM exam_proctor_events WHERE room_id = r.id) as proctor_count
     FROM rooms r
-    WHERE r.owner_user_id = ?
+    WHERE r.owner_user_id = ? AND r.deleted_at IS NULL
     ORDER BY r.last_active DESC
   `).all(userId)
 
@@ -225,7 +226,7 @@ export function getStudentDashboardOverview(userId) {
            strftime('%Y-%m-%dT%H:%M:%SZ', r.last_active) as last_active
     FROM room_participants rp
     JOIN rooms r ON rp.room_id = r.id
-    WHERE rp.user_id = ?
+    WHERE rp.user_id = ? AND r.deleted_at IS NULL
     ORDER BY rp.last_joined DESC
   `).all(userId)
 

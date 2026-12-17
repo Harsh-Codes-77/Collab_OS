@@ -11,24 +11,53 @@ export function ensureExam(roomId) {
   return exam
 }
 
+export function getExamRemainingMs(exam) {
+  if (!exam) return 0
+  let remainingMs = (exam.duration_minutes || 30) * 60 * 1000
+  if (exam.status === 'active' && exam.started_at) {
+    const baseMs = exam.paused_remaining_ms != null ? exam.paused_remaining_ms : remainingMs
+    remainingMs = Math.max(0, baseMs - (Date.now() - exam.started_at))
+  } else if (exam.status === 'paused' && exam.paused_remaining_ms != null) {
+    remainingMs = Math.max(0, exam.paused_remaining_ms)
+  } else if (exam.status === 'ended') {
+    remainingMs = 0
+  }
+  return remainingMs
+}
+
+export function isExamOpenForSubmission(roomId) {
+  const exam = ensureExam(roomId)
+  const remainingMs = getExamRemainingMs(exam)
+  if (exam.status !== 'active') {
+    return { open: false, reason: exam.status === 'draft' ? 'Exam has not started yet' : `Exam is ${exam.status}`, exam, remainingMs }
+  }
+  if (!exam.started_at || remainingMs <= 0) {
+    return { open: false, reason: 'Exam time has expired; submissions are closed', exam, remainingMs: 0 }
+  }
+  return { open: true, exam, remainingMs }
+}
+
 export function getExamState(roomId, userId = null, isHost = false) {
   const db = getDb()
   const exam = ensureExam(roomId)
   const rawQuestions = db.prepare('SELECT * FROM exam_questions WHERE room_id = ? ORDER BY order_index ASC, created_at ASC').all(roomId)
+  const qTypeById = new Map(rawQuestions.map(q => [q.id, q.type]))
 
-  const questions = rawQuestions.map(q => {
+  const canSeeQuestions = isHost || exam.status === 'active' || !!exam.results_released
+  const questions = canSeeQuestions ? rawQuestions.map(q => {
     let testCases = []
     let options = []
     try { testCases = JSON.parse(q.test_cases || '[]') } catch {}
     try { options = JSON.parse(q.options || '[]') } catch {}
 
-    // Hide hidden test cases and MCQ answers from non-hosts unless results released
-    const revealAnswers = isHost || !!exam.results_released
-    const sanitizedTests = revealAnswers
+    // Never send hidden test cases to non-hosts (even after results release)
+    const sanitizedTests = isHost
       ? testCases
       : testCases.map(tc => tc.isHidden
           ? { id: tc.id, isHidden: true, input: '[Hidden]', expectedOutput: '[Hidden]' }
           : tc)
+
+    const revealMcqAnswers = isHost || !!exam.results_released
 
     return {
       id: q.id,
@@ -40,31 +69,46 @@ export function getExamState(roomId, userId = null, isHost = false) {
       starterCode: q.starter_code,
       testCases: sanitizedTests,
       options,
-      correctOption: revealAnswers ? q.correct_option : undefined,
+      correctOption: revealMcqAnswers ? q.correct_option : undefined,
       points: q.points,
     }
-  })
+  }) : []
 
-  // Calculate live remaining ms
-  let remainingMs = (exam.duration_minutes || 30) * 60 * 1000
-  if (exam.status === 'active' && exam.started_at) {
-    const baseMs = exam.paused_remaining_ms != null ? exam.paused_remaining_ms : remainingMs
-    remainingMs = Math.max(0, baseMs - (Date.now() - exam.started_at))
-  } else if (exam.status === 'paused' && exam.paused_remaining_ms != null) {
-    remainingMs = Math.max(0, exam.paused_remaining_ms)
-  } else if (exam.status === 'ended') {
-    remainingMs = 0
-  }
+  const remainingMs = getExamRemainingMs(exam)
 
-  const mySubmissions = userId ? db.prepare(`
-    SELECT id, question_id, user_id, answer_code, language, selected_option, score, max_score, passed_tests, total_tests, test_results,
+  const rawSubs = userId ? db.prepare(`
+    SELECT id, question_id, user_id, answer_code, language, selected_option, score, max_score,
+           passed_tests, total_tests, test_results, attempt_number, is_admin_override,
            strftime('%Y-%m-%dT%H:%M:%SZ', submitted_at) as submitted_at
     FROM exam_submissions
     WHERE room_id = ? AND user_id = ?
-  `).all(roomId, userId).map(s => ({
-    ...s,
-    testResults: safeParseJson(s.test_results, []),
-  })) : []
+    ORDER BY attempt_number DESC, submitted_at DESC
+  `).all(roomId, userId) : []
+
+  const mySubmissions = rawSubs.map(s => {
+    const qType = qTypeById.get(s.question_id)
+    const hideMcqScore = !isHost && qType === 'mcq' && !exam.results_released
+    return {
+      ...s,
+      score: hideMcqScore ? null : s.score,
+      passed_tests: hideMcqScore ? null : s.passed_tests,
+      total_tests: hideMcqScore ? null : s.total_tests,
+      resultsPending: hideMcqScore,
+      testResults: hideMcqScore
+        ? []
+        : safeParseJson(s.test_results, []).map(tr =>
+            (!isHost && tr?.isHidden)
+              ? { id: tr.id, passed: !!tr.passed, isHidden: true, input: '[Hidden]', expectedOutput: '[Hidden]', actualOutput: tr.passed ? '[Passed]' : '[Mismatch]', stderr: tr.stderr ? 'Runtime error' : '', executionTime: tr.executionTime || 0 }
+              : tr
+          ),
+    }
+  })
+
+  const myDrafts = userId ? db.prepare(`
+    SELECT question_id, code, language, strftime('%Y-%m-%dT%H:%M:%SZ', updated_at) as updated_at
+    FROM exam_drafts
+    WHERE room_id = ? AND user_id = ?
+  `).all(roomId, userId) : []
 
   const myProctorCount = userId ? db.prepare(`
     SELECT COUNT(*) as count FROM exam_proctor_events WHERE room_id = ? AND user_id = ?
@@ -83,6 +127,7 @@ export function getExamState(roomId, userId = null, isHost = false) {
     },
     questions,
     mySubmissions,
+    myDrafts,
     myProctorCount,
   }
 }
@@ -183,35 +228,45 @@ export function getRawExamQuestion(roomId, questionId) {
   }
 }
 
+export function saveExamDraft({ roomId, questionId, userId, username, code, language }) {
+  const db = getDb()
+  db.prepare(`
+    INSERT INTO exam_drafts (room_id, question_id, user_id, username, code, language, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(room_id, question_id, user_id) DO UPDATE SET
+      username = excluded.username,
+      code = excluded.code,
+      language = excluded.language,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(roomId, questionId, userId, username || '', String(code || '').slice(0, 50_000), language || 'javascript')
+}
+
+export function getExamDraft({ roomId, questionId, userId }) {
+  const db = getDb()
+  return db.prepare(`
+    SELECT room_id, question_id, user_id, username, code, language,
+           strftime('%Y-%m-%dT%H:%M:%SZ', updated_at) as updated_at
+    FROM exam_drafts
+    WHERE room_id = ? AND question_id = ? AND user_id = ?
+  `).get(roomId, questionId, userId)
+}
+
 export function saveExamSubmission(sub) {
   const db = getDb()
-  const existing = db.prepare(`
-    SELECT id FROM exam_submissions WHERE room_id = ? AND question_id = ? AND user_id = ?
-  `).get(sub.roomId, sub.questionId, sub.userId)
+  const prevMax = db.prepare(`
+    SELECT COALESCE(MAX(attempt_number), 0) as m
+    FROM exam_submissions
+    WHERE room_id = ? AND question_id = ? AND user_id = ?
+  `).get(sub.roomId, sub.questionId, sub.userId)?.m || 0
+  const attemptNumber = prevMax + 1
 
-  if (existing) {
-    db.prepare(`
-      UPDATE exam_submissions
-      SET username = ?, answer_code = ?, language = ?, selected_option = ?, score = ?, max_score = ?, passed_tests = ?, total_tests = ?, test_results = ?, submitted_at = CURRENT_TIMESTAMP
-      WHERE id = ?
-    `).run(
-      sub.username,
-      sub.answerCode || '',
-      sub.language || 'javascript',
-      sub.selectedOption ?? null,
-      sub.score || 0,
-      sub.maxScore || 0,
-      sub.passedTests || 0,
-      sub.totalTests || 0,
-      JSON.stringify(sub.testResults || []),
-      existing.id
-    )
-    return
-  }
-
+  // Every submission is inserted as a brand-new row; existing & admin-overridden rows are never overwritten
   db.prepare(`
-    INSERT INTO exam_submissions (id, room_id, question_id, user_id, username, answer_code, language, selected_option, score, max_score, passed_tests, total_tests, test_results, submitted_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
+    INSERT INTO exam_submissions (
+      id, room_id, question_id, user_id, username, answer_code, language, selected_option,
+      score, max_score, passed_tests, total_tests, test_results, attempt_number, is_admin_override, submitted_at
+    )
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, CURRENT_TIMESTAMP)
   `).run(
     sub.id,
     sub.roomId,
@@ -225,8 +280,11 @@ export function saveExamSubmission(sub) {
     sub.maxScore || 0,
     sub.passedTests || 0,
     sub.totalTests || 0,
-    JSON.stringify(sub.testResults || [])
+    JSON.stringify(sub.testResults || []),
+    attemptNumber
   )
+
+  return { attemptNumber }
 }
 
 export function logProctorEvent(roomId, userId, username, eventType, details = '') {
@@ -246,7 +304,7 @@ export function getExamDashboardData(roomId) {
     FROM exam_submissions s
     JOIN exam_questions q ON s.question_id = q.id
     WHERE s.room_id = ?
-    ORDER BY s.submitted_at DESC
+    ORDER BY s.is_admin_override DESC, s.attempt_number DESC, s.submitted_at DESC
   `).all(roomId).map(s => ({
     ...s,
     submitted_at: s.submitted_at_iso,
@@ -262,12 +320,21 @@ export function getExamDashboardData(roomId) {
   `).all(roomId)
 
   const participants = db.prepare(`
-    SELECT username, role, strftime('%Y-%m-%dT%H:%M:%SZ', last_joined) as last_joined
+    SELECT user_id, username, role, strftime('%Y-%m-%dT%H:%M:%SZ', last_joined) as last_joined
     FROM room_participants
     WHERE room_id = ?
   `).all(roomId)
 
-  return { submissions, proctorEvents, participants }
+  const drafts = db.prepare(`
+    SELECT d.question_id, q.title as question_title, d.user_id, d.username, d.code, d.language,
+           strftime('%Y-%m-%dT%H:%M:%SZ', d.updated_at) as updated_at
+    FROM exam_drafts d
+    JOIN exam_questions q ON d.question_id = q.id
+    WHERE d.room_id = ?
+    ORDER BY d.updated_at DESC
+  `).all(roomId)
+
+  return { submissions, proctorEvents, participants, drafts }
 }
 
 export function gradeExamSubmissionManual(roomId, submissionId, score) {
@@ -275,7 +342,7 @@ export function gradeExamSubmissionManual(roomId, submissionId, score) {
   const sub = db.prepare('SELECT * FROM exam_submissions WHERE id = ? AND room_id = ?').get(submissionId, roomId)
   if (!sub) return null
   const clamped = Math.max(0, Math.min(sub.max_score || 100, parseInt(score, 10) || 0))
-  db.prepare('UPDATE exam_submissions SET score = ? WHERE id = ? AND room_id = ?').run(clamped, submissionId, roomId)
+  db.prepare('UPDATE exam_submissions SET score = ?, is_admin_override = 1 WHERE id = ? AND room_id = ?').run(clamped, submissionId, roomId)
   return db.prepare('SELECT * FROM exam_submissions WHERE id = ?').get(submissionId)
 }
 
@@ -286,13 +353,18 @@ export function exportExamCsv(roomId) {
     proctorCounts.set(ev.username, (proctorCounts.get(ev.username) || 0) + 1)
   })
 
-  const csvCell = (val) => `"${String(val ?? '').replace(/"/g, '""')}"`
-  const lines = [['Candidate', 'Question', 'Type', 'Score', 'Max Score', 'Tests Passed', 'Total Tests', 'Proctor Alerts', 'Submitted At'].map(csvCell).join(',')]
+  const csvCell = (val) => {
+    const s = String(val ?? '')
+    const sanitized = /^[=+\-@\t\r]/.test(s) ? `'${s}` : s
+    return `"${sanitized.replace(/"/g, '""')}"`
+  }
+  const lines = [['Candidate', 'Question', 'Type', 'Attempt', 'Score', 'Max Score', 'Tests Passed', 'Total Tests', 'Activity Signals', 'Submitted At'].map(csvCell).join(',')]
   for (const s of dash.submissions) {
     lines.push([
       s.username,
       s.question_title,
       s.question_type,
+      s.attempt_number || 1,
       s.score,
       s.max_score,
       s.passed_tests,

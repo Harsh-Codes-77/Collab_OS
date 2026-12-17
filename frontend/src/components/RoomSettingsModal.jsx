@@ -47,7 +47,7 @@ export default function RoomSettingsModal({ isOpen, onClose }) {
                 <option value="pairing">Pairing (Equal access)</option>
                 <option value="teaching">Teaching (Broadcast & Read-only)</option>
                 <option value="interview">Interview (Live Call, Rubric & Restrictions)</option>
-                <option value="exam">Exam (Timed Assessment, Auto-Grading & Proctoring)</option>
+                <option value="exam">Exam (Timed Assessment, Auto-Grading & Activity Signals)</option>
               </select>
             ) : (
               <div className="px-3 py-2 rounded-md" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text-3)', fontSize: '13px' }}>
@@ -57,8 +57,8 @@ export default function RoomSettingsModal({ isOpen, onClose }) {
             <p style={{ fontSize: '12px', color: 'var(--color-text-3)', lineHeight: 1.5 }}>
               {roomMode === 'pairing' && 'Equal write access for everyone. Standard collaborative coding.'}
               {roomMode === 'teaching' && 'Host broadcasts viewport by default. Participants are read-only unless granted write access.'}
-              {roomMode === 'interview' && 'Live video/audio call, interviewer prompt push, private rubric scorecard, and paste restrictions.'}
-              {roomMode === 'exam' && 'Timed coding + MCQ assessment with automated test-case grading and tab-switch/paste proctoring.'}
+              {roomMode === 'interview' && 'Live video/audio call, interviewer prompt push, private rubric scorecard, and paste activity signals.'}
+              {roomMode === 'exam' && 'Timed coding + MCQ assessment with automated test-case grading and tab-switch/paste activity signals.'}
             </p>
           </div>
 

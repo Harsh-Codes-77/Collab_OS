@@ -19,17 +19,17 @@ import {
   claimRoomHost, transferRoomHost, removeRoomParticipant, addRoomBan, isUserBanned
 } from './db/rooms.js'
 import { saveSnapshot, loadSnapshot } from './db/yjs.js'
-import { saveMessage, loadMessages, saveCheckpoint, loadCheckpoints, loadCheckpointSnapshot } from './db/chat.js'
+import { saveMessage, loadMessages, saveCheckpoint, loadCheckpoints, loadCheckpointSnapshot, saveAutoCheckpointIfChanged } from './db/chat.js'
 import { listNotes, upsertNote, getNoteById, deleteNoteById } from './db/notes.js'
-import { getInterviewState, updateInterviewEvaluation, setInterviewPrompt, updateInterviewTimer } from './db/interview.js'
+import { getInterviewState, updateInterviewEvaluation, setInterviewPrompt, updateInterviewTimer, sanitizeInterviewPrompt } from './db/interview.js'
 import {
-  getExamState, configureExam, setExamLifecycle, upsertExamQuestion,
-  deleteExamQuestion, getRawExamQuestion, saveExamSubmission,
+  getExamState, isExamOpenForSubmission, configureExam, setExamLifecycle, upsertExamQuestion,
+  deleteExamQuestion, getRawExamQuestion, saveExamDraft, getExamDraft, saveExamSubmission,
   logProctorEvent, getExamDashboardData, gradeExamSubmissionManual, exportExamCsv
 } from './db/exam.js'
 import {
   listAssignments, upsertAssignment, deleteAssignment,
-  submitAssignment, gradeAssignmentSubmission
+  submitAssignment, gradeAssignmentSubmission, reopenAssignmentSubmission
 } from './db/assignments.js'
 import { executeCode, runTestCases } from './execution.js'
 import { extractTextFromFile, extractQuestionsFromText, summarizeNotesText } from './extractor.js'
@@ -1475,7 +1475,16 @@ io.on('connection', (socket) => {
       }
     }
 
-    io.to(roomId).emit('interview:prompt-updated', { activePrompt: state.activePrompt })
+    const roomUserMap = roomUsers.get(roomId)
+    const hostSid = roomHosts.get(roomId)
+    if (roomUserMap) {
+      for (const [sid, u] of roomUserMap.entries()) {
+        const isHostRecipient = sid === hostSid
+        io.to(sid).emit('interview:prompt-updated', {
+          activePrompt: sanitizeInterviewPrompt(state.activePrompt, isHostRecipient),
+        })
+      }
+    }
   })
 
   safeOn(socket, 'interview:timer', ({ action, duration }) => {
@@ -1492,7 +1501,7 @@ io.on('connection', (socket) => {
   safeOn(socket, 'interview:run-prompt-tests', async ({ code, language }) => {
     const roomId = socket.data.roomId
     if (!roomId) return
-    const state = getInterviewState(roomId, false)
+    const state = getInterviewState(roomId, true)
     const testCases = state.activePrompt?.testCases || []
     if (testCases.length === 0) {
       socket.emit('interview:test-results', { error: 'No test cases configured for active prompt', results: [] })
@@ -1505,7 +1514,18 @@ io.on('connection', (socket) => {
     }
     try {
       const res = await runTestCases({ code, language, testCases, includeHiddenDetails: isSocketHost(socket) })
-      io.to(roomId).emit('interview:test-results', { ...res, ranBy: socket.data.username })
+      const hostSid = roomHosts.get(roomId)
+      const roomUserMap = roomUsers.get(roomId)
+      if (roomUserMap) {
+        const sanitizedRes = {
+          ...res,
+          results: (res.results || []).map(tr => tr.isHidden ? { ...tr, input: '[Hidden]', expectedOutput: '[Hidden]' } : tr),
+          ranBy: socket.data.username,
+        }
+        for (const [sid] of roomUserMap.entries()) {
+          io.to(sid).emit('interview:test-results', sid === hostSid ? { ...res, ranBy: socket.data.username } : sanitizedRes)
+        }
+      }
     } finally {
       slot.release()
     }
@@ -1646,6 +1666,19 @@ io.on('connection', (socket) => {
   safeOn(socket, 'exam:run-sample', async ({ questionId, code, language }) => {
     const roomId = socket.data.roomId
     if (!roomId || !questionId) return
+    const isHost = isSocketHost(socket)
+    if (!isHost) {
+      const openCheck = isExamOpenForSubmission(roomId)
+      if (!openCheck.open) {
+        if (openCheck.exam.status === 'active' && openCheck.remainingMs <= 0) {
+          setExamLifecycle(roomId, 'end')
+          broadcastExamState(roomId)
+        }
+        socket.emit('exam:sample-result', { questionId, passed: 0, total: 0, compileError: openCheck.reason, error: openCheck.reason, results: [] })
+        socket.emit('room-error', { message: openCheck.reason })
+        return
+      }
+    }
     const rawQ = getRawExamQuestion(roomId, questionId)
     if (!rawQ || rawQ.type !== 'coding') return
     const slot = acquireExecutionSlot(socket)
@@ -1654,7 +1687,6 @@ io.on('connection', (socket) => {
       return
     }
     try {
-      const isHost = isSocketHost(socket)
       const visibleTests = isHost ? rawQ.testCases : rawQ.testCases.filter(tc => !tc.isHidden)
       const res = await runTestCases({
         code,
@@ -1668,6 +1700,32 @@ io.on('connection', (socket) => {
     }
   })
 
+  safeOn(socket, 'exam:save-draft', ({ questionId, code, language }) => {
+    const roomId = socket.data.roomId
+    if (!roomId || !questionId || !socket.data.userId) return
+    saveExamDraft({
+      roomId,
+      questionId,
+      userId: socket.data.userId,
+      username: socket.data.username,
+      code: code || '',
+      language: language || 'javascript',
+    })
+  })
+
+  safeOn(socket, 'exam:get-draft', ({ questionId, targetUserId }) => {
+    const roomId = socket.data.roomId
+    if (!roomId || !questionId || !socket.data.userId) return
+    const isHost = isSocketHost(socket)
+    if (targetUserId && targetUserId !== socket.data.userId && !isHost) {
+      socket.emit('room-error', { message: 'Students cannot read another participant exam draft' })
+      return
+    }
+    const lookupUserId = (targetUserId && isHost) ? targetUserId : socket.data.userId
+    const draft = getExamDraft({ roomId, questionId, userId: lookupUserId })
+    socket.emit('exam:draft', { questionId, targetUserId: lookupUserId, draft: draft || null })
+  })
+
   safeOn(socket, 'exam:submit', async ({ questionId, code, language, selectedOption }) => {
     const roomId = socket.data.roomId
     if (!roomId || !questionId) return
@@ -1676,13 +1734,14 @@ io.on('connection', (socket) => {
     const isHost = isSocketHost(socket)
     const examState = getExamState(roomId, userId, isHost)
 
-    if (!isHost && examState.exam.status !== 'active' && examState.exam.status !== 'draft') {
-      if (examState.exam.status === 'ended') {
-        socket.emit('room-error', { message: 'Exam has ended; submissions are closed' })
-        return
-      }
-      if (examState.exam.status === 'paused') {
-        socket.emit('room-error', { message: 'Exam is currently paused' })
+    if (!isHost) {
+      const openCheck = isExamOpenForSubmission(roomId)
+      if (!openCheck.open) {
+        if (openCheck.exam.status === 'active' && openCheck.remainingMs <= 0) {
+          setExamLifecycle(roomId, 'end')
+          broadcastExamState(roomId)
+        }
+        socket.emit('room-error', { message: openCheck.reason })
         return
       }
     }
@@ -1715,7 +1774,7 @@ io.on('connection', (socket) => {
             code: code || '',
             language: language || rawQ.language,
             testCases,
-            includeHiddenDetails: isHost || examState.exam.resultsReleased,
+            includeHiddenDetails: isHost,
           })
           passedTests = evalRes.passed
           testResults = evalRes.results
@@ -1728,7 +1787,7 @@ io.on('connection', (socket) => {
       }
     }
 
-    saveExamSubmission({
+    const { attemptNumber } = saveExamSubmission({
       id: uuidv4(),
       roomId,
       questionId,
@@ -1746,7 +1805,25 @@ io.on('connection', (socket) => {
 
     const updated = getExamState(roomId, userId, isHost)
     socket.emit('exam:state', updated)
-    socket.emit('exam:submitted', { questionId, passedTests, totalTests, score, maxScore: rawQ.points })
+    const hideMcqResult = !isHost && rawQ.type === 'mcq' && !examState.exam.resultsReleased
+    if (hideMcqResult) {
+      socket.emit('exam:submitted', {
+        questionId,
+        attemptNumber,
+        maxScore: rawQ.points,
+        resultsPending: true,
+      })
+    } else {
+      socket.emit('exam:submitted', {
+        questionId,
+        attemptNumber,
+        passedTests,
+        totalTests,
+        score,
+        maxScore: rawQ.points,
+        resultsPending: false,
+      })
+    }
 
     const hostSid = roomHosts.get(roomId)
     if (hostSid) {
@@ -1846,7 +1923,7 @@ io.on('connection', (socket) => {
   safeOn(socket, 'assignments:submit', ({ assignmentId, files, notes }) => {
     const roomId = socket.data.roomId
     if (!roomId || !assignmentId) return
-    submitAssignment({
+    const result = submitAssignment({
       roomId,
       assignmentId,
       userId: socket.data.userId,
@@ -1854,8 +1931,20 @@ io.on('connection', (socket) => {
       files: Array.isArray(files) ? files : [],
       notes: notes || '',
     })
+    if (result?.blocked) {
+      socket.emit('room-error', { message: result.error })
+      return
+    }
     broadcastAssignments(roomId)
     socket.emit('assignments:submitted', { assignmentId })
+  })
+
+  safeOn(socket, 'assignments:reopen', ({ submissionId }) => {
+    const roomId = socket.data.roomId
+    if (!roomId || !isSocketHost(socket) || !submissionId) return
+    if (socket.data.userRole === 'student') return
+    reopenAssignmentSubmission({ roomId, submissionId })
+    broadcastAssignments(roomId)
   })
 
   safeOn(socket, 'assignments:grade', ({ submissionId, score, feedback }) => {
@@ -2724,7 +2813,7 @@ setInterval(() => {
         if (!getRoom(roomId)) continue
         const id = uuidv4()
         const snapshot = Y.encodeStateAsUpdate(room.ydoc)
-        saveCheckpoint(id, roomId, Buffer.from(snapshot), 'Auto-save', 'system')
+        saveAutoCheckpointIfChanged(id, roomId, Buffer.from(snapshot), 50)
       } catch (err) {
         console.error(`Auto-checkpoint failed for ${roomId}:`, err.message)
       }

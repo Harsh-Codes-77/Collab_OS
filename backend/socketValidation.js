@@ -221,6 +221,17 @@ export const SOCKET_SCHEMAS = {
     selectedOption: z.union([z.number().int().min(0).max(50), z.null()]).optional(),
   }),
 
+  'exam:save-draft': z.object({
+    questionId: idStr,
+    code: z.string().max(50_000),
+    language: z.string().max(32).optional(),
+  }),
+
+  'exam:get-draft': z.object({
+    questionId: idStr,
+    targetUserId: optIdStr,
+  }),
+
   'exam:proctor-event': z.object({
     eventType: z.string().min(1).max(64),
     details: z.string().max(1000).optional(),
@@ -268,6 +279,10 @@ export const SOCKET_SCHEMAS = {
     submissionId: idStr,
     score: z.number().min(0).max(10000),
     feedback: z.string().max(5000).optional(),
+  }),
+
+  'assignments:reopen': z.object({
+    submissionId: idStr,
   }),
 
   'squad:get': emptyOrObj,

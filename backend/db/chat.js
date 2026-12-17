@@ -61,3 +61,43 @@ export function loadCheckpointSnapshot(id, roomId) {
   const row = db.prepare('SELECT snapshot FROM checkpoints WHERE id = ? AND room_id = ?').get(id, roomId)
   return row ? row.snapshot : null
 }
+
+/**
+ * Get the most recent checkpoint snapshot buffer for a room.
+ */
+export function getLatestCheckpointSnapshot(roomId) {
+  const db = getDb()
+  const row = db.prepare('SELECT snapshot FROM checkpoints WHERE room_id = ? ORDER BY rowid DESC LIMIT 1').get(roomId)
+  return row ? row.snapshot : null
+}
+
+/**
+ * Keep only the most recent N auto-save checkpoints per room.
+ */
+export function pruneAutoCheckpoints(roomId, keep = 50) {
+  const db = getDb()
+  db.prepare(`
+    DELETE FROM checkpoints
+    WHERE room_id = ? AND author = 'system' AND label = 'Auto-save'
+      AND id NOT IN (
+        SELECT id FROM checkpoints
+        WHERE room_id = ? AND author = 'system' AND label = 'Auto-save'
+        ORDER BY rowid DESC
+        LIMIT ?
+      )
+  `).run(roomId, roomId, Math.max(1, keep))
+}
+
+/**
+ * Save an auto-save checkpoint only if the snapshot differs from the latest one,
+ * then prune older auto-saves to keep at most 50.
+ */
+export function saveAutoCheckpointIfChanged(id, roomId, snapshotBuffer, keep = 50) {
+  const latest = getLatestCheckpointSnapshot(roomId)
+  if (latest && Buffer.compare(Buffer.from(latest), Buffer.from(snapshotBuffer)) === 0) {
+    return false
+  }
+  saveCheckpoint(id, roomId, snapshotBuffer, 'Auto-save', 'system')
+  pruneAutoCheckpoints(roomId, keep)
+  return true
+}

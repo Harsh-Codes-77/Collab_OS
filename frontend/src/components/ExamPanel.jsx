@@ -74,7 +74,9 @@ export default function ExamPanel({ isOpen, onClose }) {
   const [remainingMs, setRemainingMs] = useState(0)
   const [selectedQuestionId, setSelectedQuestionId] = useState(null)
   const [mcqSelections, setMcqSelections] = useState({})
+  const [privateDrafts, setPrivateDrafts] = useState({})
   const [sampleResults, setSampleResults] = useState({})
+  const draftTimerRef = useRef(null)
   const [runningSample, setRunningSample] = useState(false)
   const [submitting, setSubmitting] = useState(false)
   const [importModalOpen, setImportModalOpen] = useState(false)
@@ -113,19 +115,32 @@ export default function ExamPanel({ isOpen, onClose }) {
       if (data?.questions?.length > 0) {
         setSelectedQuestionId(prev => prev && data.questions.some(q => q.id === prev) ? prev : data.questions[0].id)
       }
+      if (Array.isArray(data?.myDrafts)) {
+        setPrivateDrafts(prev => {
+          const next = { ...prev }
+          for (const d of data.myDrafts) {
+            if (next[d.question_id] === undefined) next[d.question_id] = d.code || ''
+          }
+          return next
+        })
+      }
     }
     const onDashboard = (dash) => setDashboard(dash || { submissions: [], proctorEvents: [], participants: [] })
     const onSampleResult = (res) => {
       setRunningSample(false)
       setSampleResults(prev => ({ ...prev, [res.questionId]: res }))
     }
-    const onSubmitted = ({ passedTests, totalTests, score, maxScore }) => {
+    const onSubmitted = ({ passedTests, totalTests, score, maxScore, resultsPending }) => {
       setSubmitting(false)
-      addToast(`Submitted! Score: ${score}/${maxScore} (${passedTests}/${totalTests} tests passed)`, score === maxScore ? 'success' : 'info')
+      if (resultsPending) {
+        addToast('Answer submitted! Scores will appear once results are released.', 'success')
+      } else {
+        addToast(`Submitted! Score: ${score}/${maxScore} (${passedTests}/${totalTests} tests passed)`, score === maxScore ? 'success' : 'info')
+      }
     }
     const onProctorAlert = ({ username, eventType }) => {
       if (isHost) {
-        addToast(`Proctor alert: ${username} triggered ${eventType.replace('_', ' ')}`, 'error')
+        addToast(`Activity signal: ${username} triggered ${eventType.replace('_', ' ')}`, 'info')
       }
     }
     const onEnded = () => addToast('Exam has ended', 'info')
@@ -178,7 +193,7 @@ export default function ExamPanel({ isOpen, onClose }) {
     const onVisibility = () => {
       if (document.hidden) {
         mainSocket.emit('exam:proctor-event', { eventType: 'tab_switch', details: 'Switched away from exam tab' })
-        addToast('Warning: Tab switch recorded by proctor', 'error')
+        addToast('Activity signal logged: tab switch', 'info')
       }
     }
     const onBlur = () => {
@@ -196,34 +211,43 @@ export default function ExamPanel({ isOpen, onClose }) {
     }
   }, [roomMode, isHost, examState?.exam?.status, examState?.exam?.strictProctoring, mainSocket, addToast])
 
-  const loadStarterIntoEditor = useCallback((q) => {
-    const ext = q.language === 'python' ? 'py' : q.language === 'typescript' ? 'ts' : q.language === 'cpp' ? 'cpp' : q.language === 'c' ? 'c' : 'js'
-    const targetName = `exam_${q.id.slice(0, 5)}.${ext}`
-    const existing = files.find(f => f.name === targetName)
-    if (existing) {
-      openTab(existing.id)
-      const yText = getFileContent(existing.id)
-      if (yText && yText.toString().trim() === '' && q.starterCode) {
-        yText.insert(0, q.starterCode)
-      }
-      addToast(`Opened ${targetName}`, 'info')
-    } else {
-      createFile(targetName, null, q.starterCode || '')
-      addToast(`Created ${targetName} with starter code`, 'success')
-    }
-  }, [files, openTab, getFileContent, createFile, addToast])
+  const handleDraftChange = useCallback((q, nextCode) => {
+    setPrivateDrafts(prev => ({ ...prev, [q.id]: nextCode }))
+    if (draftTimerRef.current) clearTimeout(draftTimerRef.current)
+    draftTimerRef.current = setTimeout(() => {
+      mainSocket?.emit('exam:save-draft', {
+        questionId: q.id,
+        code: nextCode,
+        language: q.language || 'javascript',
+      })
+    }, 400)
+  }, [mainSocket])
 
-  const getCurrentEditorCode = useCallback(() => {
-    if (!activeFileId) return ''
-    return getFileContent(activeFileId)?.toString() || ''
-  }, [activeFileId, getFileContent])
+  const loadStarterIntoPrivateDraft = useCallback((q) => {
+    setPrivateDrafts(prev => {
+      if (prev[q.id] !== undefined && prev[q.id].trim() !== '') return prev
+      const starter = q.starterCode || ''
+      mainSocket?.emit('exam:save-draft', {
+        questionId: q.id,
+        code: starter,
+        language: q.language || 'javascript',
+      })
+      return { ...prev, [q.id]: starter }
+    })
+    addToast('Loaded starter code into your private exam draft', 'success')
+  }, [mainSocket, addToast])
+
+  const getPrivateCode = useCallback((q) => {
+    if (!q) return ''
+    if (privateDrafts[q.id] !== undefined) return privateDrafts[q.id]
+    return q.starterCode || ''
+  }, [privateDrafts])
 
   const handleRunSample = (q) => {
     if (!mainSocket) return
-    const code = getCurrentEditorCode() || q.starterCode || ''
-    const activeLang = files.find(f => f.id === activeFileId)?.language || q.language
+    const code = getPrivateCode(q)
     setRunningSample(true)
-    mainSocket.emit('exam:run-sample', { questionId: q.id, code, language: activeLang })
+    mainSocket.emit('exam:run-sample', { questionId: q.id, code, language: q.language })
   }
 
   const handleSubmitQuestion = (q) => {
@@ -237,14 +261,14 @@ export default function ExamPanel({ isOpen, onClose }) {
       setSubmitting(true)
       mainSocket.emit('exam:submit', { questionId: q.id, selectedOption: sel })
     } else {
-      const code = getCurrentEditorCode()
+      const code = getPrivateCode(q)
       if (!code.trim()) {
-        addToast('Your active editor file is empty. Load starter code or write your solution.', 'error')
+        addToast('Your private answer draft is empty. Write your solution before submitting.', 'error')
         return
       }
-      const activeLang = files.find(f => f.id === activeFileId)?.language || q.language
       setSubmitting(true)
-      mainSocket.emit('exam:submit', { questionId: q.id, code, language: activeLang })
+      mainSocket.emit('exam:save-draft', { questionId: q.id, code, language: q.language })
+      mainSocket.emit('exam:submit', { questionId: q.id, code, language: q.language })
     }
   }
 
@@ -385,7 +409,7 @@ export default function ExamPanel({ isOpen, onClose }) {
               {[
                 { id: 'questions', label: `Questions (${questions.length})` },
                 { id: 'builder', label: '+ Builder' },
-                { id: 'proctor', label: `Grades & Proctor (${dashboard.proctorEvents.length})` },
+                { id: 'proctor', label: `Grades & Signals (${dashboard.proctorEvents.length})` },
               ].map(tab => (
                 <button
                   key={tab.id}
@@ -412,7 +436,7 @@ export default function ExamPanel({ isOpen, onClose }) {
             {exam.strictProctoring && (
               <span className="flex items-center gap-1" style={{ color: (examState?.myProctorCount || 0) > 0 ? 'var(--color-error)' : 'var(--color-teal)' }}>
                 <ShieldAlert size={11} />
-                Proctored · {examState?.myProctorCount || 0} alerts
+                Activity Signals · {examState?.myProctorCount || 0} logged
               </span>
             )}
           </div>
@@ -458,7 +482,7 @@ export default function ExamPanel({ isOpen, onClose }) {
                         >
                           {q.type === 'coding' ? <Code size={11} /> : <ListChecks size={11} />}
                           Q{idx + 1}
-                          {sub && (
+                          {sub && !sub.resultsPending && sub.score != null && (
                             <span style={{ color: sub.score === sub.max_score ? 'var(--color-teal)' : '#f0c35a' }}>
                               ({sub.score}/{sub.max_score})
                             </span>
@@ -512,10 +536,25 @@ export default function ExamPanel({ isOpen, onClose }) {
                             </div>
                           )}
 
+                          <div className="space-y-1.5">
+                            <div className="flex items-center justify-between">
+                              <span className="eyebrow" style={{ fontSize: '10px' }}>Private Solution Draft ({selectedQ.language})</span>
+                              <button onClick={() => loadStarterIntoPrivateDraft(selectedQ)} className="px-2 py-0.5 rounded cursor-pointer text-[10px]" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}>
+                                Reset / Load Starter
+                              </button>
+                            </div>
+                            <textarea
+                              rows={8}
+                              value={privateDrafts[selectedQ.id] !== undefined ? privateDrafts[selectedQ.id] : (selectedQ.starterCode || '')}
+                              onChange={(e) => handleDraftChange(selectedQ, e.target.value)}
+                              spellCheck={false}
+                              placeholder="// Write your private exam solution here..."
+                              className="w-full p-2.5 rounded font-mono text-[11px] outline-none resize-y"
+                              style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+                            />
+                          </div>
+
                           <div className="flex flex-wrap gap-1.5 pt-1">
-                            <button onClick={() => loadStarterIntoEditor(selectedQ)} className="px-2.5 py-1.5 rounded cursor-pointer" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '11px' }}>
-                              Load Starter in Editor
-                            </button>
                             <button onClick={() => handleRunSample(selectedQ)} disabled={runningSample} className="px-2.5 py-1.5 rounded flex items-center gap-1 cursor-pointer" style={{ background: 'var(--color-teal-muted)', border: '1px solid var(--color-teal-border)', color: 'var(--color-teal)', fontSize: '11px' }}>
                               <Play size={11} /> {runningSample ? 'Running...' : 'Run Sample Tests'}
                             </button>
@@ -576,8 +615,17 @@ export default function ExamPanel({ isOpen, onClose }) {
 
                       {mySubForSelected && (
                         <div className="p-2 rounded text-[11px] flex items-center justify-between" style={{ background: 'var(--color-teal-muted)', border: '1px solid var(--color-teal-border)', color: 'var(--color-teal)' }}>
-                          <span>Last submission: {mySubForSelected.passed_tests}/{mySubForSelected.total_tests} passed</span>
-                          <strong>{mySubForSelected.score}/{mySubForSelected.max_score} pts</strong>
+                          {mySubForSelected.resultsPending ? (
+                            <>
+                              <span>Answer submitted — score pending release</span>
+                              <strong>--/{mySubForSelected.max_score} pts</strong>
+                            </>
+                          ) : (
+                            <>
+                              <span>Last submission: {mySubForSelected.passed_tests}/{mySubForSelected.total_tests} passed</span>
+                              <strong>{mySubForSelected.score}/{mySubForSelected.max_score} pts</strong>
+                            </>
+                          )}
                         </div>
                       )}
                     </div>
@@ -602,7 +650,7 @@ export default function ExamPanel({ isOpen, onClose }) {
                   <input type="number" min={1} max={300} value={cfgDuration} onChange={e => setCfgDuration(e.target.value)} className="w-20 px-2 py-1 rounded outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '12px' }} />
                   <label className="flex items-center gap-1.5 text-xs ml-auto cursor-pointer" style={{ color: 'var(--color-text-3)' }}>
                     <input type="checkbox" checked={cfgStrict} onChange={e => setCfgStrict(e.target.checked)} />
-                    Strict Proctor
+                    Record Activity Signals
                   </label>
                 </div>
                 <button onClick={handleSaveConfig} className="w-full py-1.5 rounded cursor-pointer border-none" style={{ background: 'var(--color-accent-muted)', color: 'var(--color-accent)', fontSize: '11px', fontWeight: 600 }}>
@@ -822,9 +870,9 @@ export default function ExamPanel({ isOpen, onClose }) {
               )}
 
               <div className="rounded-lg p-3 space-y-2" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
-                <span className="eyebrow block" style={{ fontSize: '10px' }}>Live Proctoring Log</span>
+                <span className="eyebrow block" style={{ fontSize: '10px' }}>Activity Signals Log</span>
                 {dashboard.proctorEvents.length === 0 ? (
-                  <p style={{ fontSize: '12px', color: 'var(--color-text-3)' }}>No proctoring alerts recorded.</p>
+                  <p style={{ fontSize: '12px', color: 'var(--color-text-3)' }}>No activity signals recorded.</p>
                 ) : (
                   <div className="space-y-1.5 max-h-60 overflow-y-auto">
                     {dashboard.proctorEvents.map(ev => (

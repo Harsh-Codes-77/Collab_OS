@@ -131,7 +131,7 @@ export default function TeacherPanel() {
           <div className="space-y-1">
             <label className="eyebrow" style={{ fontSize: '10px' }}>Mode</label>
             <select value={roomMode} onChange={e => setRoomMode(e.target.value)} className="w-full px-3 py-2 rounded-md outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}>
-              <option value="exam">Exam (Timed + Proctored)</option>
+              <option value="exam">Exam (Timed + Activity Signals)</option>
               <option value="teaching">Teaching (Broadcast)</option>
               <option value="interview">Live Interview (WebRTC)</option>
               <option value="pairing">Pairing Lab</option>

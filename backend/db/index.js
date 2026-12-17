@@ -163,6 +163,7 @@ function runMigrations(db) {
       id TEXT PRIMARY KEY,
       room_id TEXT NOT NULL,
       question_id TEXT NOT NULL,
+      user_id TEXT,
       username TEXT NOT NULL,
       session_token TEXT,
       answer_code TEXT DEFAULT '',
@@ -173,8 +174,22 @@ function runMigrations(db) {
       passed_tests INTEGER DEFAULT 0,
       total_tests INTEGER DEFAULT 0,
       test_results TEXT DEFAULT '[]',
+      attempt_number INTEGER DEFAULT 1,
+      is_admin_override INTEGER DEFAULT 0,
       submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
-      UNIQUE(room_id, question_id, username),
+      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
+      FOREIGN KEY (question_id) REFERENCES exam_questions(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS exam_drafts (
+      room_id TEXT NOT NULL,
+      question_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      username TEXT,
+      code TEXT DEFAULT '',
+      language TEXT DEFAULT 'javascript',
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (room_id, question_id, user_id),
       FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
       FOREIGN KEY (question_id) REFERENCES exam_questions(id) ON DELETE CASCADE
     );
@@ -340,13 +355,50 @@ function runMigrations(db) {
   addColumnIfMissing(db, 'rooms', 'mode', "TEXT DEFAULT 'pairing'")
   addColumnIfMissing(db, 'rooms', 'public_embed', 'INTEGER DEFAULT 0')
   addColumnIfMissing(db, 'rooms', 'owner_user_id', 'TEXT')
+  addColumnIfMissing(db, 'rooms', 'deleted_at', 'DATETIME')
   addColumnIfMissing(db, 'room_participants', 'session_token', 'TEXT')
   addColumnIfMissing(db, 'room_participants', 'user_id', 'TEXT')
   addColumnIfMissing(db, 'room_notes', 'source_filename', 'TEXT')
   addColumnIfMissing(db, 'room_notes', 'owner_user_id', 'TEXT')
   addColumnIfMissing(db, 'exam_submissions', 'user_id', 'TEXT')
+  addColumnIfMissing(db, 'exam_submissions', 'attempt_number', 'INTEGER DEFAULT 1')
+  addColumnIfMissing(db, 'exam_submissions', 'is_admin_override', 'INTEGER DEFAULT 0')
   addColumnIfMissing(db, 'assignment_submissions', 'user_id', 'TEXT')
   addColumnIfMissing(db, 'exam_proctor_events', 'user_id', 'TEXT')
+
+  // Rebuild legacy exam_submissions table if it still enforces UNIQUE(room_id, question_id, username)
+  const subTableDef = db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='exam_submissions'`).get()
+  if (subTableDef?.sql && /UNIQUE\s*\(/i.test(subTableDef.sql)) {
+    db.exec(`
+      PRAGMA foreign_keys = OFF;
+      CREATE TABLE exam_submissions_new (
+        id TEXT PRIMARY KEY,
+        room_id TEXT NOT NULL,
+        question_id TEXT NOT NULL,
+        user_id TEXT,
+        username TEXT NOT NULL,
+        session_token TEXT,
+        answer_code TEXT DEFAULT '',
+        language TEXT DEFAULT 'javascript',
+        selected_option INTEGER,
+        score INTEGER DEFAULT 0,
+        max_score INTEGER DEFAULT 0,
+        passed_tests INTEGER DEFAULT 0,
+        total_tests INTEGER DEFAULT 0,
+        test_results TEXT DEFAULT '[]',
+        attempt_number INTEGER DEFAULT 1,
+        is_admin_override INTEGER DEFAULT 0,
+        submitted_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE,
+        FOREIGN KEY (question_id) REFERENCES exam_questions(id) ON DELETE CASCADE
+      );
+      INSERT INTO exam_submissions_new (id, room_id, question_id, user_id, username, session_token, answer_code, language, selected_option, score, max_score, passed_tests, total_tests, test_results, attempt_number, is_admin_override, submitted_at)
+      SELECT id, room_id, question_id, user_id, username, session_token, answer_code, language, selected_option, score, max_score, passed_tests, total_tests, test_results, COALESCE(attempt_number, 1), COALESCE(is_admin_override, 0), submitted_at FROM exam_submissions;
+      DROP TABLE exam_submissions;
+      ALTER TABLE exam_submissions_new RENAME TO exam_submissions;
+      PRAGMA foreign_keys = ON;
+    `)
+  }
 
   // Safe idempotent user_id backfill & index migration
   const migrateTx = db.transaction(() => {

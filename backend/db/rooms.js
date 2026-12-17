@@ -34,7 +34,7 @@ export function getRoom(id) {
     SELECT *,
       strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as created_at_iso,
       strftime('%Y-%m-%dT%H:%M:%SZ', last_active) as last_active_iso
-    FROM rooms WHERE id = ?
+    FROM rooms WHERE id = ? AND deleted_at IS NULL
   `).get(id)
 }
 
@@ -65,13 +65,24 @@ export function updateRoom(id, data) {
 
 export function deleteRoom(id) {
   const db = getDb()
-  db.prepare('DELETE FROM rooms WHERE id = ?').run(id)
+  db.prepare('UPDATE rooms SET deleted_at = CURRENT_TIMESTAMP WHERE id = ? AND deleted_at IS NULL').run(id)
 }
 
 export function cleanupExpiredRooms(daysInactive = 30) {
   const db = getDb()
   const days = Math.max(1, parseInt(daysInactive, 10) || 30)
-  const result = db.prepare(`DELETE FROM rooms WHERE last_active < datetime('now', ?)`).run(`-${days} days`)
+  // Soft-delete idle rooms only if they have no exam or assignment data
+  const result = db.prepare(`
+    UPDATE rooms
+    SET deleted_at = CURRENT_TIMESTAMP
+    WHERE deleted_at IS NULL
+      AND last_active < datetime('now', ?)
+      AND mode != 'exam'
+      AND NOT EXISTS (SELECT 1 FROM exam_questions eq WHERE eq.room_id = rooms.id)
+      AND NOT EXISTS (SELECT 1 FROM exam_submissions es WHERE es.room_id = rooms.id)
+      AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.room_id = rooms.id)
+      AND NOT EXISTS (SELECT 1 FROM assignment_submissions asub WHERE asub.room_id = rooms.id)
+  `).run(`-${days} days`)
   return result.changes
 }
 
@@ -127,7 +138,7 @@ export function getUserSessions(userId) {
            (SELECT COUNT(DISTINCT COALESCE(user_id, username)) FROM room_participants WHERE room_id = r.id) as participant_count
     FROM room_participants rp
     JOIN rooms r ON rp.room_id = r.id
-    WHERE rp.user_id = ?
+    WHERE rp.user_id = ? AND r.deleted_at IS NULL
     ORDER BY rp.last_joined DESC
   `)
   return stmt.all(userId, userId)

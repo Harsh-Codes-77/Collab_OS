@@ -24,7 +24,7 @@ gsap.registerPlugin(ScrollTrigger)
 
 const FEATURES = [
   { icon: FolderTree, title: 'Multi-File Workspace', desc: 'Create nested files and folders with live Yjs CRDT syncing, inline comments, and language overrides.' },
-  { icon: GraduationCap, title: 'Exam & Proctoring', desc: 'Timed coding & MCQ assessments with automated server-side test grading, hidden test cases, and tab-switch proctoring.' },
+  { icon: GraduationCap, title: 'Exam & Activity Signals', desc: 'Timed coding & MCQ assessments with automated server-side test grading, hidden test cases, and tab/paste activity signals.' },
   { icon: Video, title: 'Live Interview Suite', desc: 'Peer-to-peer WebRTC audio/video & screen sharing, coding prompt bank, synced timer, and private host rubric.' },
   { icon: FileText, title: 'Shared & Private Notes', desc: 'Room-wide collaborative notes, personal SQLite-backed notes, and strictly host-only interview notes.' },
   { icon: Play, title: 'Multi-Language Execution', desc: 'Run JavaScript, TypeScript, Python, C, C++, and Bash directly with custom Stdin input and timing.' },
