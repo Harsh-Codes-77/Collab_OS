@@ -1,127 +1,178 @@
 import { spawn } from 'child_process'
-import { promises as fs } from 'fs'
-import path from 'path'
-import os from 'os'
+import { v4 as uuidv4 } from 'uuid'
 
 const MAX_CODE_BYTES = 50_000
-const MAX_OUTPUT_BYTES = 256_000
+const MAX_STDIN_BYTES = 128_000
+const MAX_OUTPUT_BYTES = 64_000
 const DEFAULT_TIMEOUT_MS = 8000
 
-export const SUPPORTED_EXEC_LANGUAGES = ['javascript', 'typescript', 'python', 'c', 'cpp', 'shell']
+export const SUPPORTED_EXEC_LANGUAGES = ['javascript', 'typescript', 'python', 'c', 'cpp']
 
-function runProcess(cmd, args, { cwd, stdin = '', timeout = DEFAULT_TIMEOUT_MS }) {
+function getDockerBin() {
+  return process.env.DOCKER_BIN || 'docker'
+}
+
+function getImageForLanguage(language) {
+  if (language === 'javascript' || language === 'typescript') {
+    return process.env.EXEC_IMAGE_NODE || 'node:22-alpine'
+  }
+  if (language === 'python') {
+    return process.env.EXEC_IMAGE_PYTHON || 'python:3.12-slim'
+  }
+  if (language === 'c' || language === 'cpp') {
+    return process.env.EXEC_IMAGE_CPP || 'collabos-sandbox-cpp:latest'
+  }
+  return null
+}
+
+function forceKillContainer(containerName) {
+  try {
+    const killer = spawn(getDockerBin(), ['rm', '-f', containerName], {
+      stdio: 'ignore',
+      env: { PATH: process.env.PATH, DOCKER_HOST: process.env.DOCKER_HOST },
+    })
+    killer.on('error', () => {})
+  } catch {}
+}
+
+function runDockerContainer(image, shellCmd, inputStreamBuffer, { timeout = DEFAULT_TIMEOUT_MS, maxOutputBytes = MAX_OUTPUT_BYTES } = {}) {
   return new Promise((resolve) => {
     const startTime = Date.now()
-    const child = spawn(cmd, args, {
-      cwd,
-      stdio: ['pipe', 'pipe', 'pipe'],
-      env: {
-        PATH: process.env.PATH,
-        HOME: cwd,
-        TMPDIR: cwd,
-        NODE_NO_WARNINGS: '1',
-      },
-    })
+    const containerName = `collabos-exec-${uuidv4().slice(0, 12)}`
+    const dockerBin = getDockerBin()
+    const memoryLimit = process.env.EXEC_MEMORY_LIMIT || '128m'
+    const cpuLimit = process.env.EXEC_CPU_LIMIT || '0.5'
+    const pidsLimit = process.env.EXEC_PIDS_LIMIT || '64'
+
+    const args = [
+      'run',
+      '--rm',
+      '-i',
+      '--name', containerName,
+      '--network', 'none',
+      '--read-only',
+      '--user', '65534:65534',
+      '--cap-drop', 'ALL',
+      '--security-opt', 'no-new-privileges',
+      '--memory', memoryLimit,
+      '--memory-swap', memoryLimit,
+      '--cpus', cpuLimit,
+      '--pids-limit', pidsLimit,
+      '--tmpfs', '/work:rw,nosuid,nodev,size=64m,uid=65534,gid=65534,mode=0700',
+      '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=32m,uid=65534,gid=65534,mode=0700',
+      '-w', '/work',
+      image,
+      'sh', '-c', shellCmd,
+    ]
+
+    let child
+    try {
+      child = spawn(dockerBin, args, {
+        stdio: ['pipe', 'pipe', 'pipe'],
+        env: {
+          PATH: process.env.PATH || '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+          ...(process.env.DOCKER_HOST ? { DOCKER_HOST: process.env.DOCKER_HOST } : {}),
+        },
+      })
+    } catch (err) {
+      return resolve({
+        stdout: '',
+        stderr: `Docker sandbox unavailable (${err.message}); code execution refused.`,
+        exitCode: 1,
+        executionTime: Date.now() - startTime,
+        sandboxUnavailable: true,
+      })
+    }
 
     let stdout = ''
     let stderr = ''
+    let settled = false
     let killedByTimeout = false
+    let killedByOutput = false
 
     const timer = setTimeout(() => {
       killedByTimeout = true
-      child.kill('SIGKILL')
+      forceKillContainer(containerName)
+      try { child.kill('SIGKILL') } catch {}
     }, timeout)
 
     child.stdout.on('data', (chunk) => {
-      if (stdout.length < MAX_OUTPUT_BYTES) {
-        stdout += chunk.toString()
+      if (killedByOutput) return
+      const s = chunk.toString()
+      if (stdout.length + stderr.length + s.length > maxOutputBytes) {
+        const remaining = Math.max(0, maxOutputBytes - stdout.length - stderr.length)
+        stdout += s.slice(0, remaining)
+        killedByOutput = true
+        forceKillContainer(containerName)
+        try { child.kill('SIGKILL') } catch {}
+      } else {
+        stdout += s
       }
     })
 
     child.stderr.on('data', (chunk) => {
-      if (stderr.length < MAX_OUTPUT_BYTES) {
-        stderr += chunk.toString()
+      if (killedByOutput) return
+      const s = chunk.toString()
+      if (stdout.length + stderr.length + s.length > maxOutputBytes) {
+        const remaining = Math.max(0, maxOutputBytes - stdout.length - stderr.length)
+        stderr += s.slice(0, remaining)
+        killedByOutput = true
+        forceKillContainer(containerName)
+        try { child.kill('SIGKILL') } catch {}
+      } else {
+        stderr += s
       }
     })
 
     child.on('error', (err) => {
+      if (settled) return
+      settled = true
       clearTimeout(timer)
       resolve({
-        stdout,
-        stderr: stderr ? `${stderr}\n${err.message}` : err.message,
+        stdout: '',
+        stderr: `Docker sandbox unavailable (${err.message}); code execution refused.`,
         exitCode: 1,
         executionTime: Date.now() - startTime,
+        sandboxUnavailable: true,
       })
     })
 
     child.on('close', (code) => {
+      if (settled) return
+      settled = true
       clearTimeout(timer)
+
+      // Docker exits 125 when the docker daemon or container creation itself fails
+      if (code === 125 && !killedByTimeout && !killedByOutput) {
+        return resolve({
+          stdout: '',
+          stderr: stderr.trim() || 'Docker sandbox failed to start container; code execution refused.',
+          exitCode: 1,
+          executionTime: Date.now() - startTime,
+          sandboxUnavailable: true,
+        })
+      }
+
       if (killedByTimeout) {
         stderr = `${stderr}\nExecution timed out (${timeout}ms limit)`.trim()
+      } else if (killedByOutput) {
+        stderr = `${stderr}\nOutput limit exceeded (${maxOutputBytes} bytes)`.trim()
       }
+
       resolve({
         stdout,
         stderr,
-        exitCode: killedByTimeout ? 124 : (code ?? 1),
+        exitCode: killedByTimeout ? 124 : (killedByOutput ? 1 : (code ?? 1)),
         executionTime: Date.now() - startTime,
       })
     })
 
-    if (stdin) {
-      child.stdin.write(stdin)
+    child.stdin.on('error', () => {})
+    if (inputStreamBuffer && inputStreamBuffer.length > 0) {
+      child.stdin.write(inputStreamBuffer)
     }
     child.stdin.end()
   })
-}
-
-async function prepareProgram(tmpDir, code, language) {
-  const safeCode = (code || '').slice(0, MAX_CODE_BYTES)
-  if (!safeCode.trim()) {
-    return { error: 'No code to execute.' }
-  }
-
-  if (language === 'javascript') {
-    const filePath = path.join(tmpDir, 'main.js')
-    await fs.writeFile(filePath, safeCode)
-    return { cmd: 'node', args: [filePath] }
-  }
-
-  if (language === 'typescript') {
-    const filePath = path.join(tmpDir, 'main.ts')
-    await fs.writeFile(filePath, safeCode)
-    // Node 26 supports TypeScript natively via type stripping
-    return { cmd: 'node', args: [filePath] }
-  }
-
-  if (language === 'python') {
-    const filePath = path.join(tmpDir, 'main.py')
-    await fs.writeFile(filePath, safeCode)
-    return { cmd: 'python3', args: [filePath] }
-  }
-
-  if (language === 'shell') {
-    const filePath = path.join(tmpDir, 'main.sh')
-    await fs.writeFile(filePath, safeCode)
-    return { cmd: 'bash', args: [filePath] }
-  }
-
-  if (language === 'c' || language === 'cpp') {
-    const ext = language === 'c' ? 'c' : 'cpp'
-    const compiler = language === 'c' ? 'gcc' : 'g++'
-    const srcPath = path.join(tmpDir, `main.${ext}`)
-    const binPath = path.join(tmpDir, 'main.out')
-    await fs.writeFile(srcPath, safeCode)
-    const compileRes = await runProcess(compiler, [srcPath, '-O2', '-o', binPath], {
-      cwd: tmpDir,
-      timeout: 10000,
-    })
-    if (compileRes.exitCode !== 0) {
-      return { compileError: compileRes }
-    }
-    return { cmd: binPath, args: [] }
-  }
-
-  return { error: `Unsupported language: ${language}` }
 }
 
 export async function executeCode({ code, language, stdin = '' }) {
@@ -135,26 +186,40 @@ export async function executeCode({ code, language, stdin = '' }) {
     }
   }
 
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'collabos-'))
-  try {
-    const prep = await prepareProgram(tmpDir, code, language)
-    if (prep.error) {
-      return { stdout: '', stderr: prep.error, exitCode: 1, executionTime: 0, error: prep.error }
-    }
-    if (prep.compileError) {
-      return {
-        stdout: prep.compileError.stdout,
-        stderr: prep.compileError.stderr,
-        exitCode: prep.compileError.exitCode,
-        executionTime: prep.compileError.executionTime,
-        error: null,
-      }
-    }
+  const safeCode = String(code || '').slice(0, MAX_CODE_BYTES)
+  if (!safeCode.trim()) {
+    return { stdout: '', stderr: 'No code to execute.', exitCode: 1, executionTime: 0, error: 'No code to execute.' }
+  }
 
-    const res = await runProcess(prep.cmd, prep.args, { cwd: tmpDir, stdin })
-    return { ...res, error: null }
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {})
+  const image = getImageForLanguage(language)
+  let shellCmd = ''
+  if (language === 'javascript') {
+    shellCmd = `IFS= read -r b64 && printf '%s' "$b64" | base64 -d > /work/main.js && exec node /work/main.js`
+  } else if (language === 'typescript') {
+    shellCmd = `IFS= read -r b64 && printf '%s' "$b64" | base64 -d > /work/main.ts && exec node /work/main.ts`
+  } else if (language === 'python') {
+    shellCmd = `IFS= read -r b64 && printf '%s' "$b64" | base64 -d > /work/main.py && exec python3 /work/main.py`
+  } else if (language === 'c') {
+    shellCmd = `IFS= read -r b64 && printf '%s' "$b64" | base64 -d > /work/main.c && gcc /work/main.c -O2 -o /work/main.out && exec /work/main.out`
+  } else if (language === 'cpp') {
+    shellCmd = `IFS= read -r b64 && printf '%s' "$b64" | base64 -d > /work/main.cpp && g++ /work/main.cpp -O2 -o /work/main.out && exec /work/main.out`
+  }
+
+  const codeB64 = Buffer.from(safeCode, 'utf8').toString('base64')
+  const safeStdin = Buffer.from(String(stdin || '').slice(0, MAX_STDIN_BYTES), 'utf8')
+  const header = Buffer.from(`${codeB64}\n`, 'utf8')
+  const payload = Buffer.concat([header, safeStdin])
+
+  const res = await runDockerContainer(image, shellCmd, payload, {
+    timeout: DEFAULT_TIMEOUT_MS,
+    maxOutputBytes: MAX_OUTPUT_BYTES,
+  })
+  return {
+    stdout: res.stdout,
+    stderr: res.stderr,
+    exitCode: res.exitCode,
+    executionTime: res.executionTime,
+    error: res.sandboxUnavailable ? res.stderr : null,
   }
 }
 
@@ -162,68 +227,193 @@ function normalizeOutput(str) {
   return String(str || '')
     .replace(/\r\n/g, '\n')
     .split('\n')
-    .map(line => line.trimEnd())
+    .map((line) => line.trimEnd())
     .join('\n')
     .trim()
 }
 
+const NODE_TEST_HARNESS = `
+const fs = require('fs');
+const { spawnSync } = require('child_process');
+const b64 = fs.readFileSync(0, 'utf8').trim();
+const req = JSON.parse(Buffer.from(b64, 'base64').toString('utf8'));
+const cleanEnv = { PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', HOME: '/work', TMPDIR: '/tmp' };
+const extMap = { javascript: 'js', typescript: 'ts', c: 'c', cpp: 'cpp' };
+const srcPath = '/work/main.' + extMap[req.language];
+fs.writeFileSync(srcPath, req.code);
+let cmd = 'node', args = [srcPath];
+if (req.language === 'c' || req.language === 'cpp') {
+  const compiler = req.language === 'c' ? 'gcc' : 'g++';
+  const comp = spawnSync(compiler, [srcPath, '-O2', '-o', '/work/main.out'], { cwd: '/work', env: cleanEnv, timeout: 10000, maxBuffer: 65536, encoding: 'utf8' });
+  if (comp.status !== 0) {
+    process.stdout.write(JSON.stringify({ compileError: (comp.stderr || comp.stdout || 'Compilation failed').slice(0, 8192) }));
+    process.exit(0);
+  }
+  cmd = '/work/main.out';
+  args = [];
+}
+const outcomes = req.testCases.map((tc) => {
+  const t0 = Date.now();
+  const r = spawnSync(cmd, args, { cwd: '/work', env: cleanEnv, input: tc.input || '', timeout: 5000, maxBuffer: 65536, encoding: 'utf8' });
+  const timedOut = !!(r.error && r.error.code === 'ETIMEDOUT');
+  const errStr = timedOut ? 'Execution timed out (5000ms limit)' : (r.stderr || (r.error ? r.error.message : ''));
+  return {
+    stdout: String(r.stdout || '').slice(0, 32768),
+    stderr: String(errStr || '').slice(0, 8192),
+    exitCode: timedOut ? 124 : (r.status ?? 1),
+    executionTime: Date.now() - t0,
+  };
+});
+process.stdout.write(JSON.stringify({ compileError: null, outcomes }));
+`.trim()
+
+const PYTHON_TEST_HARNESS = `
+import base64, json, subprocess, sys, time
+b64 = sys.stdin.read().strip()
+req = json.loads(base64.b64decode(b64).decode('utf-8'))
+with open('/work/main.py', 'w', encoding='utf-8') as f:
+    f.write(req['code'])
+clean_env = {'PATH': '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', 'HOME': '/work', 'TMPDIR': '/tmp'}
+outcomes = []
+for tc in req['testCases']:
+    t0 = int(time.time() * 1000)
+    try:
+        p = subprocess.run(['python3', '/work/main.py'], cwd='/work', env=clean_env, input=tc.get('input', ''), text=True, capture_output=True, timeout=5)
+        outcomes.append({
+            'stdout': (p.stdout or '')[:32768],
+            'stderr': (p.stderr or '')[:8192],
+            'exitCode': p.returncode,
+            'executionTime': int(time.time() * 1000) - t0,
+        })
+    except subprocess.TimeoutExpired as e:
+        outcomes.append({
+            'stdout': (e.stdout or '')[:32768] if isinstance(e.stdout, str) else '',
+            'stderr': 'Execution timed out (5000ms limit)',
+            'exitCode': 124,
+            'executionTime': int(time.time() * 1000) - t0,
+        })
+print(json.dumps({'compileError': None, 'outcomes': outcomes}))
+`.trim()
+
 export async function runTestCases({ code, language, testCases, includeHiddenDetails = false }) {
+  const safeTests = Array.isArray(testCases) ? testCases : []
   if (!SUPPORTED_EXEC_LANGUAGES.includes(language)) {
-    return { passed: 0, total: testCases.length, compileError: `Unsupported language: ${language}`, results: [] }
+    return { passed: 0, total: safeTests.length, compileError: `Unsupported language: ${language}`, results: [] }
   }
 
-  const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'collabos-test-'))
-  try {
-    const prep = await prepareProgram(tmpDir, code, language)
-    if (prep.error || prep.compileError) {
-      const errMsg = prep.error || prep.compileError.stderr || 'Compilation failed'
-      return {
-        passed: 0,
-        total: testCases.length,
-        compileError: errMsg,
-        results: testCases.map(tc => ({
+  const safeCode = String(code || '').slice(0, MAX_CODE_BYTES)
+  if (!safeCode.trim()) {
+    return {
+      passed: 0,
+      total: safeTests.length,
+      compileError: 'No code to execute.',
+      results: safeTests.map((tc) => ({
+        id: tc.id,
+        passed: false,
+        isHidden: !!tc.isHidden,
+        input: tc.isHidden && !includeHiddenDetails ? '[Hidden]' : (tc.input || ''),
+        expectedOutput: tc.isHidden && !includeHiddenDetails ? '[Hidden]' : (tc.expectedOutput || ''),
+        actualOutput: '',
+        stderr: 'No code to execute.',
+        executionTime: 0,
+      })),
+    }
+  }
+
+  const image = getImageForLanguage(language)
+  const payloadObj = {
+    code: safeCode,
+    language,
+    testCases: safeTests.map((tc) => ({ input: String(tc.input || '').slice(0, MAX_STDIN_BYTES) })),
+  }
+  const payloadB64 = Buffer.from(JSON.stringify(payloadObj), 'utf8').toString('base64')
+
+  const isPython = language === 'python'
+  const harnessCode = isPython ? PYTHON_TEST_HARNESS : NODE_TEST_HARNESS
+  const harnessB64 = Buffer.from(harnessCode, 'utf8').toString('base64')
+  const runnerFile = isPython ? '/tmp/runner.py' : '/tmp/runner.js'
+  const runnerBin = isPython ? 'python3' : 'node'
+  const shellCmd = `printf '%s' '${harnessB64}' | base64 -d > ${runnerFile} && exec ${runnerBin} ${runnerFile}`
+
+  const totalTimeout = Math.min(60_000, Math.max(12_000, safeTests.length * 5500 + 6000))
+  const res = await runDockerContainer(image, shellCmd, Buffer.from(`${payloadB64}\n`, 'utf8'), {
+    timeout: totalTimeout,
+    maxOutputBytes: 512_000,
+  })
+
+  if (res.sandboxUnavailable || res.exitCode !== 0) {
+    const errMsg = res.stderr || 'Sandbox test execution failed'
+    return {
+      passed: 0,
+      total: safeTests.length,
+      compileError: errMsg,
+      results: safeTests.map((tc) => {
+        const hide = !!tc.isHidden && !includeHiddenDetails
+        return {
           id: tc.id,
           passed: false,
           isHidden: !!tc.isHidden,
-          input: tc.isHidden && !includeHiddenDetails ? '[Hidden]' : (tc.input || ''),
-          expectedOutput: tc.isHidden && !includeHiddenDetails ? '[Hidden]' : (tc.expectedOutput || ''),
+          input: hide ? '[Hidden]' : (tc.input || ''),
+          expectedOutput: hide ? '[Hidden]' : (tc.expectedOutput || ''),
           actualOutput: '',
-          stderr: errMsg,
+          stderr: hide ? 'Execution failed' : errMsg,
           executionTime: 0,
-        })),
-      }
+        }
+      }),
     }
-
-    const results = []
-    let passed = 0
-
-    for (const tc of testCases) {
-      const res = await runProcess(prep.cmd, prep.args, {
-        cwd: tmpDir,
-        stdin: tc.input || '',
-        timeout: 5000,
-      })
-
-      const actual = normalizeOutput(res.stdout)
-      const expected = normalizeOutput(tc.expectedOutput)
-      const ok = res.exitCode === 0 && actual === expected
-      if (ok) passed++
-
-      const hide = !!tc.isHidden && !includeHiddenDetails
-      results.push({
-        id: tc.id,
-        passed: ok,
-        isHidden: !!tc.isHidden,
-        input: hide ? '[Hidden]' : (tc.input || ''),
-        expectedOutput: hide ? '[Hidden]' : (tc.expectedOutput || ''),
-        actualOutput: hide ? (ok ? '[Passed]' : '[Mismatch]') : res.stdout.trim(),
-        stderr: hide ? (res.stderr ? 'Runtime error' : '') : res.stderr,
-        executionTime: res.executionTime,
-      })
-    }
-
-    return { passed, total: testCases.length, compileError: null, results }
-  } finally {
-    await fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {})
   }
+
+  let parsed
+  try {
+    parsed = JSON.parse(res.stdout.trim())
+  } catch {
+    const errMsg = res.stderr || 'Malformed runner output'
+    return { passed: 0, total: safeTests.length, compileError: errMsg, results: [] }
+  }
+
+  if (parsed.compileError) {
+    return {
+      passed: 0,
+      total: safeTests.length,
+      compileError: parsed.compileError,
+      results: safeTests.map((tc) => {
+        const hide = !!tc.isHidden && !includeHiddenDetails
+        return {
+          id: tc.id,
+          passed: false,
+          isHidden: !!tc.isHidden,
+          input: hide ? '[Hidden]' : (tc.input || ''),
+          expectedOutput: hide ? '[Hidden]' : (tc.expectedOutput || ''),
+          actualOutput: '',
+          stderr: hide ? 'Compilation failed' : parsed.compileError,
+          executionTime: 0,
+        }
+      }),
+    }
+  }
+
+  const results = []
+  let passed = 0
+  for (let i = 0; i < safeTests.length; i++) {
+    const tc = safeTests[i]
+    const out = parsed.outcomes?.[i] || { stdout: '', stderr: 'Missing result', exitCode: 1, executionTime: 0 }
+    const actual = normalizeOutput(out.stdout)
+    const expected = normalizeOutput(tc.expectedOutput)
+    const ok = out.exitCode === 0 && actual === expected
+    if (ok) passed++
+
+    const hide = !!tc.isHidden && !includeHiddenDetails
+    results.push({
+      id: tc.id,
+      passed: ok,
+      isHidden: !!tc.isHidden,
+      input: hide ? '[Hidden]' : (tc.input || ''),
+      expectedOutput: hide ? '[Hidden]' : (tc.expectedOutput || ''),
+      actualOutput: hide ? (ok ? '[Passed]' : '[Mismatch]') : String(out.stdout || '').trim(),
+      stderr: hide ? (out.stderr ? 'Runtime error' : '') : String(out.stderr || ''),
+      executionTime: out.executionTime || 0,
+    })
+  }
+
+  return { passed, total: safeTests.length, compileError: null, results }
 }

@@ -4,7 +4,7 @@ import { SUPPORTED_LANGUAGES } from '../utils/helpers'
 import { Play, Terminal, X, Clock, Loader2, Lock, Minus, Plus, Keyboard } from 'lucide-react'
 import gsap from 'gsap'
 
-const EXECUTABLE_LANGUAGES = ['javascript', 'typescript', 'python', 'c', 'cpp', 'shell']
+const EXECUTABLE_LANGUAGES = ['javascript', 'typescript', 'python', 'c', 'cpp']
 
 export default function OutputConsole({ isOpen, onClose, onToggle }) {
   const {
@@ -289,7 +289,7 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
           {output && (
             <>
               <div style={{ color: 'var(--color-accent)' }}>
-                $ {language === 'python' ? 'python3' : language === 'cpp' ? 'g++ && ./main.out' : language === 'c' ? 'gcc && ./main.out' : language === 'shell' ? 'bash' : 'node'} {activeFile?.name || 'script'}
+                $ {language === 'python' ? 'python3' : language === 'cpp' ? 'g++ && ./main.out' : language === 'c' ? 'gcc && ./main.out' : 'node'} {activeFile?.name || 'script'}
               </div>
               {output.stdout && (
                 <pre style={{ color: 'var(--color-teal)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>

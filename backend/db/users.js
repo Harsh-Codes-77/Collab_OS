@@ -1,15 +1,41 @@
+import crypto from 'crypto'
 import bcrypt from 'bcrypt'
 import jwt from 'jsonwebtoken'
 import { v4 as uuidv4 } from 'uuid'
 import { getDb } from './index.js'
 
-const JWT_SECRET = process.env.JWT_SECRET || 'collabos-dev-jwt-secret-change-in-prod'
 const JWT_EXPIRES_IN = '7d'
+
+let runtimeJwtSecret = null
+
+export function validateProductionConfig() {
+  if (process.env.NODE_ENV === 'production') {
+    const jwtSecret = process.env.JWT_SECRET
+    const adminPassword = process.env.ADMIN_PASSWORD
+    if (!jwtSecret || String(jwtSecret).length < 32) {
+      throw new Error('FATAL: In production, JWT_SECRET must be set and at least 32 characters long.')
+    }
+    if (!adminPassword || !String(adminPassword).trim()) {
+      throw new Error('FATAL: In production, ADMIN_PASSWORD must be set.')
+    }
+  }
+}
+
+function getJwtSecret() {
+  validateProductionConfig()
+  if (process.env.JWT_SECRET && process.env.JWT_SECRET.length >= 1) {
+    return process.env.JWT_SECRET
+  }
+  if (!runtimeJwtSecret) {
+    runtimeJwtSecret = crypto.randomBytes(32).toString('hex')
+  }
+  return runtimeJwtSecret
+}
 
 export function signAuthToken(user) {
   return jwt.sign(
     { id: user.id, username: user.username, email: user.email, role: user.role },
-    JWT_SECRET,
+    getJwtSecret(),
     { expiresIn: JWT_EXPIRES_IN }
   )
 }
@@ -17,19 +43,23 @@ export function signAuthToken(user) {
 export function verifyAuthToken(token) {
   if (!token) return null
   try {
-    return jwt.verify(token, JWT_SECRET)
+    return jwt.verify(token, getJwtSecret())
   } catch {
     return null
   }
 }
 
 export async function ensureSeedUsers() {
+  validateProductionConfig()
   const db = getDb()
   const adminExists = db.prepare(`SELECT id FROM users WHERE role = 'admin'`).get()
   if (!adminExists) {
     const adminEmail = process.env.ADMIN_EMAIL || 'admin@collabos.local'
-    const adminPass = process.env.ADMIN_PASSWORD || 'Admin@123'
-    const hash = await bcrypt.hash(adminPass, 10)
+    const adminPass = process.env.ADMIN_PASSWORD
+    if (!adminPass || !String(adminPass).trim()) {
+      return
+    }
+    const hash = await bcrypt.hash(String(adminPass), 10)
     db.prepare(`
       INSERT OR IGNORE INTO users (id, username, email, password_hash, role, status)
       VALUES (?, ?, ?, ?, 'admin', 'active')

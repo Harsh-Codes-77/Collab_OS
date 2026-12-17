@@ -33,8 +33,9 @@ import { executeCode, runTestCases } from './execution.js'
 import { extractTextFromFile, extractQuestionsFromText, summarizeNotesText } from './extractor.js'
 import {
   ensureSeedUsers, registerUser, authenticateUser, verifyAuthToken,
-  getUserById, listAllUsers, updateUserAdmin, deleteUserById
+  getUserById, listAllUsers, updateUserAdmin, deleteUserById, validateProductionConfig
 } from './db/users.js'
+import { safeOn } from './socketValidation.js'
 import {
   createGradeChangeRequest, overrideGradeAsAdmin, resolveGradeChangeRequest,
   getAdminDashboardOverview, getTeacherDashboardOverview, getStudentDashboardOverview
@@ -78,9 +79,17 @@ const apiLimiter = rateLimit({
 })
 app.use('/api/', apiLimiter)
 
+// ── Validate config before initializing DB/server ──
+try {
+  validateProductionConfig()
+} catch (err) {
+  console.error(err.message)
+  process.exit(1)
+}
+
 // ── Initialize DB & Seed Admin ──
 getDb()
-ensureSeedUsers().catch(err => console.error('Seed user error:', err))
+await ensureSeedUsers()
 
 // ── Socket.IO ──
 const io = new Server(httpServer, {
@@ -98,8 +107,65 @@ const kickedKeys = new Map()       // roomId -> Set<userKey>
 const authorizedTokens = new Map() // roomId -> Set<sessionToken>
 const callParticipants = new Map() // roomId -> Map<socketId, { socketId, username, color, audio, video, screen }>
 
-const executionBuckets = new Map() // roomId -> { count, resetTime }
+const userRunBuckets = new Map()   // userIdKey -> { count, resetTime }
+const userConcurrentRuns = new Map() // userIdKey -> number
+let globalConcurrentRuns = 0
+let globalRunBucket = { count: 0, resetTime: Date.now() + 60000 }
 const pingBuckets = new Map()      // socketId -> { count, resetTime }
+
+function acquireExecutionSlot(socket) {
+  const maxGlobalConc = Math.max(1, Number(process.env.MAX_GLOBAL_CONCURRENT_RUNS) || 8)
+  const maxUserConc = Math.max(1, Number(process.env.MAX_USER_CONCURRENT_RUNS) || 2)
+  const maxGlobalPerMin = Math.max(1, Number(process.env.MAX_GLOBAL_RUNS_PER_MIN) || 120)
+  const maxUserPerMin = Math.max(1, Number(process.env.MAX_USER_RUNS_PER_MIN) || 15)
+
+  const userLimitKey = socket.data.authUser?.id
+    ? `u:${socket.data.authUser.id}`
+    : (socket.data.userKey || `ip:${socket.handshake.address || socket.id}`)
+
+  const currentUserConc = userConcurrentRuns.get(userLimitKey) || 0
+  if (currentUserConc >= maxUserConc) {
+    return { ok: false, error: 'Concurrent execution limit reached for user. Wait for active run to finish.' }
+  }
+  if (globalConcurrentRuns >= maxGlobalConc) {
+    return { ok: false, error: 'Server execution capacity reached. Please retry shortly.' }
+  }
+
+  const now = Date.now()
+  if (now > globalRunBucket.resetTime) {
+    globalRunBucket = { count: 0, resetTime: now + 60000 }
+  }
+  if (globalRunBucket.count >= maxGlobalPerMin) {
+    return { ok: false, error: 'Global execution rate limit exceeded. Try again in a minute.' }
+  }
+
+  let uBucket = userRunBuckets.get(userLimitKey)
+  if (!uBucket || now > uBucket.resetTime) {
+    uBucket = { count: 0, resetTime: now + 60000 }
+    userRunBuckets.set(userLimitKey, uBucket)
+  }
+  if (uBucket.count >= maxUserPerMin) {
+    return { ok: false, error: `Rate limit exceeded: max ${maxUserPerMin} runs per minute per user.` }
+  }
+
+  globalRunBucket.count++
+  uBucket.count++
+  globalConcurrentRuns++
+  userConcurrentRuns.set(userLimitKey, currentUserConc + 1)
+
+  let released = false
+  return {
+    ok: true,
+    release() {
+      if (released) return
+      released = true
+      globalConcurrentRuns = Math.max(0, globalConcurrentRuns - 1)
+      const next = (userConcurrentRuns.get(userLimitKey) || 1) - 1
+      if (next <= 0) userConcurrentRuns.delete(userLimitKey)
+      else userConcurrentRuns.set(userLimitKey, next)
+    },
+  }
+}
 
 function getUserKey(username, sessionToken) {
   return sessionToken ? `tok:${sessionToken}` : `usr:${username}`
@@ -391,8 +457,12 @@ function disconnectYjsEmbeds(roomId) {
 
 // ── Socket.IO events ──
 io.on('connection', (socket) => {
+  socket.on('error', (err) => {
+    console.error('Socket error:', err?.message || err)
+  })
+
   // ── Join room ──
-  socket.on('join-room', async ({ roomId, username, password, color = '#82aaff', sessionToken, initialMode, authToken, clientId }) => {
+  safeOn(socket, 'join-room', async ({ roomId, username, password, color = '#82aaff', sessionToken, initialMode, authToken, clientId }) => {
     if (!roomId || !username) {
       socket.emit('room-error', { message: 'Room ID and username are required' })
       return
@@ -584,7 +654,7 @@ io.on('connection', (socket) => {
   })
 
   // ── Chat ──
-  socket.on('chat:send', ({ message }) => {
+  safeOn(socket, 'chat:send', ({ message }) => {
     const roomId = socket.data.roomId
     if (!roomId || !message || typeof message !== 'string') return
     const sanitized = message.slice(0, 2000).trim()
@@ -616,14 +686,14 @@ io.on('connection', (socket) => {
     })
   })
 
-  socket.on('chat:history', ({ roomId }) => {
+  safeOn(socket, 'chat:history', ({ roomId }) => {
     if (!roomId || socket.data.roomId !== roomId) return
     const messages = loadMessages(roomId, 200)
     socket.emit('chat:history', { messages })
   })
 
   // ── Host controls ──
-  socket.on('host:kick', ({ targetSocketId }) => {
+  safeOn(socket, 'host:kick', ({ targetSocketId }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket)) return
     if (targetSocketId === socket.id) return
@@ -650,7 +720,7 @@ io.on('connection', (socket) => {
     broadcastRoomUsers(roomId)
   })
 
-  socket.on('host:set-readonly', ({ targetSocketId, readOnly }) => {
+  safeOn(socket, 'host:set-readonly', ({ targetSocketId, readOnly }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket)) return
 
@@ -667,7 +737,7 @@ io.on('connection', (socket) => {
     }
   })
 
-  socket.on('host:grant-write', ({ targetSocketId, grant }) => {
+  safeOn(socket, 'host:grant-write', ({ targetSocketId, grant }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket)) return
 
@@ -683,7 +753,7 @@ io.on('connection', (socket) => {
     }
   })
 
-  socket.on('host:transfer', ({ targetSocketId }) => {
+  safeOn(socket, 'host:transfer', ({ targetSocketId }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket)) return
     const targetUser = roomUsers.get(roomId)?.get(targetSocketId)
@@ -705,14 +775,14 @@ io.on('connection', (socket) => {
     broadcastRoomUsers(roomId)
   })
 
-  socket.on('host:force-spotlight', ({ clientId }) => {
+  safeOn(socket, 'host:force-spotlight', ({ clientId }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket)) return
     roomSpotlights.set(roomId, clientId)
     io.to(roomId).emit('force-spotlight', { clientId, fromUsername: socket.data.username })
   })
 
-  socket.on('host:set-mode', ({ mode }) => {
+  safeOn(socket, 'host:set-mode', ({ mode }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket)) return
     if (!['pairing', 'teaching', 'interview', 'exam', 'friends'].includes(mode)) return
@@ -744,7 +814,7 @@ io.on('connection', (socket) => {
     io.to(roomId).emit('room:mode-changed', { mode })
   })
 
-  socket.on('host:set-embed', ({ enabled }) => {
+  safeOn(socket, 'host:set-embed', ({ enabled }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket)) return
     updateRoom(roomId, { public_embed: !!enabled })
@@ -758,7 +828,7 @@ io.on('connection', (socket) => {
     io.to(roomId).emit('room:embed-changed', { enabled: !!enabled })
   })
 
-  socket.on('host:delete-room', () => {
+  safeOn(socket, 'host:delete-room', () => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket)) return
 
@@ -792,7 +862,7 @@ io.on('connection', (socket) => {
   })
 
   // ── Spotlight request (non-host) ──
-  socket.on('spotlight:request', ({ clientId }) => {
+  safeOn(socket, 'spotlight:request', ({ clientId }) => {
     const roomId = socket.data.roomId
     if (!roomId || !clientId) return
     socket.to(roomId).emit('spotlight:request', {
@@ -802,7 +872,7 @@ io.on('connection', (socket) => {
   })
 
   // ── Ping ──
-  socket.on('ping:send', ({ targetClientId }) => {
+  safeOn(socket, 'ping:send', ({ targetClientId }) => {
     const roomId = socket.data.roomId
     if (!roomId || !targetClientId) return
 
@@ -825,7 +895,7 @@ io.on('connection', (socket) => {
   })
 
   // ── Code execution ──
-  socket.on('execute', async ({ code, language, stdin }, callback) => {
+  safeOn(socket, 'execute', async ({ code, language, stdin }, callback) => {
     const sendResult = (resultObj) => {
       if (typeof callback === 'function') callback(resultObj)
       else socket.emit('execution-result', resultObj)
@@ -842,30 +912,28 @@ io.on('connection', (socket) => {
       return
     }
 
-    const now = Date.now()
-    let bucket = executionBuckets.get(roomId)
-    if (!bucket || now > bucket.resetTime) {
-      bucket = { count: 0, resetTime: now + 60000 }
-      executionBuckets.set(roomId, bucket)
-    }
-    if (bucket.count >= 15) {
+    const slot = acquireExecutionSlot(socket)
+    if (!slot.ok) {
       sendResult({
-        error: 'Rate limit exceeded. Try again in a minute.',
+        error: slot.error,
         stdout: '',
-        stderr: 'Rate limit: max 15 executions per minute per room.',
+        stderr: slot.error,
         exitCode: 1,
         executionTime: 0,
       })
       return
     }
-    bucket.count++
 
-    const result = await executeCode({ code, language, stdin: stdin || '' })
-    sendResult(result)
+    try {
+      const result = await executeCode({ code, language, stdin: stdin || '' })
+      sendResult(result)
+    } finally {
+      slot.release()
+    }
   })
 
   // ── Checkpoints ──
-  socket.on('checkpoint:save', ({ label }) => {
+  safeOn(socket, 'checkpoint:save', ({ label }) => {
     const roomId = socket.data.roomId
     if (!roomId) {
       socket.emit('checkpoint:error', { message: 'Room session not found' })
@@ -902,13 +970,13 @@ io.on('connection', (socket) => {
     }
   })
 
-  socket.on('checkpoint:list', ({ roomId }) => {
+  safeOn(socket, 'checkpoint:list', ({ roomId }) => {
     if (!roomId || socket.data.roomId !== roomId) return
     const checkpoints = loadCheckpoints(roomId)
     socket.emit('checkpoint:list', { checkpoints })
   })
 
-  socket.on('checkpoint:restore', ({ checkpointId }) => {
+  safeOn(socket, 'checkpoint:restore', ({ checkpointId }) => {
     const roomId = socket.data.roomId
     if (!roomId) return
     if (isUserReadOnly(roomId, socket)) {
@@ -943,7 +1011,7 @@ io.on('connection', (socket) => {
     }
   })
 
-  socket.on('checkpoint:preview', ({ checkpointId }) => {
+  safeOn(socket, 'checkpoint:preview', ({ checkpointId }) => {
     const roomId = socket.data.roomId
     if (!roomId || !checkpointId) return
     const snapshot = loadCheckpointSnapshot(checkpointId)
@@ -964,7 +1032,7 @@ io.on('connection', (socket) => {
   })
 
   // ── Notes Hub (Shared, Personal, Host Private) ──
-  socket.on('notes:list', () => {
+  safeOn(socket, 'notes:list', () => {
     const roomId = socket.data.roomId
     if (!roomId) return
     const isHost = isSocketHost(socket)
@@ -972,7 +1040,7 @@ io.on('connection', (socket) => {
     socket.emit('notes:list', notes)
   })
 
-  socket.on('notes:save', ({ id, scope, title, content }) => {
+  safeOn(socket, 'notes:save', ({ id, scope, title, content }) => {
     const roomId = socket.data.roomId
     if (!roomId) return
     if (!['shared', 'personal', 'host_private'].includes(scope)) return
@@ -1012,7 +1080,7 @@ io.on('connection', (socket) => {
     }
   })
 
-  socket.on('notes:delete', ({ id }) => {
+  safeOn(socket, 'notes:delete', ({ id }) => {
     const roomId = socket.data.roomId
     if (!roomId || !id) return
     const existing = getNoteById(id)
@@ -1032,7 +1100,7 @@ io.on('connection', (socket) => {
   })
 
   // ── Live Interview Suite ──
-  socket.on('interview:get', () => {
+  safeOn(socket, 'interview:get', () => {
     const roomId = socket.data.roomId
     if (!roomId) return
     const isHost = isSocketHost(socket)
@@ -1040,14 +1108,14 @@ io.on('connection', (socket) => {
     socket.emit('interview:state', state)
   })
 
-  socket.on('interview:update-evaluation', (payload) => {
+  safeOn(socket, 'interview:update-evaluation', (payload) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket) || socket.data.userRole === 'student') return
     const state = updateInterviewEvaluation(roomId, payload || {})
     socket.emit('interview:state', state)
   })
 
-  socket.on('interview:push-prompt', ({ prompt, loadIntoEditor }) => {
+  safeOn(socket, 'interview:push-prompt', ({ prompt, loadIntoEditor }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket) || socket.data.userRole === 'student') return
     const state = setInterviewPrompt(roomId, prompt || null)
@@ -1082,7 +1150,7 @@ io.on('connection', (socket) => {
     io.to(roomId).emit('interview:prompt-updated', { activePrompt: state.activePrompt })
   })
 
-  socket.on('interview:timer', ({ action, duration }) => {
+  safeOn(socket, 'interview:timer', ({ action, duration }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket) || socket.data.userRole === 'student') return
     const state = updateInterviewTimer(roomId, action, duration)
@@ -1093,7 +1161,7 @@ io.on('connection', (socket) => {
     })
   })
 
-  socket.on('interview:run-prompt-tests', async ({ code, language }) => {
+  safeOn(socket, 'interview:run-prompt-tests', async ({ code, language }) => {
     const roomId = socket.data.roomId
     if (!roomId) return
     const state = getInterviewState(roomId, false)
@@ -1102,11 +1170,20 @@ io.on('connection', (socket) => {
       socket.emit('interview:test-results', { error: 'No test cases configured for active prompt', results: [] })
       return
     }
-    const res = await runTestCases({ code, language, testCases, includeHiddenDetails: isSocketHost(socket) })
-    io.to(roomId).emit('interview:test-results', { ...res, ranBy: socket.data.username })
+    const slot = acquireExecutionSlot(socket)
+    if (!slot.ok) {
+      socket.emit('interview:test-results', { error: slot.error, results: [] })
+      return
+    }
+    try {
+      const res = await runTestCases({ code, language, testCases, includeHiddenDetails: isSocketHost(socket) })
+      io.to(roomId).emit('interview:test-results', { ...res, ranBy: socket.data.username })
+    } finally {
+      slot.release()
+    }
   })
 
-  socket.on('interview:paste-attempt', ({ fileName }) => {
+  safeOn(socket, 'interview:paste-attempt', ({ fileName }) => {
     const roomId = socket.data.roomId
     if (!roomId) return
     logProctorEvent(roomId, socket.data.username || 'Candidate', 'paste_attempt', `File: ${fileName || 'editor'}`)
@@ -1121,7 +1198,7 @@ io.on('connection', (socket) => {
   })
 
   // ── WebRTC Live Audio/Video/Screen Signaling ──
-  socket.on('webrtc:join', ({ audio = true, video = false, screen = false }) => {
+  safeOn(socket, 'webrtc:join', ({ audio = true, video = false, screen = false }) => {
     const roomId = socket.data.roomId
     if (!roomId) return
     if (!callParticipants.has(roomId)) callParticipants.set(roomId, new Map())
@@ -1140,14 +1217,14 @@ io.on('connection', (socket) => {
     socket.to(roomId).emit('webrtc:user-joined', participant)
   })
 
-  socket.on('webrtc:leave', () => {
+  safeOn(socket, 'webrtc:leave', () => {
     const roomId = socket.data.roomId
     if (!roomId) return
     callParticipants.get(roomId)?.delete(socket.id)
     socket.to(roomId).emit('webrtc:user-left', { socketId: socket.id })
   })
 
-  socket.on('webrtc:offer', ({ targetSocketId, offer }) => {
+  safeOn(socket, 'webrtc:offer', ({ targetSocketId, offer }) => {
     const roomId = socket.data.roomId
     if (!roomId || !targetSocketId || !offer) return
     io.to(targetSocketId).emit('webrtc:offer', {
@@ -1158,7 +1235,7 @@ io.on('connection', (socket) => {
     })
   })
 
-  socket.on('webrtc:answer', ({ targetSocketId, answer }) => {
+  safeOn(socket, 'webrtc:answer', ({ targetSocketId, answer }) => {
     const roomId = socket.data.roomId
     if (!roomId || !targetSocketId || !answer) return
     io.to(targetSocketId).emit('webrtc:answer', {
@@ -1167,7 +1244,7 @@ io.on('connection', (socket) => {
     })
   })
 
-  socket.on('webrtc:ice-candidate', ({ targetSocketId, candidate }) => {
+  safeOn(socket, 'webrtc:ice-candidate', ({ targetSocketId, candidate }) => {
     const roomId = socket.data.roomId
     if (!roomId || !targetSocketId || !candidate) return
     io.to(targetSocketId).emit('webrtc:ice-candidate', {
@@ -1176,7 +1253,7 @@ io.on('connection', (socket) => {
     })
   })
 
-  socket.on('webrtc:media-state', ({ audio, video, screen }) => {
+  safeOn(socket, 'webrtc:media-state', ({ audio, video, screen }) => {
     const roomId = socket.data.roomId
     if (!roomId) return
     const p = callParticipants.get(roomId)?.get(socket.id)
@@ -1194,7 +1271,7 @@ io.on('connection', (socket) => {
   })
 
   // ── Exam Section ──
-  socket.on('exam:get', () => {
+  safeOn(socket, 'exam:get', () => {
     const roomId = socket.data.roomId
     if (!roomId) return
     const isHost = isSocketHost(socket)
@@ -1205,14 +1282,14 @@ io.on('connection', (socket) => {
     }
   })
 
-  socket.on('exam:configure', (payload) => {
+  safeOn(socket, 'exam:configure', (payload) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket) || socket.data.userRole === 'student') return
     configureExam(roomId, payload || {})
     broadcastExamState(roomId)
   })
 
-  socket.on('exam:upsert-question', (question) => {
+  safeOn(socket, 'exam:upsert-question', (question) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket) || socket.data.userRole === 'student') return
     const q = { ...question, id: question.id || uuidv4() }
@@ -1220,14 +1297,14 @@ io.on('connection', (socket) => {
     broadcastExamState(roomId)
   })
 
-  socket.on('exam:delete-question', ({ questionId }) => {
+  safeOn(socket, 'exam:delete-question', ({ questionId }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket) || socket.data.userRole === 'student' || !questionId) return
     deleteExamQuestion(roomId, questionId)
     broadcastExamState(roomId)
   })
 
-  socket.on('exam:lifecycle', ({ action }) => {
+  safeOn(socket, 'exam:lifecycle', ({ action }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket) || socket.data.userRole === 'student') return
     if (!['start', 'pause', 'end', 'reset', 'release-results'].includes(action)) return
@@ -1238,23 +1315,32 @@ io.on('connection', (socket) => {
     }
   })
 
-  socket.on('exam:run-sample', async ({ questionId, code, language }) => {
+  safeOn(socket, 'exam:run-sample', async ({ questionId, code, language }) => {
     const roomId = socket.data.roomId
     if (!roomId || !questionId) return
     const rawQ = getRawExamQuestion(roomId, questionId)
     if (!rawQ || rawQ.type !== 'coding') return
-    const isHost = isSocketHost(socket)
-    const visibleTests = isHost ? rawQ.testCases : rawQ.testCases.filter(tc => !tc.isHidden)
-    const res = await runTestCases({
-      code,
-      language: language || rawQ.language,
-      testCases: visibleTests,
-      includeHiddenDetails: isHost,
-    })
-    socket.emit('exam:sample-result', { questionId, ...res })
+    const slot = acquireExecutionSlot(socket)
+    if (!slot.ok) {
+      socket.emit('exam:sample-result', { questionId, passed: 0, total: 0, compileError: slot.error, error: slot.error, results: [] })
+      return
+    }
+    try {
+      const isHost = isSocketHost(socket)
+      const visibleTests = isHost ? rawQ.testCases : rawQ.testCases.filter(tc => !tc.isHidden)
+      const res = await runTestCases({
+        code,
+        language: language || rawQ.language,
+        testCases: visibleTests,
+        includeHiddenDetails: isHost,
+      })
+      socket.emit('exam:sample-result', { questionId, ...res })
+    } finally {
+      slot.release()
+    }
   })
 
-  socket.on('exam:submit', async ({ questionId, code, language, selectedOption }) => {
+  safeOn(socket, 'exam:submit', async ({ questionId, code, language, selectedOption }) => {
     const roomId = socket.data.roomId
     if (!roomId || !questionId) return
     const username = socket.data.username
@@ -1290,15 +1376,24 @@ io.on('connection', (socket) => {
       const testCases = rawQ.testCases || []
       totalTests = testCases.length
       if (totalTests > 0) {
-        const evalRes = await runTestCases({
-          code: code || '',
-          language: language || rawQ.language,
-          testCases,
-          includeHiddenDetails: isHost || examState.exam.resultsReleased,
-        })
-        passedTests = evalRes.passed
-        testResults = evalRes.results
-        score = Math.round((passedTests / totalTests) * rawQ.points)
+        const slot = acquireExecutionSlot(socket)
+        if (!slot.ok) {
+          socket.emit('room-error', { message: slot.error })
+          return
+        }
+        try {
+          const evalRes = await runTestCases({
+            code: code || '',
+            language: language || rawQ.language,
+            testCases,
+            includeHiddenDetails: isHost || examState.exam.resultsReleased,
+          })
+          passedTests = evalRes.passed
+          testResults = evalRes.results
+          score = Math.round((passedTests / totalTests) * rawQ.points)
+        } finally {
+          slot.release()
+        }
       } else {
         score = (code || '').trim() ? rawQ.points : 0
       }
@@ -1330,7 +1425,7 @@ io.on('connection', (socket) => {
     }
   })
 
-  socket.on('exam:proctor-event', ({ eventType, details }) => {
+  safeOn(socket, 'exam:proctor-event', ({ eventType, details }) => {
     const roomId = socket.data.roomId
     if (!roomId || isSocketHost(socket)) return
     const allowed = ['tab_switch', 'window_blur', 'paste_attempt', 'fullscreen_exit']
@@ -1349,13 +1444,13 @@ io.on('connection', (socket) => {
     }
   })
 
-  socket.on('exam:dashboard', () => {
+  safeOn(socket, 'exam:dashboard', () => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket)) return
     socket.emit('exam:dashboard', getExamDashboardData(roomId))
   })
 
-  socket.on('exam:manual-grade', ({ submissionId, score, reason }) => {
+  safeOn(socket, 'exam:manual-grade', ({ submissionId, score, reason }) => {
     const roomId = socket.data.roomId
     if (!roomId || !submissionId) return
     // Strictly enforce marks lock: ONLY Admin can modify Exam marks!
@@ -1378,7 +1473,7 @@ io.on('connection', (socket) => {
   })
 
   // Teacher submits Grade Change Request to Admin
-  socket.on('grade:request', ({ targetType, submissionId, requestedScore, reason }) => {
+  safeOn(socket, 'grade:request', ({ targetType, submissionId, requestedScore, reason }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket)) return
     try {
@@ -1397,13 +1492,13 @@ io.on('connection', (socket) => {
   })
 
   // ── Assignments Workflow ──
-  socket.on('assignments:list', () => {
+  safeOn(socket, 'assignments:list', () => {
     const roomId = socket.data.roomId
     if (!roomId) return
     socket.emit('assignments:list', listAssignments(roomId, socket.data.username, isSocketHost(socket)))
   })
 
-  socket.on('assignments:upsert', (payload) => {
+  safeOn(socket, 'assignments:upsert', (payload) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket)) return
     if (socket.data.userRole === 'student') return
@@ -1411,7 +1506,7 @@ io.on('connection', (socket) => {
     broadcastAssignments(roomId)
   })
 
-  socket.on('assignments:delete', ({ assignmentId }) => {
+  safeOn(socket, 'assignments:delete', ({ assignmentId }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket) || !assignmentId) return
     if (socket.data.userRole === 'student') return
@@ -1419,7 +1514,7 @@ io.on('connection', (socket) => {
     broadcastAssignments(roomId)
   })
 
-  socket.on('assignments:submit', ({ assignmentId, files, notes }) => {
+  safeOn(socket, 'assignments:submit', ({ assignmentId, files, notes }) => {
     const roomId = socket.data.roomId
     if (!roomId || !assignmentId) return
     submitAssignment({
@@ -1433,7 +1528,7 @@ io.on('connection', (socket) => {
     socket.emit('assignments:submitted', { assignmentId })
   })
 
-  socket.on('assignments:grade', ({ submissionId, score, feedback }) => {
+  safeOn(socket, 'assignments:grade', ({ submissionId, score, feedback }) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket) || !submissionId) return
     const db = getDb()
@@ -1470,14 +1565,14 @@ io.on('connection', (socket) => {
   })
 
   // ── Friends Squad Live Sync inside Shared Room ──
-  socket.on('squad:get', () => {
+  safeOn(socket, 'squad:get', () => {
     const roomId = socket.data.roomId
     if (!roomId) return
     const group = getStudyGroupByRoomId(roomId)
     socket.emit('squad:state', { group })
   })
 
-  socket.on('squad:add-problem', ({ groupId, title, prompt, language, starterCode, assignedTo }) => {
+  safeOn(socket, 'squad:add-problem', ({ groupId, title, prompt, language, starterCode, assignedTo }) => {
     const roomId = socket.data.roomId
     if (!roomId || !groupId) return
     const existing = getStudyGroupById(groupId)
@@ -1495,7 +1590,7 @@ io.on('connection', (socket) => {
     io.to(roomId).emit('squad:state', { group })
   })
 
-  socket.on('squad:update-problem', ({ groupId, problemId, status, assignedTo }) => {
+  safeOn(socket, 'squad:update-problem', ({ groupId, problemId, status, assignedTo }) => {
     const roomId = socket.data.roomId
     if (!roomId || !groupId || !problemId) return
     const existing = getStudyGroupById(groupId)
@@ -1505,7 +1600,7 @@ io.on('connection', (socket) => {
     io.to(roomId).emit('squad:state', { group })
   })
 
-  socket.on('squad:delete-problem', ({ groupId, problemId }) => {
+  safeOn(socket, 'squad:delete-problem', ({ groupId, problemId }) => {
     const roomId = socket.data.roomId
     if (!roomId || !groupId || !problemId) return
     const existing = getStudyGroupById(groupId)
@@ -1517,6 +1612,7 @@ io.on('connection', (socket) => {
 
   // ── Disconnect ──
   socket.on('disconnect', () => {
+    try {
     const roomId = socket.data.roomId
     if (!roomId) return
 
@@ -1555,6 +1651,9 @@ io.on('connection', (socket) => {
       roomUsers.delete(roomId)
     } else {
       broadcastRoomUsers(roomId)
+    }
+    } catch (err) {
+      console.error('Disconnect cleanup error:', err?.message || err)
     }
   })
 })
@@ -1768,17 +1867,6 @@ app.delete('/api/users/:username/sessions/:roomId', (req, res) => {
   } catch (err) {
     res.status(500).json({ error: err.message })
   }
-})
-
-// Code execution REST endpoint (uses local real execution engine)
-const executeLimiter = rateLimit({ windowMs: 60000, max: 20, standardHeaders: true, legacyHeaders: false })
-app.post('/api/execute', executeLimiter, async (req, res) => {
-  const { code, language, stdin } = req.body || {}
-  const result = await executeCode({ code, language, stdin: stdin || '' })
-  if (result.error && result.error.startsWith('Unsupported language')) {
-    return res.status(400).json(result)
-  }
-  res.json(result)
 })
 
 function isHttpHost(roomId, sessionToken, req = null) {
