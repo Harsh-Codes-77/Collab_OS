@@ -16,7 +16,9 @@ import { getDb, closeDb } from './db/index.js'
 import {
   upsertRoom, getRoom, updateRoomActivity, deleteRoom, cleanupExpiredRooms,
   updateRoom, upsertRoomParticipant, getUserSessions, getRoomHost,
-  claimRoomHost, transferRoomHost, removeRoomParticipant, addRoomBan, isUserBanned
+  claimRoomHost, transferRoomHost, removeRoomParticipant, addRoomBan, isUserBanned,
+  getRoomMemberState, setRoomMemberKicked, setRoomMemberReadOnly,
+  setRoomMemberTeachingWrite, setRoomPasswordAuthorized, clearRoomMemberState
 } from './db/rooms.js'
 import { saveSnapshot, loadSnapshot } from './db/yjs.js'
 import { saveMessage, loadMessages, saveCheckpoint, loadCheckpoints, loadCheckpointSnapshot, saveAutoCheckpointIfChanged } from './db/chat.js'
@@ -37,7 +39,8 @@ import { extractTextFromFile, extractQuestionsFromText, summarizeNotesText } fro
 import {
   ensureSeedUsers, registerUser, authenticateUser, verifyAuthToken,
   signGuestToken, verifyGuestToken, revokeToken, revokeUserTokens, isRegisteredUsername,
-  getUserById, listAllUsers, updateUserAdmin, deleteUserById, validateProductionConfig
+  getUserById, listAllUsers, updateUserAdmin, deleteUserById, validateProductionConfig,
+  countActiveAdmins
 } from './db/users.js'
 import { safeOn } from './socketValidation.js'
 import {
@@ -207,12 +210,46 @@ function checkPasswordRateLimit(ip, roomId) {
 const activeRooms = new Map()      // roomId -> { ydoc, saveTimer, lastActivity }
 const roomHosts = new Map()        // roomId -> socketId
 const roomSpotlights = new Map()   // roomId -> awareness clientId
-const roomUsers = new Map()        // roomId -> Map<socketId, { username, color, readOnly, hasWriteAccess, userKey }>
-const readOnlyKeys = new Map()     // roomId -> Set<userKey>
-const teachingWriteKeys = new Map()// roomId -> Set<userKey>
-const kickedKeys = new Map()       // roomId -> Set<userKey>
-const authorizedTokens = new Map() // roomId -> Set<sessionToken>
+const roomUsers = new Map()        // roomId -> Map<socketId, { username, color, readOnly, hasWriteAccess, userKey, ipUaHash }>
 const callParticipants = new Map() // roomId -> Map<socketId, { socketId, username, color, audio, video, screen }>
+
+const COLOR_PALETTE = {
+  blue: '#82aaff',
+  green: '#7ee787',
+  purple: '#c792ea',
+  orange: '#f78c6c',
+  pink: '#ff7b72',
+  cyan: '#89ddff',
+  yellow: '#ffcb6b',
+  red: '#f85149',
+  teal: '#2dd4bf',
+  indigo: '#818cf8',
+  amber: '#f59e0b',
+  emerald: '#10b981',
+}
+
+function sanitizeUserColor(input) {
+  if (typeof input !== 'string') return '#82aaff'
+  const trimmed = input.trim()
+  if (/^#[0-9a-fA-F]{6}$/.test(trimmed)) return trimmed.toLowerCase()
+  return COLOR_PALETTE[trimmed.toLowerCase()] || '#82aaff'
+}
+
+function computeIpUaHash(ip, userAgent) {
+  return crypto.createHash('sha256').update(`${String(ip || 'unknown').trim()}|${String(userAgent || '').trim()}`).digest('hex')
+}
+
+function getSocketIpUaHash(socket) {
+  const ip = socket?.handshake?.address || socket?.conn?.remoteAddress || 'unknown'
+  const ua = socket?.handshake?.headers?.['user-agent'] || socket?.request?.headers?.['user-agent'] || ''
+  return computeIpUaHash(ip, ua)
+}
+
+function getReqIpUaHash(req) {
+  const ip = req?.ip || req?.socket?.remoteAddress || 'unknown'
+  const ua = req?.headers?.['user-agent'] || ''
+  return computeIpUaHash(ip, ua)
+}
 
 const userRunBuckets = new Map()   // userIdKey -> { count, resetTime }
 const userConcurrentRuns = new Map() // userIdKey -> number
@@ -374,7 +411,10 @@ export function canAccessRoom(identity, roomId, action, ctx = {}) {
     return { ok: false, status: 401, reason: 'Authentication required' }
   }
 
-  if (isUserBanned(roomId, identity.userId) || kickedKeys.get(roomId)?.has(identity.userId)) {
+  const guestIpUa = identity.kind === 'guest'
+    ? (ctx.ipUaHash || (ctx.socket ? getSocketIpUaHash(ctx.socket) : null))
+    : null
+  if (isUserBanned(roomId, identity.userId, guestIpUa)) {
     return { ok: false, status: 403, reason: 'You have been removed from this room' }
   }
 
@@ -390,7 +430,8 @@ export function canAccessRoom(identity, roomId, action, ctx = {}) {
   const hasJoinedDb = !!getDb().prepare('SELECT 1 FROM room_participants WHERE room_id = ? AND user_id = ? LIMIT 1').get(roomId, identity.userId)
   const isMember = isOwner || hasJoinedSocket || hasJoinedDb
 
-  const passwordPassed = !dbRoom.password_hash || isOwner || !!authorizedTokens.get(roomId)?.has(identity.userId)
+  const memberState = getRoomMemberState(roomId, identity.userId)
+  const passwordPassed = !dbRoom.password_hash || isOwner || memberState.isPasswordAuthorized
 
   if (['yjs:connect', 'yjs:write', 'checkpoint:list', 'checkpoint:preview', 'checkpoint:save', 'checkpoint:restore', 'room:fork', 'document:extract', 'notes:upload', 'notes:list', 'notes:save', 'notes:delete', 'exam:import', 'exam:export', 'execute', 'chat:send', 'chat:read', 'host:manage', 'room:set-mode', 'room:set-embed', 'room:delete', 'exam:manage', 'exam:lifecycle', 'exam:manual-grade', 'assignments:manage', 'interview:manage'].includes(action)) {
     if (!passwordPassed) {
@@ -591,9 +632,12 @@ if (ySocketIO.nsp) {
       const auth = socket.handshake.auth || {}
       const { password, isEmbed } = auth
       const dbRoom = getRoom(roomId)
+      if (!dbRoom) {
+        return next(new Error('Room not found'))
+      }
 
       if (isEmbed) {
-        if (!dbRoom || !isEmbedEnabledForRoom(roomId)) {
+        if (!isEmbedEnabledForRoom(roomId)) {
           return next(new Error('Embed disabled'))
         }
         socket.data.isEmbed = true
@@ -606,7 +650,7 @@ if (ySocketIO.nsp) {
         return next(new Error('Authentication required for Yjs connection'))
       }
 
-      if (dbRoom?.password_hash && password && !authorizedTokens.get(roomId)?.has(identity.userId)) {
+      if (dbRoom.password_hash && password && !getRoomMemberState(roomId, identity.userId).isPasswordAuthorized) {
         const ip = socket.handshake.address || socket.conn?.remoteAddress
         const rate = checkPasswordRateLimit(ip, roomId)
         if (!rate.allowed) return next(new Error('Too many password attempts. Please wait a minute.'))
@@ -616,11 +660,10 @@ if (ySocketIO.nsp) {
           return next(new Error('Invalid password'))
         }
         rate.clear()
-        if (!authorizedTokens.has(roomId)) authorizedTokens.set(roomId, new Set())
-        authorizedTokens.get(roomId).add(identity.userId)
+        setRoomPasswordAuthorized(roomId, identity.userId)
       }
 
-      const access = canAccessRoom(identity, roomId, 'yjs:connect')
+      const access = canAccessRoom(identity, roomId, 'yjs:connect', { socket })
       if (!access.ok) {
         return next(new Error(access.reason))
       }
@@ -794,7 +837,11 @@ io.on('connection', (socket) => {
     }
 
     let room = getRoom(roomId)
-    const targetMode = room?.mode || (['pairing', 'teaching', 'interview', 'exam', 'friends'].includes(initialMode) ? initialMode : 'pairing')
+    if (!room) {
+      socket.emit('room-error', { message: 'Room not found' })
+      return
+    }
+    const targetMode = room.mode || 'pairing'
 
     // Guests allowed ONLY in pairing and friends rooms
     if (!identity && ['teaching', 'interview', 'exam'].includes(targetMode)) {
@@ -832,17 +879,21 @@ io.on('connection', (socket) => {
     socket.data.userId = identity.userId
     socket.data.userRole = identity.role
     socket.data.guestToken = identity.guestToken || null
+    const ipUaHash = getSocketIpUaHash(socket)
+    socket.data.ipUaHash = ipUaHash
     const cleanUsername = identity.username
     const userKey = identity.userId
 
-    if (isUserBanned(roomId, userKey) || kickedKeys.get(roomId)?.has(userKey)) {
+    if (isUserBanned(roomId, userKey, identity.kind === 'guest' ? ipUaHash : null)) {
       socket.emit('kicked', { message: 'You have been removed from this room by the host' })
       return
     }
 
+    const memberState = getRoomMemberState(roomId, userKey)
+
     // Password check (keyed by verified userId) + rate limit per IP and room
-    if (room?.password_hash) {
-      const alreadyAuth = authorizedTokens.get(roomId)?.has(userKey)
+    if (room.password_hash) {
+      const alreadyAuth = memberState.isPasswordAuthorized || (room.owner_user_id && room.owner_user_id === userKey)
       if (!alreadyAuth) {
         const ip = socket.handshake.address || socket.conn?.remoteAddress
         const rate = checkPasswordRateLimit(ip, roomId)
@@ -861,13 +912,12 @@ io.on('connection', (socket) => {
           return
         }
         rate.clear()
-        if (!authorizedTokens.has(roomId)) authorizedTokens.set(roomId, new Set())
-        authorizedTokens.get(roomId).add(userKey)
+        setRoomPasswordAuthorized(roomId, userKey)
       }
     }
 
     // Max participants check (allow same userId reconnect)
-    if (room?.max_participants) {
+    if (room.max_participants) {
       const currentUsers = roomUsers.get(roomId)
       if (currentUsers) {
         const isExisting = Array.from(currentUsers.values()).some(u => u.userId === userKey)
@@ -878,22 +928,11 @@ io.on('connection', (socket) => {
       }
     }
 
-    if (!room) {
-      const safeInitMode = ['pairing', 'teaching', 'interview', 'exam', 'friends'].includes(initialMode) ? initialMode : 'pairing'
-      const guardedMode = ((identity.role === 'student' || identity.role === 'guest') && ['exam', 'teaching', 'interview'].includes(safeInitMode))
-        ? 'pairing'
-        : safeInitMode
-      room = upsertRoom(roomId, {
-        name: roomId,
-        mode: guardedMode,
-        owner_user_id: userKey,
-      })
-    }
-
+    const safeColor = sanitizeUserColor(color)
     socket.join(roomId)
     socket.data.roomId = roomId
     socket.data.username = cleanUsername
-    socket.data.color = color
+    socket.data.color = safeColor
     socket.data.userKey = userKey
 
     if (!roomUsers.has(roomId)) roomUsers.set(roomId, new Map())
@@ -907,18 +946,19 @@ io.on('connection', (socket) => {
       roomHosts.set(roomId, socket.id)
     }
 
-    const isMuted = !isHost && !!readOnlyKeys.get(roomId)?.has(userKey)
-    const hasWriteAccess = isHost || (room.mode !== 'teaching') || !!teachingWriteKeys.get(roomId)?.has(userKey)
+    const isMuted = !isHost && memberState.isReadOnly
+    const hasWriteAccess = isHost || (room.mode !== 'teaching') || memberState.hasTeachingWrite
 
     roomUsers.get(roomId).set(socket.id, {
       clientId: clientId ?? null,
       userId: userKey,
       username: cleanUsername,
-      color,
+      color: safeColor,
       readOnly: !!isMuted,
       hasWriteAccess,
       userKey,
       userRole: identity.role || 'guest',
+      ipUaHash,
     })
 
     upsertRoomParticipant(roomId, userKey, cleanUsername, isHost ? 'host' : 'participant')
@@ -1025,10 +1065,11 @@ io.on('connection', (socket) => {
     if (!targetUser) return
     const targetSocket = io.sockets.sockets.get(targetSocketId)
 
-    if (!kickedKeys.has(roomId)) kickedKeys.set(roomId, new Set())
-    kickedKeys.get(roomId).add(targetUser.userId)
-    authorizedTokens.get(roomId)?.delete(targetUser.userId)
-    addRoomBan(roomId, targetUser.userId, socket.data.userId)
+    const targetIpUaHash = targetUser.userId.startsWith('guest:')
+      ? (targetSocket?.data?.ipUaHash || targetUser.ipUaHash || null)
+      : null
+    setRoomMemberKicked(roomId, targetUser.userId, true)
+    addRoomBan(roomId, targetUser.userId, socket.data.userId, targetIpUaHash)
     disconnectYjsForUser(roomId, targetUser.userId)
 
     if (targetSocket) {
@@ -1050,9 +1091,7 @@ io.on('connection', (socket) => {
     const user = roomUsers.get(roomId)?.get(targetSocketId)
     if (!user) return
     user.readOnly = !!readOnly
-    if (!readOnlyKeys.has(roomId)) readOnlyKeys.set(roomId, new Set())
-    if (readOnly) readOnlyKeys.get(roomId).add(user.userId)
-    else readOnlyKeys.get(roomId).delete(user.userId)
+    setRoomMemberReadOnly(roomId, user.userId, !!readOnly)
 
     io.to(targetSocketId).emit('readonly-changed', { readOnly: !!readOnly })
     io.to(roomId).emit('user-updated', { socketId: targetSocketId, readOnly: !!readOnly })
@@ -1066,9 +1105,7 @@ io.on('connection', (socket) => {
     const user = roomUsers.get(roomId)?.get(targetSocketId)
     if (!user) return
     user.hasWriteAccess = !!grant
-    if (!teachingWriteKeys.has(roomId)) teachingWriteKeys.set(roomId, new Set())
-    if (grant) teachingWriteKeys.get(roomId).add(user.userId)
-    else teachingWriteKeys.get(roomId).delete(user.userId)
+    setRoomMemberTeachingWrite(roomId, user.userId, !!grant)
 
     io.to(targetSocketId).emit('write-access-changed', { hasWriteAccess: !!grant })
     broadcastRoomUsers(roomId)
@@ -1127,7 +1164,7 @@ io.on('connection', (socket) => {
       const hostSid = roomHosts.get(roomId)
       for (const [sid, u] of rUsers.entries()) {
         if (sid === hostSid) continue
-        const nextWrite = mode !== 'teaching' || !!teachingWriteKeys.get(roomId)?.has(u.userKey)
+        const nextWrite = mode !== 'teaching' || getRoomMemberState(roomId, u.userKey).hasTeachingWrite
         if (u.hasWriteAccess !== nextWrite) {
           u.hasWriteAccess = nextWrite
           io.to(sid).emit('write-access-changed', { hasWriteAccess: nextWrite })
@@ -1174,10 +1211,7 @@ io.on('connection', (socket) => {
     roomUsers.delete(roomId)
     roomHosts.delete(roomId)
     roomSpotlights.delete(roomId)
-    readOnlyKeys.delete(roomId)
-    teachingWriteKeys.delete(roomId)
-    kickedKeys.delete(roomId)
-    authorizedTokens.delete(roomId)
+    clearRoomMemberState(roomId)
     callParticipants.delete(roomId)
     deleteRoom(roomId)
   })
@@ -2183,8 +2217,7 @@ app.post('/api/rooms', async (req, res) => {
       mode: safeMode,
     })
 
-    if (!authorizedTokens.has(roomId)) authorizedTokens.set(roomId, new Set())
-    authorizedTokens.get(roomId).add(ownerIdentity.userId)
+    setRoomPasswordAuthorized(roomId, ownerIdentity.userId)
     upsertRoomParticipant(roomId, ownerIdentity.userId, ownerIdentity.username, 'host')
 
     res.json({
@@ -2200,12 +2233,29 @@ app.post('/api/rooms', async (req, res) => {
   }
 })
 
-// Get room info
+// Get room info (restricted for non-members/anonymous callers)
 app.get('/api/rooms/:roomId', (req, res) => {
   const room = getRoom(req.params.roomId)
   if (!room) return res.status(404).json({ error: 'Room not found' })
 
+  const identity = resolveHttpIdentity(req)
+  let isMember = false
+  if (identity && identity.userId && identity.kind !== 'revoked' && identity.kind !== 'invalid') {
+    const isOwner = !!(room.owner_user_id && room.owner_user_id === identity.userId)
+    const hasJoinedSocket = Array.from(roomUsers.get(room.id)?.values() || []).some((u) => u.userId === identity.userId)
+    const hasJoinedDb = !!getDb().prepare('SELECT 1 FROM room_participants WHERE room_id = ? AND user_id = ? LIMIT 1').get(room.id, identity.userId)
+    isMember = isOwner || hasJoinedSocket || hasJoinedDb
+  }
+
+  if (!isMember) {
+    return res.json({
+      exists: true,
+      hasPassword: !!room.password_hash,
+    })
+  }
+
   res.json({
+    exists: true,
     id: room.id,
     name: room.name,
     mode: room.mode || 'pairing',
@@ -2225,8 +2275,11 @@ app.post('/api/rooms/:roomId/verify-password', async (req, res) => {
   if (!room.password_hash) return res.json({ valid: true })
 
   const identity = resolveHttpIdentity(req)
+  if (identity?.userId && isUserBanned(room.id, identity.userId, identity.kind === 'guest' ? getReqIpUaHash(req) : null)) {
+    return res.status(403).json({ valid: false, error: 'You have been removed from this room' })
+  }
   const { password } = req.body || {}
-  if (identity?.userId && (room.owner_user_id === identity.userId || authorizedTokens.get(room.id)?.has(identity.userId))) {
+  if (identity?.userId && (room.owner_user_id === identity.userId || getRoomMemberState(room.id, identity.userId).isPasswordAuthorized)) {
     return res.json({ valid: true })
   }
   const rate = checkPasswordRateLimit(req.ip, room.id)
@@ -2243,8 +2296,7 @@ app.post('/api/rooms/:roomId/verify-password', async (req, res) => {
 
   rate.clear()
   if (identity?.userId) {
-    if (!authorizedTokens.has(room.id)) authorizedTokens.set(room.id, new Set())
-    authorizedTokens.get(room.id).add(identity.userId)
+    setRoomPasswordAuthorized(room.id, identity.userId)
   }
   res.json({ valid: true })
 })
@@ -2265,7 +2317,7 @@ app.post('/api/rooms/:roomId/fork', async (req, res) => {
   const dbRoom = getRoom(sourceRoomId)
   if (!dbRoom) return res.status(404).json({ error: 'Room not found or empty' })
   const identity = resolveHttpIdentity(req)
-  const access = canAccessRoom(identity, sourceRoomId, 'room:fork')
+  const access = canAccessRoom(identity, sourceRoomId, 'room:fork', { ipUaHash: getReqIpUaHash(req) })
   if (!access.ok) {
     return res.status(access.status).json({ error: access.reason })
   }
@@ -2313,8 +2365,7 @@ app.post('/api/rooms/:roomId/fork', async (req, res) => {
     mode: dbRoom.mode || 'pairing',
   })
 
-  if (!authorizedTokens.has(newRoomId)) authorizedTokens.set(newRoomId, new Set())
-  authorizedTokens.get(newRoomId).add(identity.userId)
+  setRoomPasswordAuthorized(newRoomId, identity.userId)
   upsertRoomParticipant(newRoomId, identity.userId, identity.username, 'host')
 
   const update = Y.encodeStateAsUpdate(newYdoc)
@@ -2675,9 +2726,25 @@ app.get('/api/admin/overview', requireRole('admin'), (req, res) => {
 app.patch('/api/admin/users/:userId', requireRole('admin'), (req, res) => {
   try {
     const { userId } = req.params
-    if (userId === req.user.id && req.body?.status === 'suspended') {
-      return res.status(400).json({ error: 'Cannot suspend your own active admin account' })
+    const target = getUserById(userId)
+    if (!target) return res.status(404).json({ error: 'User not found' })
+
+    const { role, status } = req.body || {}
+    if (userId === req.user.id && (role !== undefined || status !== undefined)) {
+      return res.status(400).json({ error: 'Admins cannot change their own role or status' })
     }
+
+    const nextRole = role !== undefined ? role : target.role
+    const nextStatus = status !== undefined ? status : target.status
+    if (
+      target.role === 'admin' &&
+      target.status === 'active' &&
+      (nextRole !== 'admin' || nextStatus !== 'active') &&
+      countActiveAdmins() <= 1
+    ) {
+      return res.status(400).json({ error: 'Cannot demote or suspend the last active admin' })
+    }
+
     const updated = updateUserAdmin(userId, req.body || {})
     if (!updated) return res.status(404).json({ error: 'User not found' })
     if (updated.status !== 'active') {
@@ -2692,6 +2759,11 @@ app.patch('/api/admin/users/:userId', requireRole('admin'), (req, res) => {
 app.delete('/api/admin/users/:userId', requireRole('admin'), (req, res) => {
   const { userId } = req.params
   if (userId === req.user.id) return res.status(400).json({ error: 'Cannot delete yourself' })
+  const target = getUserById(userId)
+  if (!target) return res.status(404).json({ error: 'User not found' })
+  if (target.role === 'admin' && target.status === 'active' && countActiveAdmins() <= 1) {
+    return res.status(400).json({ error: 'Cannot delete the last active admin' })
+  }
   const deleted = deleteUserById(userId)
   if (!deleted) return res.status(404).json({ error: 'User not found' })
   disconnectUserSockets(userId, 'Your account has been deleted by an administrator')
@@ -2719,10 +2791,7 @@ app.delete('/api/admin/rooms/:roomId', requireRole('admin'), (req, res) => {
   roomUsers.delete(roomId)
   roomHosts.delete(roomId)
   roomSpotlights.delete(roomId)
-  readOnlyKeys.delete(roomId)
-  teachingWriteKeys.delete(roomId)
-  kickedKeys.delete(roomId)
-  authorizedTokens.delete(roomId)
+  clearRoomMemberState(roomId)
   callParticipants.delete(roomId)
   deleteRoom(roomId)
   res.json({ success: true })

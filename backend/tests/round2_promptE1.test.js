@@ -87,11 +87,18 @@ describe('Round 2 Prompt E Part 1: Remote runner execution & graceful unavailabl
     const cap = await (await fetch(`${srv.baseUrl}/api/capabilities`)).json()
     assert.equal(cap.executionAvailable, true, 'executionAvailable must be true when RUNNER_URL is healthy')
 
+    const createRes = await fetch(`${srv.baseUrl}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: 'runner-test-room', mode: 'pairing', username: 'RunnerTester' }),
+    })
+    const { roomId, guestToken } = await createRes.json()
+
     const sock = await connectSocket(srv.baseUrl)
     cleanups.push(async () => sock.close())
     await new Promise((r) => {
       sock.once('room-joined', r)
-      sock.emit('join-room', { roomId: 'runner-test-room', username: 'RunnerTester' })
+      sock.emit('join-room', { roomId, username: 'RunnerTester', guestToken })
     })
     const execRes = await new Promise((r) => {
       sock.emit('execute', { code: 'console.log(1)', language: 'javascript', stdin: '' }, r)

@@ -167,7 +167,16 @@ describe('Prompt 2: Identity, signed sessions, owner host, Yjs auth, userId migr
     const pairOwnerSock = await connectSocket(srv.baseUrl, { extraHeaders: { Cookie: ownerGuestCookies.headerString } })
     cleanups.push(async () => pairOwnerSock.close())
 
-    const pairRoomId = 'p2-pair-host-test'
+    const pairCreateRes = await fetch(`${srv.baseUrl}/api/rooms`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: ownerGuestCookies.headerString,
+        'X-CSRF-Token': ownerGuestCookies.jar.collabos_csrf || '',
+      },
+      body: JSON.stringify({ name: 'p2-pair-host-test', mode: 'pairing' }),
+    })
+    const { roomId: pairRoomId } = await pairCreateRes.json()
     const ownerJoin = await new Promise((resolve) => {
       pairOwnerSock.once('room-joined', resolve)
       pairOwnerSock.emit('join-room', { roomId: pairRoomId, username: 'PairOwner' })
@@ -206,7 +215,16 @@ describe('Prompt 2: Identity, signed sessions, owner host, Yjs auth, userId migr
     const aliceSock = await connectSocket(srv.baseUrl, { extraHeaders: { Cookie: aliceCookies.headerString } })
     cleanups.push(async () => aliceSock.close())
 
-    const roomId = 'p2-notes-isolation'
+    const createRes = await fetch(`${srv.baseUrl}/api/rooms`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: aliceCookies.headerString,
+        'X-CSRF-Token': aliceCookies.jar.collabos_csrf || '',
+      },
+      body: JSON.stringify({ name: 'p2-notes-isolation', mode: 'pairing' }),
+    })
+    const { roomId } = await createRes.json()
     await new Promise((resolve) => {
       aliceSock.once('room-joined', resolve)
       aliceSock.emit('join-room', { roomId, username: 'AliceSecret' })
@@ -262,7 +280,16 @@ describe('Prompt 2: Identity, signed sessions, owner host, Yjs auth, userId migr
     const s1 = await connectSocket(srv.baseUrl, { extraHeaders: { Cookie: g1Cookies.headerString } })
     cleanups.push(async () => s1.close())
 
-    const roomId = 'p2-yjs-auth-room'
+    const createRes = await fetch(`${srv.baseUrl}/api/rooms`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: g1Cookies.headerString,
+        'X-CSRF-Token': g1Cookies.jar.collabos_csrf || '',
+      },
+      body: JSON.stringify({ name: 'p2-yjs-auth-room', mode: 'pairing' }),
+    })
+    const { roomId } = await createRes.json()
     await new Promise((resolve) => {
       s1.once('room-joined', resolve)
       s1.emit('join-room', { roomId, username: 'YjsOwner' })
@@ -288,7 +315,16 @@ describe('Prompt 2: Identity, signed sessions, owner host, Yjs auth, userId migr
     const hostSock = await connectSocket(srv.baseUrl, { extraHeaders: { Cookie: gHost.headerString } })
     cleanups.push(async () => hostSock.close())
 
-    const roomId = 'p2-kick-ban-room'
+    const createRes = await fetch(`${srv.baseUrl}/api/rooms`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: gHost.headerString,
+        'X-CSRF-Token': gHost.jar.collabos_csrf || '',
+      },
+      body: JSON.stringify({ name: 'p2-kick-ban-room', mode: 'pairing' }),
+    })
+    const { roomId } = await createRes.json()
     await new Promise((resolve) => {
       hostSock.once('room-joined', resolve)
       hostSock.emit('join-room', { roomId, username: 'BanHost' })
@@ -382,7 +418,16 @@ describe('Prompt 2: Identity, signed sessions, owner host, Yjs auth, userId migr
     // Join room on BOTH main socket AND Yjs socket
     const mainSock = await connectSocket(srv.baseUrl, { extraHeaders: { Cookie: sCookies.headerString } })
     cleanups.push(async () => mainSock.close())
-    const roomId = 'p2-revoke-room'
+    const revCreateRes = await fetch(`${srv.baseUrl}/api/rooms`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: sCookies.headerString,
+        'X-CSRF-Token': sCookies.jar.collabos_csrf || '',
+      },
+      body: JSON.stringify({ name: 'p2-revoke-room', mode: 'pairing' }),
+    })
+    const { roomId } = await revCreateRes.json()
     await new Promise((resolve) => {
       mainSock.once('room-joined', resolve)
       mainSock.emit('join-room', { roomId, username: 'RevokeTarget' })

@@ -6,6 +6,15 @@ import { startTestServer, spawnExpectExit, connectSocket, createTempDbPath, clea
 const TEST_JWT_SECRET = 'super-secret-test-jwt-key-32-chars-minimum!'
 const TEST_ADMIN_PASS = 'AuditAdminPass!2026'
 
+async function createPairingRoom(baseUrl, name, username) {
+  const res = await fetch(`${baseUrl}/api/rooms`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name, mode: 'pairing', username }),
+  })
+  return res.json()
+}
+
 describe('Prompt 1: Stop RCE, sandbox execution, rate limits, socket validation, and production startup guards', () => {
   const cleanups = []
 
@@ -42,6 +51,7 @@ describe('Prompt 1: Stop RCE, sandbox execution, rate limits, socket validation,
     })
     cleanups.push(() => srv.stop())
 
+    const { roomId, guestToken } = await createPairingRoom(srv.baseUrl, 'p1-sandbox-room', 'SandboxTester')
     const sock = await connectSocket(srv.baseUrl)
     cleanups.push(async () => sock.close())
 
@@ -49,8 +59,9 @@ describe('Prompt 1: Stop RCE, sandbox execution, rate limits, socket validation,
       sock.once('room-joined', resolve)
       sock.once('room-error', (e) => reject(new Error(e?.message || 'room-error')))
       sock.emit('join-room', {
-        roomId: 'p1-sandbox-room',
+        roomId,
         username: 'SandboxTester',
+        guestToken,
         sessionToken: 'p1-sandbox-tok',
       })
     })
@@ -93,14 +104,16 @@ describe('Prompt 1: Stop RCE, sandbox execution, rate limits, socket validation,
     })
     cleanups.push(() => srv.stop())
 
+    const { roomId, guestToken } = await createPairingRoom(srv.baseUrl, 'p1-nodocker-room', 'NoDockerUser')
     const sock = await connectSocket(srv.baseUrl)
     cleanups.push(async () => sock.close())
 
     await new Promise((resolve, reject) => {
       sock.once('room-joined', resolve)
       sock.emit('join-room', {
-        roomId: 'p1-nodocker-room',
+        roomId,
         username: 'NoDockerUser',
+        guestToken,
         sessionToken: 'p1-nodocker-tok',
       })
     })
@@ -118,14 +131,16 @@ describe('Prompt 1: Stop RCE, sandbox execution, rate limits, socket validation,
     const srv = await startTestServer({ JWT_SECRET: TEST_JWT_SECRET, ADMIN_PASSWORD: TEST_ADMIN_PASS })
     cleanups.push(() => srv.stop())
 
+    const { roomId, guestToken } = await createPairingRoom(srv.baseUrl, 'p1-noshell-room', 'ShellTester')
     const sock = await connectSocket(srv.baseUrl)
     cleanups.push(async () => sock.close())
 
     await new Promise((resolve) => {
       sock.once('room-joined', resolve)
       sock.emit('join-room', {
-        roomId: 'p1-noshell-room',
+        roomId,
         username: 'ShellTester',
+        guestToken,
         sessionToken: 'p1-noshell-tok',
       })
     })
@@ -149,14 +164,16 @@ describe('Prompt 1: Stop RCE, sandbox execution, rate limits, socket validation,
     })
     cleanups.push(() => srv.stop())
 
+    const { roomId, guestToken } = await createPairingRoom(srv.baseUrl, 'p1-limit-room', 'LimitUser')
     const sock = await connectSocket(srv.baseUrl)
     cleanups.push(async () => sock.close())
 
     await new Promise((resolve) => {
       sock.once('room-joined', resolve)
       sock.emit('join-room', {
-        roomId: 'p1-limit-room',
+        roomId,
         username: 'LimitUser',
+        guestToken,
         sessionToken: 'p1-limit-tok',
       })
     })

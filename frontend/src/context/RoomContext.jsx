@@ -175,7 +175,9 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
     let cancelled = false
     const checkAccess = async () => {
       try {
-        const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}`)
+        const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}`, {
+          credentials: 'include',
+        })
         if (res.status === 404) {
           if (!cancelled) {
             setPasswordRequired(false)

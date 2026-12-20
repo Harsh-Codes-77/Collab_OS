@@ -244,6 +244,12 @@ export function getUserById(id) {
   return row ? sanitizeUser(row) : null
 }
 
+export function countActiveAdmins() {
+  const db = getDb()
+  const row = db.prepare("SELECT COUNT(*) as c FROM users WHERE role = 'admin' AND status = 'active'").get()
+  return Number(row?.c || 0)
+}
+
 export function listAllUsers() {
   const db = getDb()
   return db.prepare(`

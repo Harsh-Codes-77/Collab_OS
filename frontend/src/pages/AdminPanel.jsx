@@ -304,8 +304,10 @@ export default function AdminPanel() {
                     <div className="flex items-center gap-2">
                       <select
                         value={u.role}
+                        disabled={u.id === user.id}
+                        title={u.id === user.id ? 'Cannot change your own role' : 'Change role'}
                         onChange={e => handleUserUpdate(u.id, { role: e.target.value })}
-                        className="px-2 py-1 rounded text-xs outline-none"
+                        className="px-2 py-1 rounded text-xs outline-none disabled:opacity-50 disabled:cursor-not-allowed"
                         style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
                       >
                         <option value="student">Student</option>
@@ -313,8 +315,10 @@ export default function AdminPanel() {
                         <option value="admin">Admin</option>
                       </select>
                       <button
+                        disabled={u.id === user.id}
+                        title={u.id === user.id ? 'Cannot change your own status' : 'Toggle status'}
                         onClick={() => handleUserUpdate(u.id, { status: u.status === 'active' ? 'suspended' : 'active' })}
-                        className="px-2.5 py-1 rounded text-xs cursor-pointer flex items-center gap-1"
+                        className="px-2.5 py-1 rounded text-xs cursor-pointer flex items-center gap-1 disabled:opacity-50 disabled:cursor-not-allowed"
                         style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: u.status === 'active' ? '#f0c35a' : 'var(--color-teal)' }}
                       >
                         {u.status === 'pending' ? <><CheckCircle2 size={11} /> Approve</> : u.status === 'suspended' ? <><CheckCircle2 size={11} /> Activate</> : <><Ban size={11} /> Suspend</>}

@@ -261,7 +261,9 @@ describe('Prompt 3: Unified canAccessRoom matrix, fork protection, checkpoint is
     tchYjs.emit('sync-update', update)
     await new Promise((r) => setTimeout(r, 250))
 
-    const roomMeta = await (await fetch(`${srv.baseUrl}/api/rooms/${roomId}`)).json()
+    const roomMeta = await (await fetch(`${srv.baseUrl}/api/rooms/${roomId}`, {
+      headers: { Cookie: tch.cookies.headerString },
+    })).json()
     assert.equal(roomMeta.mode, 'teaching', 'Yjs metadata write must NOT alter server room mode')
     assert.equal(roomMeta.publicEmbedEnabled, false, 'Yjs metadata write must NOT enable public embed')
   })

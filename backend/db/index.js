@@ -265,7 +265,20 @@ function runMigrations(db) {
       room_id TEXT NOT NULL,
       user_id TEXT NOT NULL,
       banned_by TEXT,
+      ip_ua_hash TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      PRIMARY KEY (room_id, user_id),
+      FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS room_member_state (
+      room_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      is_kicked INTEGER DEFAULT 0,
+      is_readonly INTEGER DEFAULT 0,
+      has_teaching_write INTEGER DEFAULT 0,
+      password_authorized_until INTEGER DEFAULT 0,
+      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       PRIMARY KEY (room_id, user_id),
       FOREIGN KEY (room_id) REFERENCES rooms(id) ON DELETE CASCADE
     );
@@ -366,6 +379,7 @@ function runMigrations(db) {
   addColumnIfMissing(db, 'exams', 'attempt_limit', 'INTEGER')
   addColumnIfMissing(db, 'assignment_submissions', 'user_id', 'TEXT')
   addColumnIfMissing(db, 'exam_proctor_events', 'user_id', 'TEXT')
+  addColumnIfMissing(db, 'room_bans', 'ip_ua_hash', 'TEXT')
 
   // Rebuild legacy exam_submissions table if it still enforces UNIQUE(room_id, question_id, username)
   const subTableDef = db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='exam_submissions'`).get()
@@ -454,6 +468,7 @@ function runMigrations(db) {
       CREATE INDEX IF NOT EXISTS idx_exam_subs_uid ON exam_submissions(room_id, question_id, user_id);
       CREATE INDEX IF NOT EXISTS idx_assign_subs_uid ON assignment_submissions(room_id, assignment_id, user_id);
       CREATE INDEX IF NOT EXISTS idx_rooms_owner_uid ON rooms(owner_user_id);
+      CREATE INDEX IF NOT EXISTS idx_room_bans_ipua ON room_bans(room_id, ip_ua_hash);
     `)
   })
   migrateTx()

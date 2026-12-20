@@ -171,18 +171,108 @@ export function claimRoomHost(roomId, ownerUserId, username) {
   tx()
 }
 
-export function addRoomBan(roomId, userId, bannedBy = null) {
+export function addRoomBan(roomId, userId, bannedBy = null, ipUaHash = null) {
   if (!roomId || !userId) return
   const db = getDb()
   db.prepare(`
-    INSERT OR IGNORE INTO room_bans (room_id, user_id, banned_by)
-    VALUES (?, ?, ?)
-  `).run(roomId, userId, bannedBy)
+    INSERT INTO room_bans (room_id, user_id, banned_by, ip_ua_hash)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT(room_id, user_id) DO UPDATE SET
+      banned_by = COALESCE(excluded.banned_by, room_bans.banned_by),
+      ip_ua_hash = COALESCE(excluded.ip_ua_hash, room_bans.ip_ua_hash)
+  `).run(roomId, userId, bannedBy, ipUaHash || null)
 }
 
-export function isUserBanned(roomId, userId) {
-  if (!roomId || !userId) return false
+export function isUserBanned(roomId, userId, guestIpUaHash = null) {
+  if (!roomId) return false
   const db = getDb()
-  const row = db.prepare('SELECT 1 FROM room_bans WHERE room_id = ? AND user_id = ? LIMIT 1').get(roomId, userId)
-  return !!row
+  if (userId) {
+    const row = db.prepare('SELECT 1 FROM room_bans WHERE room_id = ? AND user_id = ? LIMIT 1').get(roomId, userId)
+    if (row) return true
+    const kicked = db.prepare('SELECT is_kicked FROM room_member_state WHERE room_id = ? AND user_id = ? LIMIT 1').get(roomId, userId)
+    if (kicked?.is_kicked) return true
+  }
+  if (guestIpUaHash) {
+    const row = db.prepare('SELECT 1 FROM room_bans WHERE room_id = ? AND ip_ua_hash = ? LIMIT 1').get(roomId, guestIpUaHash)
+    if (row) return true
+  }
+  return false
+}
+
+export function getRoomMemberState(roomId, userId) {
+  if (!roomId || !userId) {
+    return { isKicked: false, isReadOnly: false, hasTeachingWrite: false, isPasswordAuthorized: false }
+  }
+  const db = getDb()
+  const row = db.prepare(`
+    SELECT is_kicked, is_readonly, has_teaching_write, password_authorized_until
+    FROM room_member_state
+    WHERE room_id = ? AND user_id = ?
+    LIMIT 1
+  `).get(roomId, userId)
+  if (!row) {
+    return { isKicked: false, isReadOnly: false, hasTeachingWrite: false, isPasswordAuthorized: false }
+  }
+  return {
+    isKicked: !!row.is_kicked,
+    isReadOnly: !!row.is_readonly,
+    hasTeachingWrite: !!row.has_teaching_write,
+    isPasswordAuthorized: Number(row.password_authorized_until || 0) > Date.now(),
+  }
+}
+
+export function setRoomMemberKicked(roomId, userId, kicked = true) {
+  if (!roomId || !userId) return
+  const db = getDb()
+  db.prepare(`
+    INSERT INTO room_member_state (room_id, user_id, is_kicked, password_authorized_until, updated_at)
+    VALUES (?, ?, ?, 0, CURRENT_TIMESTAMP)
+    ON CONFLICT(room_id, user_id) DO UPDATE SET
+      is_kicked = excluded.is_kicked,
+      password_authorized_until = CASE WHEN excluded.is_kicked = 1 THEN 0 ELSE room_member_state.password_authorized_until END,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(roomId, userId, kicked ? 1 : 0)
+}
+
+export function setRoomMemberReadOnly(roomId, userId, readOnly = true) {
+  if (!roomId || !userId) return
+  const db = getDb()
+  db.prepare(`
+    INSERT INTO room_member_state (room_id, user_id, is_readonly, updated_at)
+    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(room_id, user_id) DO UPDATE SET
+      is_readonly = excluded.is_readonly,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(roomId, userId, readOnly ? 1 : 0)
+}
+
+export function setRoomMemberTeachingWrite(roomId, userId, grant = true) {
+  if (!roomId || !userId) return
+  const db = getDb()
+  db.prepare(`
+    INSERT INTO room_member_state (room_id, user_id, has_teaching_write, updated_at)
+    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(room_id, user_id) DO UPDATE SET
+      has_teaching_write = excluded.has_teaching_write,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(roomId, userId, grant ? 1 : 0)
+}
+
+export function setRoomPasswordAuthorized(roomId, userId, ttlMs = 7 * 24 * 60 * 60 * 1000) {
+  if (!roomId || !userId) return
+  const until = Date.now() + Math.max(60_000, Number(ttlMs) || 7 * 24 * 60 * 60 * 1000)
+  const db = getDb()
+  db.prepare(`
+    INSERT INTO room_member_state (room_id, user_id, password_authorized_until, updated_at)
+    VALUES (?, ?, ?, CURRENT_TIMESTAMP)
+    ON CONFLICT(room_id, user_id) DO UPDATE SET
+      password_authorized_until = excluded.password_authorized_until,
+      updated_at = CURRENT_TIMESTAMP
+  `).run(roomId, userId, until)
+}
+
+export function clearRoomMemberState(roomId) {
+  if (!roomId) return
+  const db = getDb()
+  db.prepare('DELETE FROM room_member_state WHERE room_id = ?').run(roomId)
 }
