@@ -1,0 +1,422 @@
+import { useState, useRef, useEffect, useCallback } from 'react'
+import { useRoom } from '../context/RoomContext'
+import { Sparkles, Send, Square, Copy, Check, AlertCircle, ShieldCheck, X } from 'lucide-react'
+
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
+
+function CodeBlock({ code, language }) {
+  const [copied, setCopied] = useState(false)
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(code)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {
+      // Clipboard API unavailable
+    }
+  }
+
+  return (
+    <div className="my-2 rounded-md overflow-hidden" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
+      <div className="flex items-center justify-between px-2.5 py-1" style={{ background: 'var(--color-surface-raised)', borderBottom: '1px solid var(--color-border)' }}>
+        <span className="font-mono uppercase" style={{ fontSize: '9px', color: 'var(--color-text-3)' }}>
+          {language || 'code'}
+        </span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="flex items-center gap-1 px-1.5 py-0.5 rounded cursor-pointer bg-transparent border-none hover:bg-white/10"
+          style={{ fontSize: '10px', color: copied ? 'var(--color-teal)' : 'var(--color-text-4)' }}
+          aria-label="Copy code block"
+        >
+          {copied ? <Check size={10} /> : <Copy size={10} />}
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      <pre className="p-2.5 overflow-x-auto font-mono m-0" style={{ fontSize: '11px', lineHeight: 1.5, color: 'var(--color-text)' }}>
+        <code>{code}</code>
+      </pre>
+    </div>
+  )
+}
+
+function renderAssistantContent(text) {
+  if (!text) return null
+  const segments = []
+  const regex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g
+  let lastIndex = 0
+  let match
+
+  while ((match = regex.exec(text)) !== null) {
+    if (match.index > lastIndex) {
+      segments.push({ type: 'text', value: text.slice(lastIndex, match.index) })
+    }
+    segments.push({ type: 'code', language: match[1] || '', value: match[2].replace(/\n$/, '') })
+    lastIndex = regex.lastIndex
+  }
+  if (lastIndex < text.length) {
+    segments.push({ type: 'text', value: text.slice(lastIndex) })
+  }
+
+  return segments.map((seg, idx) =>
+    seg.type === 'code' ? (
+      <CodeBlock key={idx} code={seg.value} language={seg.language} />
+    ) : (
+      <div key={idx} className="whitespace-pre-wrap break-words" style={{ lineHeight: 1.55 }}>
+        {seg.value}
+      </div>
+    )
+  )
+}
+
+export default function AIHelpPanel({ isOpen, onClose }) {
+  const {
+    mainSocket,
+    roomId,
+    roomMode,
+    userRole,
+    isHost,
+    files,
+    activeFileId,
+    aiEnabled,
+    aiHintsOnly,
+    setAiPolicy,
+  } = useRoom()
+
+  const [messages, setMessages] = useState([])
+  const [question, setQuestion] = useState('')
+  const [includeCode, setIncludeCode] = useState(true)
+  const [loading, setLoading] = useState(false)
+  const [errorMsg, setErrorMsg] = useState('')
+  const [statusState, setStatusState] = useState({ checked: false, enabled: false, configured: true, reason: '' })
+  const endRef = useRef(null)
+  const activeFile = files?.find((f) => f.id === activeFileId) || null
+  const isGuest = !userRole || userRole === 'guest'
+  const isModeBlocked = roomMode === 'exam' || roomMode === 'interview'
+
+  useEffect(() => {
+    if (!isOpen || !roomId || isGuest) return
+    let cancelled = false
+    fetch(`${BACKEND_URL}/api/ai/status?roomId=${encodeURIComponent(roomId)}`, {
+      credentials: 'include',
+    })
+      .then((res) => res.json().then((body) => ({ ok: res.ok, body })))
+      .then(({ ok, body }) => {
+        if (cancelled) return
+        if (!ok) {
+          setStatusState({ checked: true, enabled: false, configured: false, reason: body?.error || 'AI unavailable' })
+          return
+        }
+        setStatusState({
+          checked: true,
+          enabled: !!body.enabled,
+          configured: body.configured !== false,
+          reason: body.reason || '',
+        })
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setStatusState({ checked: true, enabled: false, configured: false, reason: 'Unable to check AI status' })
+        }
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [isOpen, roomId, roomMode, aiEnabled, isGuest])
+
+  useEffect(() => {
+    if (!mainSocket) return
+
+    const onChunk = ({ requestId, delta }) => {
+      if (!delta) return
+      setMessages((prev) =>
+        prev.map((m) => (m.requestId === requestId && m.role === 'assistant' ? { ...m, content: m.content + delta } : m))
+      )
+    }
+
+    const onDone = ({ requestId, cancelled }) => {
+      setLoading(false)
+      if (cancelled) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.requestId === requestId && m.role === 'assistant'
+              ? { ...m, content: m.content || '(Cancelled)', cancelled: true }
+              : m
+          )
+        )
+      }
+    }
+
+    const onError = ({ message }) => {
+      setLoading(false)
+      setErrorMsg(message || 'AI request failed')
+    }
+
+    mainSocket.on('ai:chunk', onChunk)
+    mainSocket.on('ai:done', onDone)
+    mainSocket.on('ai:error', onError)
+
+    return () => {
+      mainSocket.off('ai:chunk', onChunk)
+      mainSocket.off('ai:done', onDone)
+      mainSocket.off('ai:error', onError)
+    }
+  }, [mainSocket])
+
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ behavior: 'smooth' })
+  }, [messages, loading])
+
+  const handleAsk = useCallback(
+    (e) => {
+      e?.preventDefault()
+      const clean = question.trim()
+      if (!clean || !mainSocket || loading || isGuest || isModeBlocked || !aiEnabled || !statusState.configured) return
+
+      setErrorMsg('')
+      setLoading(true)
+      const localId = `ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      setMessages((prev) => [
+        ...prev,
+        { id: `${localId}-u`, role: 'user', content: clean, includeCode: !!includeCode },
+        { id: `${localId}-a`, role: 'assistant', requestId: null, content: '', pending: true },
+      ])
+
+      const onFirstChunk = ({ requestId, delta }) => {
+        setMessages((prev) => {
+          const next = [...prev]
+          for (let i = next.length - 1; i >= 0; i--) {
+            if (next[i].role === 'assistant' && !next[i].requestId) {
+              next[i] = { ...next[i], requestId, content: delta || '', pending: false }
+              break
+            }
+          }
+          return next
+        })
+      }
+
+      const cleanupListeners = () => {
+        mainSocket.off('ai:chunk', handleChunkOnce)
+        mainSocket.off('ai:done', handleDoneOnce)
+        mainSocket.off('ai:error', handleErrOnce)
+      }
+
+      const handleChunkOnce = (payload) => {
+        onFirstChunk(payload)
+        mainSocket.off('ai:chunk', handleChunkOnce)
+      }
+
+      const handleDoneOnce = ({ requestId }) => {
+        setMessages((prev) =>
+          prev.map((m) => (m.role === 'assistant' && !m.requestId ? { ...m, requestId, pending: false } : m))
+        )
+        cleanupListeners()
+      }
+
+      const handleErrOnce = () => {
+        setMessages((prev) => prev.filter((m) => !(m.role === 'assistant' && !m.requestId && !m.content)))
+        cleanupListeners()
+      }
+
+      mainSocket.on('ai:chunk', handleChunkOnce)
+      mainSocket.once('ai:done', handleDoneOnce)
+      mainSocket.once('ai:error', handleErrOnce)
+
+      mainSocket.emit('ai:ask', {
+        question: clean,
+        includeCode: !!includeCode,
+        language: activeFile?.language || '',
+        fileId: activeFile?.id || null,
+      })
+      setQuestion('')
+    },
+    [question, mainSocket, loading, isGuest, isModeBlocked, aiEnabled, statusState.configured, includeCode, activeFile]
+  )
+
+  const handleCancel = useCallback(() => {
+    if (!mainSocket || !loading) return
+    mainSocket.emit('ai:cancel', {})
+  }, [mainSocket, loading])
+
+  if (!isOpen) return null
+
+  const aiBlockedBanner = isGuest
+    ? 'Sign in with a Student or Teacher account to use AI Help.'
+    : isModeBlocked
+    ? `AI Help is disabled during ${roomMode} sessions.`
+    : statusState.checked && !statusState.configured
+    ? 'AI is not enabled (server API key missing).'
+    : !aiEnabled
+    ? 'AI Help has been turned off by the host for this room.'
+    : ''
+
+  return (
+    <div
+      className="absolute inset-y-0 right-0 z-40 md:relative md:inset-auto h-full w-full md:w-80 flex flex-col shrink-0"
+      style={{
+        background: 'var(--color-bg)',
+        borderLeft: '1px solid var(--color-border)',
+        fontFamily: 'var(--font-ui)',
+      }}
+    >
+      <div className="flex items-center justify-between px-3 py-2 shrink-0" style={{ borderBottom: '1px solid var(--color-border)' }}>
+        <div className="flex items-center gap-2">
+          <Sparkles size={13} style={{ color: 'var(--color-accent)' }} />
+          <span style={{ fontSize: '13px', fontWeight: 500, color: 'var(--color-text)' }}>AI Help</span>
+          {aiHintsOnly && (
+            <span className="pill pill--accent" style={{ fontSize: '9px', padding: '1px 5px' }}>
+              Hints Only
+            </span>
+          )}
+        </div>
+        <button
+          type="button"
+          onClick={onClose}
+          className="p-1 rounded cursor-pointer"
+          style={{ color: 'var(--color-text-3)', background: 'none', border: 'none' }}
+          aria-label="Close AI Help"
+        >
+          <X size={14} />
+        </button>
+      </div>
+
+      {isHost && !isModeBlocked && (
+        <div className="px-3 py-2 flex items-center justify-between gap-2 shrink-0 text-[11px]" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)' }}>
+          <label className="flex items-center gap-1.5 cursor-pointer" htmlFor="ai-host-enabled">
+            <input
+              id="ai-host-enabled"
+              type="checkbox"
+              checked={aiEnabled}
+              onChange={(e) => setAiPolicy(e.target.checked, aiHintsOnly)}
+            />
+            <span>AI Enabled</span>
+          </label>
+          <label className="flex items-center gap-1.5 cursor-pointer" htmlFor="ai-host-hints-only">
+            <input
+              id="ai-host-hints-only"
+              type="checkbox"
+              checked={aiHintsOnly}
+              disabled={!aiEnabled}
+              onChange={(e) => setAiPolicy(aiEnabled, e.target.checked)}
+            />
+            <span>Hints Only</span>
+          </label>
+        </div>
+      )}
+
+      <div className="px-3 py-1.5 text-[10px] flex items-center gap-1.5 shrink-0" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-3)' }}>
+        <ShieldCheck size={11} style={{ color: 'var(--color-teal)', flexShrink: 0 }} />
+        <span>Questions (and optional current file code) are sent to the configured AI provider.</span>
+      </div>
+
+      {aiBlockedBanner && (
+        <div className="mx-2.5 mt-2 p-2.5 rounded-md text-xs flex items-start gap-2" style={{ background: 'rgba(240, 195, 90, 0.1)', border: '1px solid rgba(240, 195, 90, 0.3)', color: '#f0c35a' }}>
+          <AlertCircle size={14} className="shrink-0 mt-0.5" />
+          <span>{aiBlockedBanner}</span>
+        </div>
+      )}
+
+      {errorMsg && (
+        <div className="mx-2.5 mt-2 p-2.5 rounded-md text-xs flex items-start gap-2" style={{ background: 'var(--color-error-muted)', border: '1px solid var(--color-error-border)', color: 'var(--color-error)' }}>
+          <AlertCircle size={14} className="shrink-0 mt-0.5" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-2">
+        {messages.length === 0 && !aiBlockedBanner && (
+          <div className="text-center py-8" style={{ color: 'var(--color-text-3)', fontSize: '12px' }}>
+            <Sparkles size={26} className="mx-auto mb-2 opacity-25" />
+            <p>Ask a coding question</p>
+            <p className="mt-1" style={{ fontSize: '11px', color: 'var(--color-text-2)' }}>
+              {aiHintsOnly ? 'Hints-only mode: guides without full answers' : 'Server reads your current file when checked'}
+            </p>
+          </div>
+        )}
+
+        {messages.map((msg) => (
+          <div
+            key={msg.id}
+            className="rounded-md px-2.5 py-2"
+            style={{
+              background: msg.role === 'user' ? 'var(--color-surface-raised)' : 'var(--color-surface)',
+              border: '1px solid var(--color-border)',
+            }}
+          >
+            <div className="flex items-center justify-between mb-1" style={{ fontSize: '10px', color: msg.role === 'user' ? 'var(--color-accent)' : 'var(--color-teal)', fontWeight: 600 }}>
+              <span>{msg.role === 'user' ? 'You' : 'AI Tutor'}</span>
+              {msg.includeCode && msg.role === 'user' && (
+                <span style={{ color: 'var(--color-text-3)', fontWeight: 400 }}>+ file context</span>
+              )}
+            </div>
+            <div style={{ fontSize: '12px', color: 'var(--color-text-4)' }}>
+              {msg.role === 'assistant' ? (
+                msg.content ? renderAssistantContent(msg.content) : <span style={{ color: 'var(--color-text-3)' }}>Thinking...</span>
+              ) : (
+                <div className="whitespace-pre-wrap break-words" style={{ lineHeight: 1.5 }}>{msg.content}</div>
+              )}
+            </div>
+          </div>
+        ))}
+        <div ref={endRef} />
+      </div>
+
+      <form onSubmit={handleAsk} className="px-2.5 py-2 space-y-2 shrink-0" style={{ borderTop: '1px solid var(--color-border)' }}>
+        <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--color-text-3)' }}>
+          <label htmlFor="ai-include-code" className="flex items-center gap-1.5 cursor-pointer">
+            <input
+              id="ai-include-code"
+              type="checkbox"
+              checked={includeCode}
+              onChange={(e) => setIncludeCode(e.target.checked)}
+            />
+            <span>Include my code{activeFile ? ` (${activeFile.name})` : ''}</span>
+          </label>
+          <span className="font-mono text-[10px]">{question.length}/2000</span>
+        </div>
+
+        <div className="flex items-end gap-2 rounded-md px-2.5 py-1.5" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+          <textarea
+            rows={2}
+            value={question}
+            maxLength={2000}
+            disabled={!!aiBlockedBanner || loading}
+            onChange={(e) => setQuestion(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.shiftKey) {
+                e.preventDefault()
+                handleAsk()
+              }
+            }}
+            placeholder={aiBlockedBanner ? 'AI Help unavailable' : 'Ask about your code or a concept...'}
+            className="flex-1 bg-transparent outline-none resize-none"
+            style={{ fontSize: '12px', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}
+          />
+          {loading ? (
+            <button
+              type="button"
+              onClick={handleCancel}
+              className="p-1.5 rounded cursor-pointer border-none"
+              style={{ background: 'var(--color-error-muted)', color: 'var(--color-error)' }}
+              aria-label="Stop AI response"
+              title="Cancel request"
+            >
+              <Square size={13} />
+            </button>
+          ) : (
+            <button
+              type="submit"
+              disabled={!question.trim() || !!aiBlockedBanner}
+              className="p-1.5 rounded cursor-pointer border-none disabled:opacity-40"
+              style={{ background: 'var(--color-accent)', color: '#0a0a0a' }}
+              aria-label="Ask AI"
+              title="Ask AI"
+            >
+              <Send size={13} />
+            </button>
+          )}
+        </div>
+      </form>
+    </div>
+  )
+}

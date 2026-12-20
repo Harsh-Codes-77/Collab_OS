@@ -314,6 +314,20 @@ export const SOCKET_SCHEMAS = {
     groupId: idStr,
     problemId: idStr,
   }),
+
+  'ai:ask': z.object({
+    question: z.string().trim().min(1).max(2000),
+    includeCode: z.boolean().default(false),
+    language: z.string().trim().max(32).optional().default(''),
+    fileId: optIdStr,
+  }),
+
+  'ai:cancel': emptyOrObj,
+
+  'ai:set-policy': z.object({
+    enabled: z.boolean(),
+    hintsOnly: z.boolean(),
+  }),
 }
 
 function approxOversized(val, maxLen = 200_000) {

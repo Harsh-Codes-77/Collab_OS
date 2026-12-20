@@ -348,6 +348,15 @@ function runMigrations(db) {
       FOREIGN KEY (group_id) REFERENCES study_groups(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS ai_usage (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL,
+      room_id TEXT NOT NULL,
+      tokens_in INTEGER DEFAULT 0,
+      tokens_out INTEGER DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE INDEX IF NOT EXISTS idx_chat_room ON chat_messages(room_id);
     CREATE INDEX IF NOT EXISTS idx_comments_room ON comments(room_id);
     CREATE INDEX IF NOT EXISTS idx_checkpoints_room ON checkpoints(room_id);
@@ -362,12 +371,16 @@ function runMigrations(db) {
     CREATE INDEX IF NOT EXISTS idx_users_role ON users(role);
     CREATE INDEX IF NOT EXISTS idx_grade_req_status ON grade_change_requests(status);
     CREATE INDEX IF NOT EXISTS idx_study_groups_code ON study_groups(invite_code);
+    CREATE INDEX IF NOT EXISTS idx_ai_usage_user_time ON ai_usage(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_ai_usage_created ON ai_usage(created_at);
   `)
 
   // Safe migrations for existing collabos.db files
   addColumnIfMissing(db, 'rooms', 'mode', "TEXT DEFAULT 'pairing'")
   addColumnIfMissing(db, 'rooms', 'public_embed', 'INTEGER DEFAULT 0')
   addColumnIfMissing(db, 'rooms', 'require_login', 'INTEGER DEFAULT 0')
+  addColumnIfMissing(db, 'rooms', 'ai_enabled', 'INTEGER DEFAULT 1')
+  addColumnIfMissing(db, 'rooms', 'ai_hints_only', 'INTEGER DEFAULT 0')
   addColumnIfMissing(db, 'rooms', 'owner_user_id', 'TEXT')
   addColumnIfMissing(db, 'rooms', 'deleted_at', 'DATETIME')
   addColumnIfMissing(db, 'room_participants', 'session_token', 'TEXT')

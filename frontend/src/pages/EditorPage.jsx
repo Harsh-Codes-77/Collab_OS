@@ -4,7 +4,7 @@ import gsap from 'gsap'
 import {
   Code2, Copy, Check, Download, Trash2, MessageSquare, History, Search,
   Share2, Hand, Bell, Settings, FileText, GitFork, StickyNote, GraduationCap,
-  Video, PenTool, MessageSquarePlus, Lock, UserX, Crown, ShieldOff, ClipboardList, Upload, Users, X, MoreHorizontal
+  Video, PenTool, MessageSquarePlus, Lock, UserX, Crown, ShieldOff, ClipboardList, Upload, Users, X, MoreHorizontal, Sparkles
 } from 'lucide-react'
 import { RoomProvider, useRoom, ROOM_MODES } from '../context/RoomContext'
 import { useAuth } from '../context/AuthContext'
@@ -30,6 +30,7 @@ const CommentsPanel = lazy(() => import('../components/CommentsPanel'))
 const AssignmentsPanel = lazy(() => import('../components/AssignmentsPanel'))
 const DocumentImportModal = lazy(() => import('../components/DocumentImportModal'))
 const SquadPanel = lazy(() => import('../components/SquadPanel'))
+const AIHelpPanel = lazy(() => import('../components/AIHelpPanel'))
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
@@ -81,6 +82,7 @@ export default function EditorPage() {
 
 function EditorLayout() {
   const navigate = useNavigate()
+  const [layoutSearchParams] = useSearchParams()
   const room = useRoom()
   const {
     users, roomId, userName, userRole, files, activeFileId, getFileContent, awaySummary,
@@ -110,7 +112,7 @@ function EditorLayout() {
     if (window.innerWidth < 1024) setSidebarOpen(false)
   }, [])
 
-  // Auto-open mode-specific panel once on entering Exam or Interview mode
+  // Auto-open mode-specific panel or ?panel=ai once on entering
   useEffect(() => {
     if (autoOpenedModeRef.current) return
     if (roomMode === 'exam') {
@@ -119,11 +121,14 @@ function EditorLayout() {
     } else if (roomMode === 'interview') {
       setActivePanel('interview')
       autoOpenedModeRef.current = true
+    } else if (layoutSearchParams.get('panel') === 'ai' && userRole && userRole !== 'guest') {
+      setActivePanel('ai')
+      autoOpenedModeRef.current = true
     } else if (roomMode === 'friends') {
       setActivePanel('squad')
       autoOpenedModeRef.current = true
     }
-  }, [roomMode])
+  }, [roomMode, layoutSearchParams, userRole])
 
   useEffect(() => {
     gsap.to('.editor-container', { opacity: 1, duration: 0.3 })
@@ -381,7 +386,10 @@ function EditorLayout() {
   const canShowRoomSettings = isHost && !isRestrictedStudentRoom
   const canShowExport = !(isStudent && roomMode === 'exam')
 
+  const canShowAiHelp = !!userRole && userRole !== 'guest' && roomMode !== 'exam' && roomMode !== 'interview'
+
   const toolButtons = [
+    ...(canShowAiHelp ? [{ id: 'ai', label: 'AI Help', icon: Sparkles }] : []),
     { id: 'chat', label: 'Chat', icon: MessageSquare },
     { id: 'notes', label: 'Notes', icon: FileText },
     { id: 'exam', label: 'Exam', icon: GraduationCap, badge: roomMode === 'exam' },
@@ -395,9 +403,9 @@ function EditorLayout() {
   ].filter(btn => {
     if (!isStudent) return true
     if (roomMode === 'exam') return ['exam', 'assignments', 'chat', 'scratch'].includes(btn.id)
-    if (roomMode === 'teaching') return ['chat', 'notes', 'assignments', 'whiteboard', 'comments', 'history', 'scratch'].includes(btn.id)
+    if (roomMode === 'teaching') return ['ai', 'chat', 'notes', 'assignments', 'whiteboard', 'comments', 'history', 'scratch'].includes(btn.id)
     if (roomMode === 'interview') return ['interview', 'chat', 'notes', 'whiteboard', 'scratch'].includes(btn.id)
-    if (roomMode === 'friends') return ['squad', 'chat', 'notes', 'whiteboard', 'comments', 'history', 'scratch'].includes(btn.id)
+    if (roomMode === 'friends') return ['ai', 'squad', 'chat', 'notes', 'whiteboard', 'comments', 'history', 'scratch'].includes(btn.id)
     return !['exam', 'interview'].includes(btn.id)
   })
 
@@ -876,6 +884,7 @@ function EditorLayout() {
           {activePanel === 'comments' && <CommentsPanel isOpen onClose={() => setActivePanel(null)} initialTarget={commentTarget} />}
           {activePanel === 'assignments' && <AssignmentsPanel isOpen onClose={() => setActivePanel(null)} />}
           {activePanel === 'squad' && <SquadPanel isOpen onClose={() => setActivePanel(null)} />}
+          {activePanel === 'ai' && canShowAiHelp && <AIHelpPanel isOpen onClose={() => setActivePanel(null)} />}
           {awaySummary && <AwaySummaryPanel summary={awaySummary} onClose={() => setAwaySummary(null)} />}
         </Suspense>
       </main>

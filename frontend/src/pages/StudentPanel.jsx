@@ -5,7 +5,7 @@ import { useToast } from '../components/Toast'
 import { parseRoomInput } from '../utils/helpers'
 import {
   BookOpen, LogOut, Users, ClipboardList, Award, ArrowRight,
-  Code2, GraduationCap, Calendar, Clock
+  Code2, Calendar, Clock, Sparkles
 } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 
@@ -97,6 +97,23 @@ export default function StudentPanel() {
     }
   }
 
+  const openAiHelp = async () => {
+    const eligible = (data.rooms || []).find((r) => !['exam', 'interview'].includes(r.mode))
+    if (eligible) {
+      navigate(`/room/${encodeURIComponent(eligible.id)}?panel=ai`)
+      return
+    }
+    try {
+      const created = await authFetch('/api/rooms', {
+        method: 'POST',
+        body: JSON.stringify({ name: `${user.username} Study Session`, mode: 'pairing' }),
+      })
+      navigate(`/room/${encodeURIComponent(created.roomId)}?panel=ai`)
+    } catch (err) {
+      addToast(err.message || 'Unable to open AI Help session', 'error')
+    }
+  }
+
   return (
     <div className="min-h-screen flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
       <nav className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)' }}>
@@ -108,6 +125,9 @@ export default function StudentPanel() {
           <span className="pill pill--accent" style={{ fontSize: '10px' }}>LIMITED ACCESS</span>
         </div>
         <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
+          <button type="button" onClick={openAiHelp} className="px-3 py-1.5 rounded-md flex items-center gap-1.5 cursor-pointer text-xs font-medium" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)', color: 'var(--color-accent)' }}>
+            <Sparkles size={13} /> AI Help
+          </button>
           <button onClick={() => navigate('/friends')} className="px-3 py-1.5 rounded-md flex items-center gap-1.5 cursor-pointer text-xs font-medium" style={{ background: 'var(--color-teal-muted)', border: '1px solid var(--color-teal-border)', color: 'var(--color-teal)' }}>
             <Users size={13} /> Friends Squad ({data.groups?.length || 0})
           </button>
