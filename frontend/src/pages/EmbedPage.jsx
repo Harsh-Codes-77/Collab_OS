@@ -40,7 +40,8 @@ export default function EmbedPage() {
           return
         }
         if (!res.ok) {
-          throw new Error('Failed to load embed')
+          const errData = await res.json().catch(() => ({}))
+          throw new Error(errData.error || 'Failed to load embed')
         }
       } catch {
         if (active) setPublicEmbedEnabled('error')

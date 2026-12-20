@@ -380,6 +380,7 @@ function runMigrations(db) {
   addColumnIfMissing(db, 'assignment_submissions', 'user_id', 'TEXT')
   addColumnIfMissing(db, 'exam_proctor_events', 'user_id', 'TEXT')
   addColumnIfMissing(db, 'room_bans', 'ip_ua_hash', 'TEXT')
+  addColumnIfMissing(db, 'study_group_members', 'user_id', 'TEXT')
 
   // Rebuild legacy exam_submissions table if it still enforces UNIQUE(room_id, question_id, username)
   const subTableDef = db.prepare(`SELECT sql FROM sqlite_master WHERE type='table' AND name='exam_submissions'`).get()
@@ -460,6 +461,12 @@ function runMigrations(db) {
         'legacy:' || username
       )
       WHERE user_id IS NULL;
+
+      UPDATE study_group_members
+      SET user_id = (
+        SELECT u.id FROM users u WHERE lower(u.username) = lower(study_group_members.username) LIMIT 1
+      )
+      WHERE user_id IS NULL;
     `)
 
     db.exec(`
@@ -469,6 +476,8 @@ function runMigrations(db) {
       CREATE INDEX IF NOT EXISTS idx_assign_subs_uid ON assignment_submissions(room_id, assignment_id, user_id);
       CREATE INDEX IF NOT EXISTS idx_rooms_owner_uid ON rooms(owner_user_id);
       CREATE INDEX IF NOT EXISTS idx_room_bans_ipua ON room_bans(room_id, ip_ua_hash);
+      CREATE INDEX IF NOT EXISTS idx_study_group_members_uid ON study_group_members(group_id, user_id);
+      CREATE INDEX IF NOT EXISTS idx_study_group_members_user ON study_group_members(user_id);
     `)
   })
   migrateTx()

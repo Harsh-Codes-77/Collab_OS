@@ -81,7 +81,8 @@ export default function StudentPanel() {
     try {
       const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(parsed.roomId)}`)
       if (!res.ok) {
-        addToast(`Room "${parsed.roomId}" not found. Enter the Room ID or invite link from your teacher (not the password).`, 'error')
+        const errData = await res.json().catch(() => ({}))
+        addToast(errData.error || `Room "${parsed.roomId}" not found. Enter the Room ID or invite link from your teacher (not the password).`, 'error')
         return
       }
       const pw = roomPasswordInput.trim()

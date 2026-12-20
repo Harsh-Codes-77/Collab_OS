@@ -112,7 +112,8 @@ export default function LandingPage() {
       try {
         const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(parsed.roomId)}`)
         if (!res.ok) {
-          setFormError(`Room "${parsed.roomId}" was not found. Enter a valid Room ID or leave Room ID blank to create a new room.`)
+          const errData = await res.json().catch(() => ({}))
+          setFormError(errData.error || `Room "${parsed.roomId}" was not found. Enter a valid Room ID or leave Room ID blank to create a new room.`)
           return
         }
         if (password) sessionStorage.setItem(`collabos-pw-${parsed.roomId}`, password)

@@ -6,7 +6,7 @@ import { createServer } from 'http'
 import { Server } from 'socket.io'
 import { YSocketIO } from 'y-socket.io/dist/server'
 import cors from 'cors'
-import rateLimit from 'express-rate-limit'
+import { rateLimit, ipKeyGenerator } from 'express-rate-limit'
 import * as Y from 'yjs'
 import bcrypt from 'bcrypt'
 import { v4 as uuidv4 } from 'uuid'
@@ -62,6 +62,8 @@ const httpServer = createServer(app)
 
 // ── Config ──
 const PORT = process.env.PORT || 5000
+const TRUST_PROXY = Math.max(0, parseInt(process.env.TRUST_PROXY || '0', 10) || 0)
+app.set('trust proxy', TRUST_PROXY)
 const DEFAULT_ORIGINS = 'http://localhost:5173,http://127.0.0.1:5173,http://localhost:5174,http://127.0.0.1:5174,http://localhost:4173,http://127.0.0.1:4173'
 const ALLOWED_ORIGINS = (process.env.ALLOWED_ORIGINS || DEFAULT_ORIGINS).split(',').map(s => s.trim()).filter(Boolean)
 
@@ -148,11 +150,72 @@ app.use('/api', (req, res, next) => {
   next()
 })
 
-const apiLimiter = rateLimit({
+function createJsonLimiter({ windowMs, max, keyGenerator, skip, message = 'Too many requests.' }) {
+  return rateLimit({
+    windowMs,
+    max,
+    standardHeaders: true,
+    legacyHeaders: false,
+    validate: { xForwardedForHeader: false, trustProxy: false, keyGeneratorIpFallback: false },
+    keyGenerator,
+    skip,
+    handler: (req, res) => {
+      const resetMs = req.rateLimit?.resetTime ? req.rateLimit.resetTime.getTime() : Date.now() + windowMs
+      const retryAfterSeconds = Math.max(1, Math.ceil((resetMs - Date.now()) / 1000))
+      res.setHeader('Retry-After', String(retryAfterSeconds))
+      res.status(429).json({
+        error: `${message} Try again in ${retryAfterSeconds}s.`,
+        retryAfterSeconds,
+      })
+    },
+  })
+}
+
+function clientIpKey(req) {
+  return ipKeyGenerator(req.ip || req.socket?.remoteAddress || '127.0.0.1')
+}
+
+const loginLimiter = createJsonLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: Math.max(1, Number(process.env.RATE_LIMIT_LOGIN_MAX) || 10),
+  keyGenerator: (req) => `${clientIpKey(req)}:${String(req.body?.identifier || '').trim().toLowerCase()}`,
+  message: 'Too many login attempts for this account.',
+})
+
+const registerLimiter = createJsonLimiter({
+  windowMs: 60 * 60 * 1000,
+  max: Math.max(1, Number(process.env.RATE_LIMIT_REGISTER_MAX) || 5),
+  keyGenerator: clientIpKey,
+  message: 'Too many registration attempts from this IP.',
+})
+
+const guestCreateLimiter = createJsonLimiter({
+  windowMs: 10 * 60 * 1000,
+  max: Math.max(1, Number(process.env.RATE_LIMIT_GUEST_MAX) || 10),
+  keyGenerator: clientIpKey,
+  skip: (req) => req.originalUrl.split('?')[0] === '/api/rooms' && resolveHttpIdentity(req)?.kind === 'user',
+  message: 'Too many guest session or room creation requests.',
+})
+
+const groupsJoinLimiter = createJsonLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: Math.max(1, Number(process.env.RATE_LIMIT_GROUPS_JOIN_MAX) || 10),
+  keyGenerator: (req) => req.user?.id || clientIpKey(req),
+  message: 'Too many squad join attempts.',
+})
+
+const apiLimiter = createJsonLimiter({
   windowMs: 60 * 1000,
-  max: 120,
-  standardHeaders: true,
-  legacyHeaders: false,
+  max: Math.max(600, Number(process.env.RATE_LIMIT_API_MAX) || 600),
+  keyGenerator: (req) => {
+    const id = resolveHttpIdentity(req)
+    return id?.userId ? `u:${id.userId}` : `ip:${clientIpKey(req)}`
+  },
+  skip: (req) => {
+    const p = req.originalUrl.split('?')[0]
+    return ['/api/auth/login', '/api/auth/register', '/api/auth/guest', '/api/groups/join'].includes(p)
+  },
+  message: 'API rate limit exceeded.',
 })
 app.use('/api/', apiLimiter)
 
@@ -2166,8 +2229,8 @@ app.get('/api/capabilities', async (req, res) => {
   })
 })
 
-// Room creation
-app.post('/api/rooms', async (req, res) => {
+// Room creation (guest creation limited separately; logged-in users exempt from guest bucket)
+app.post('/api/rooms', guestCreateLimiter, async (req, res) => {
   try {
     const { name, password, maxParticipants, defaultLanguage, mode, username } = req.body || {}
     const identity = resolveHttpIdentity(req)
@@ -2284,7 +2347,12 @@ app.post('/api/rooms/:roomId/verify-password', async (req, res) => {
   }
   const rate = checkPasswordRateLimit(req.ip, room.id)
   if (!rate.allowed) {
-    return res.status(429).json({ valid: false, error: 'Too many password attempts. Please wait a minute.' })
+    const retryAfterSeconds = Math.max(1, Math.ceil((rate.retryAfterMs || 60_000) / 1000))
+    return res.status(429).json({
+      valid: false,
+      error: `Too many password attempts. Please wait ${retryAfterSeconds}s.`,
+      retryAfterSeconds,
+    })
   }
   if (!password) return res.status(401).json({ valid: false, error: 'Password required' })
 
@@ -2302,7 +2370,12 @@ app.post('/api/rooms/:roomId/verify-password', async (req, res) => {
 })
 
 // Embed check (validates room existence & publicEmbedEnabled via canAccessRoom)
-const embedLimiter = rateLimit({ windowMs: 60 * 1000, max: 100, standardHeaders: true, legacyHeaders: false })
+const embedLimiter = createJsonLimiter({
+  windowMs: 60 * 1000,
+  max: 100,
+  keyGenerator: clientIpKey,
+  message: 'Too many embed requests.',
+})
 app.get('/api/rooms/:roomId/embed', embedLimiter, (req, res) => {
   const room = getRoom(req.params.roomId)
   if (!room) return res.status(404).json({ enabled: false, error: 'Room not found' })
@@ -2594,7 +2667,7 @@ app.get('/api/auth/csrf', (req, res) => {
   res.json({ csrfToken })
 })
 
-app.post('/api/auth/guest', (req, res) => {
+app.post('/api/auth/guest', guestCreateLimiter, (req, res) => {
   try {
     const cleanName = String(req.body?.username || '').trim()
     if (!cleanName || cleanName.length < 2 || cleanName.length > 40) {
@@ -2614,7 +2687,7 @@ app.post('/api/auth/guest', (req, res) => {
   }
 })
 
-app.post('/api/auth/register', async (req, res) => {
+app.post('/api/auth/register', registerLimiter, async (req, res) => {
   try {
     const { username, email, password, role } = req.body || {}
     const result = await registerUser({ username, email, password, role })
@@ -2629,7 +2702,7 @@ app.post('/api/auth/register', async (req, res) => {
   }
 })
 
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', loginLimiter, async (req, res) => {
   try {
     const { identifier, password, portalRole } = req.body || {}
     const result = await authenticateUser({ identifier, password, expectedRole: portalRole || 'any' })
@@ -2673,7 +2746,7 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
 app.get('/api/student/overview', requireAuth, (req, res) => {
   try {
     const data = getStudentDashboardOverview(req.user.id)
-    const groups = listUserStudyGroups(req.user.username)
+    const groups = listUserStudyGroups(req.user.id)
     res.json({ ...data, groups })
   } catch (err) {
     res.status(500).json({ error: err.message })
@@ -2838,7 +2911,7 @@ app.post('/api/admin/grade-requests/:requestId/resolve', requireRole('admin'), (
 // ── Friends / Study Groups APIs ──
 app.get('/api/groups', requireAuth, (req, res) => {
   try {
-    res.json({ groups: listUserStudyGroups(req.user.username) })
+    res.json({ groups: listUserStudyGroups(req.user.id) })
   } catch (err) {
     res.status(500).json({ error: err.message })
   }
@@ -2854,10 +2927,10 @@ app.post('/api/groups', requireAuth, (req, res) => {
   }
 })
 
-app.post('/api/groups/join', requireAuth, (req, res) => {
+app.post('/api/groups/join', requireAuth, groupsJoinLimiter, (req, res) => {
   try {
     const { inviteCode } = req.body || {}
-    const group = joinStudyGroupByCode({ inviteCode, username: req.user.username })
+    const group = joinStudyGroupByCode({ inviteCode, username: req.user.username, userId: req.user.id })
     res.json({ group })
   } catch (err) {
     res.status(404).json({ error: err.message })
@@ -2867,7 +2940,7 @@ app.post('/api/groups/join', requireAuth, (req, res) => {
 app.post('/api/groups/:groupId/problems', requireAuth, (req, res) => {
   try {
     const { groupId } = req.params
-    if (!isGroupMember(groupId, req.user.username) && req.user.role !== 'admin') {
+    if (!isGroupMember(groupId, req.user.id) && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Only squad members can add problems' })
     }
     const group = addGroupProblem({ ...(req.body || {}), groupId, username: req.user.username })
@@ -2881,7 +2954,7 @@ app.post('/api/groups/:groupId/problems', requireAuth, (req, res) => {
 app.patch('/api/groups/:groupId/problems/:problemId', requireAuth, (req, res) => {
   try {
     const { groupId, problemId } = req.params
-    if (!isGroupMember(groupId, req.user.username) && req.user.role !== 'admin') {
+    if (!isGroupMember(groupId, req.user.id) && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Only squad members can update problems' })
     }
     const group = updateGroupProblem({ groupId, problemId, ...(req.body || {}) })
@@ -2895,7 +2968,7 @@ app.patch('/api/groups/:groupId/problems/:problemId', requireAuth, (req, res) =>
 app.delete('/api/groups/:groupId/problems/:problemId', requireAuth, (req, res) => {
   try {
     const { groupId, problemId } = req.params
-    if (!isGroupMember(groupId, req.user.username) && req.user.role !== 'admin') {
+    if (!isGroupMember(groupId, req.user.id) && req.user.role !== 'admin') {
       return res.status(403).json({ error: 'Only squad members can delete problems' })
     }
     const group = deleteGroupProblem({ groupId, problemId })

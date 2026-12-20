@@ -1,25 +1,33 @@
+import crypto from 'crypto'
 import { v4 as uuidv4 } from 'uuid'
 import { getDb } from './index.js'
 import { upsertRoom } from './rooms.js'
 
-function genInviteCode() {
-  return 'SQD-' + Math.random().toString(36).substring(2, 6).toUpperCase()
+function genInviteCode(db) {
+  for (let i = 0; i < 10; i++) {
+    const token = crypto.randomBytes(5).toString('hex').toUpperCase()
+    const code = `SQD-${token}`
+    const exists = db.prepare('SELECT 1 FROM study_groups WHERE invite_code = ? LIMIT 1').get(code)
+    if (!exists) return code
+  }
+  return `SQD-${crypto.randomBytes(8).toString('hex').toUpperCase()}`
 }
 
 export function createStudyGroup({ name, description = '', username, userId = null }) {
   const db = getDb()
   const cleanName = String(name || '').trim()
   if (!cleanName) throw new Error('Group name is required')
+  const resolvedUserId = userId || db.prepare('SELECT id FROM users WHERE lower(username) = lower(?) LIMIT 1').get(username)?.id || null
 
   const id = uuidv4()
-  const inviteCode = genInviteCode()
-  const roomId = `squad-${Math.random().toString(36).substring(2, 8)}`
+  const inviteCode = genInviteCode(db)
+  const roomId = `squad-${crypto.randomBytes(4).toString('hex')}`
 
   // Create dedicated collaborative friends room in SQLite
   upsertRoom(roomId, {
     name: `${cleanName} — Shared Screen`,
     mode: 'friends',
-    owner_user_id: userId || null,
+    owner_user_id: resolvedUserId,
     max_participants: 25,
     default_language: 'javascript',
   })
@@ -31,38 +39,42 @@ export function createStudyGroup({ name, description = '', username, userId = nu
     `).run(id, cleanName.slice(0, 80), String(description || '').slice(0, 500), inviteCode, roomId, username)
 
     db.prepare(`
-      INSERT INTO study_group_members (group_id, username, role)
-      VALUES (?, ?, 'leader')
-    `).run(id, username)
+      INSERT INTO study_group_members (group_id, username, user_id, role)
+      VALUES (?, ?, ?, 'leader')
+    `).run(id, username, resolvedUserId)
   })
   tx()
 
   return getStudyGroupById(id)
 }
 
-export function joinStudyGroupByCode({ inviteCode, username }) {
+export function joinStudyGroupByCode({ inviteCode, username, userId = null }) {
   const db = getDb()
   const cleanCode = String(inviteCode || '').trim().toUpperCase()
   const group = db.prepare('SELECT * FROM study_groups WHERE invite_code = ?').get(cleanCode)
   if (!group) throw new Error('Invalid squad invite code')
 
+  const resolvedUserId = userId || db.prepare('SELECT id FROM users WHERE lower(username) = lower(?) LIMIT 1').get(username)?.id || null
   db.prepare(`
-    INSERT OR IGNORE INTO study_group_members (group_id, username, role)
-    VALUES (?, ?, 'member')
-  `).run(group.id, username)
+    INSERT INTO study_group_members (group_id, username, user_id, role)
+    VALUES (?, ?, ?, 'member')
+    ON CONFLICT(group_id, username) DO UPDATE SET
+      user_id = COALESCE(excluded.user_id, study_group_members.user_id)
+  `).run(group.id, username, resolvedUserId)
 
   return getStudyGroupById(group.id)
 }
 
-export function listUserStudyGroups(username) {
+export function listUserStudyGroups(userIdOrUsername) {
+  if (!userIdOrUsername) return []
   const db = getDb()
   const groups = db.prepare(`
     SELECT sg.*, strftime('%Y-%m-%dT%H:%M:%SZ', sg.created_at) as created_at_iso
     FROM study_groups sg
     JOIN study_group_members sgm ON sgm.group_id = sg.id
-    WHERE sgm.username = ?
+    WHERE sgm.user_id = ?
     ORDER BY sg.created_at DESC
-  `).all(username)
+  `).all(userIdOrUsername)
 
   return groups.map(g => hydrateGroup(db, g))
 }
@@ -79,10 +91,10 @@ export function getStudyGroupByRoomId(roomId) {
   return g ? hydrateGroup(db, g) : null
 }
 
-export function isGroupMember(groupId, username) {
-  if (!groupId || !username) return false
+export function isGroupMember(groupId, userId) {
+  if (!groupId || !userId) return false
   const db = getDb()
-  const row = db.prepare('SELECT 1 FROM study_group_members WHERE group_id = ? AND lower(username) = lower(?)').get(groupId, username)
+  const row = db.prepare('SELECT 1 FROM study_group_members WHERE group_id = ? AND user_id = ? LIMIT 1').get(groupId, userId)
   return !!row
 }
 

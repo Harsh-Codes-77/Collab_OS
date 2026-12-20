@@ -186,7 +186,15 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
           }
           return
         }
-        const data = await res.json()
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          if (!cancelled) {
+            setPasswordRequired(false)
+            setAuthReady(false)
+            setRoomError(data.error || 'Unable to access room right now.')
+          }
+          return
+        }
         if (!cancelled) {
           if (data.mode) {
             setRoomModeState(data.mode)

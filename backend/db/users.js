@@ -166,20 +166,26 @@ export async function ensureSeedUsers() {
   }
 }
 
+const EMAIL_FORMAT_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
+
 export async function registerUser({ username, email, password, role = 'student' }) {
   const db = getDb()
   const cleanName = String(username || '').trim()
   const cleanEmail = String(email || '').trim().toLowerCase()
+  const rawPassword = typeof password === 'string' ? password : String(password || '')
   const safeRole = ['student', 'teacher'].includes(role) ? role : 'student'
 
   if (!cleanName || cleanName.length < 2 || cleanName.length > 40) {
     throw new Error('Username must be between 2 and 40 characters')
   }
-  if (!cleanEmail || !cleanEmail.includes('@')) {
+  if (!cleanEmail || cleanEmail.length > 254 || !EMAIL_FORMAT_RE.test(cleanEmail)) {
     throw new Error('Valid email is required')
   }
-  if (!password || String(password).length < 6) {
+  if (!rawPassword || rawPassword.length < 6) {
     throw new Error('Password must be at least 6 characters')
+  }
+  if (rawPassword.length > 128) {
+    throw new Error('Password must be at most 128 characters')
   }
 
   const dup = db.prepare('SELECT id FROM users WHERE lower(username) = lower(?) OR lower(email) = lower(?)').get(cleanName, cleanEmail)
@@ -187,14 +193,21 @@ export async function registerUser({ username, email, password, role = 'student'
     throw new Error('An account with that username or email already exists')
   }
 
-  const hash = await bcrypt.hash(String(password), 10)
+  const hash = await bcrypt.hash(rawPassword, 10)
   const id = uuidv4()
   const initialStatus = safeRole === 'teacher' ? 'pending' : 'active'
 
-  db.prepare(`
-    INSERT INTO users (id, username, email, password_hash, role, status)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(id, cleanName, cleanEmail, hash, safeRole, initialStatus)
+  try {
+    db.prepare(`
+      INSERT INTO users (id, username, email, password_hash, role, status)
+      VALUES (?, ?, ?, ?, ?, ?)
+    `).run(id, cleanName, cleanEmail, hash, safeRole, initialStatus)
+  } catch (err) {
+    if (String(err?.code || '').includes('SQLITE_CONSTRAINT')) {
+      throw new Error('An account with that username or email already exists')
+    }
+    throw err
+  }
 
   const user = getUserById(id)
   if (initialStatus === 'pending') {
@@ -285,7 +298,13 @@ export function updateUserAdmin(userId, { role, status }) {
 export function deleteUserById(userId) {
   const db = getDb()
   revokeUserTokens(userId)
-  const res = db.prepare('DELETE FROM users WHERE id = ?').run(userId)
+  const existing = db.prepare('SELECT id, username FROM users WHERE id = ?').get(userId)
+  if (!existing) return false
+  const tx = db.transaction(() => {
+    db.prepare('DELETE FROM study_group_members WHERE user_id = ? OR (user_id IS NULL AND lower(username) = lower(?))').run(userId, existing.username)
+    return db.prepare('DELETE FROM users WHERE id = ?').run(userId)
+  })
+  const res = tx()
   return res.changes > 0
 }
 
