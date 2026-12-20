@@ -1,48 +1,57 @@
-# CollabOS - Real-Time Collaborative Code Editor
+# CollabOS — Collaborative IDE, Teaching, Interview & Assessment Platform
 
-CollabOS is a powerful, real-time collaborative code editor built for developers to write, share, and collaborate on code seamlessly. It features a premium, glassmorphism-inspired UI with smooth animations and robust conflict-free synchronization.
+CollabOS is a real-time collaborative coding environment built with **React + Vite + Monaco Editor**, **Node.js + Express**, **Socket.IO**, **Yjs CRDTs**, and **SQLite (`better-sqlite3`)**.
 
-Whether you are conducting a technical interview, pair programming with a colleague, or teaching a class, CollabOS provides an instant, setup-free environment to code together at light speed.
+---
 
-## ✨ Differentiator Features
+## Roles, Accounts & Access Control
 
-CollabOS goes beyond a simple synced text box. It includes a suite of differentiated features designed for real-world collaboration scenarios:
+All identities, permissions, and room state transitions are verified on the server:
 
-- **Multi-File Workspace & Persistence**: Create, rename, and manage files in a virtual tree that instantly syncs. All rooms and document states are persisted via SQLite — jump back in anytime from your personal **Sessions Dashboard**.
-- **Live Inline Blame & Activity Diffs**: See exactly who wrote which line in real-time. If you step away, a "While you were away" diff summary shows you exactly what changed across all files.
-- **Room Modes (Pairing, Teaching, Interview)**: Instantly configure a room for equal access, broadcast-only teaching, or candidate interviews (featuring paste-blocking and hidden host notes).
-- **Spotlight & Presence**: Force-spotlight yourself so all participants' viewports automatically follow your cursor across files, or "ping" a user to grab their attention.
-- **Code Execution**: Run JavaScript, TypeScript, and Python code directly in the browser with a live terminal output, powered by a secure execution proxy.
-- **Inline Comments & Chat**: Drop threaded comments directly on lines of code. Export the entire session summary as a **Markdown PR** ready for GitHub.
-- **Version History & Forks**: Auto-checkpoints every 5 minutes with manual saves. Need to experiment? Fork any live session into a clean new room instantly.
-- **Public Embeds**: Generate read-only, responsive iframe embeds of your live code to share publicly, which can be revoked by the host at any time.
-- **Private Scratchpad**: A purely local, unsynced Monaco editor panel for drafting logic before bringing it into the collaborative space.
+- **Authentication**: Signed JWTs stored in `httpOnly` cookies (`collabos_auth`) with double-submit CSRF protection (`X-CSRF-Token` matching `collabos_csrf`), email/password validation (passwords up to 128 chars, hashed with bcrypt), generic duplicate-account responses, and server-side revocation on logout, suspension, or user deletion (disconnecting both main and Yjs sockets immediately).
+- **Roles**:
+  - `student`: Can join classrooms, pairing rooms, and Friends Squads; take timed exams with private per-student drafts/answers; submit assignments (enforced against `due_at` and `allowLate`); view unreleased-safe results in Student Overview. Cannot create Teaching/Interview/Exam rooms or alter marks.
+  - `teacher`: Registrations enter `pending` status and require Administrator approval before sign-in. Approved teachers can host Pairing, Teaching, Interview, and Exam rooms, manage questions/assignments, upload/extract documents, and submit **Grade Review Requests** to Admin (existing graded exam/assignment marks cannot be overwritten directly by teachers).
+  - `admin`: Dedicated Admin portal (`/admin/login` -> `/admin`) to approve/suspend/manage users (with self-demote/self-suspend and last-active-admin protections), manage active/archived rooms, resolve grade requests, and override marks with immutable audit logging (`grade_audit_logs`).
+  - `guest`: Signed short-lived guest tokens (`collabos_guest`) restricted strictly to **Pairing** and **Friends Squad** sessions. Guest names cannot impersonate registered usernames, and kicked guests are persisted in `room_bans` by user ID and IP + User-Agent hash.
 
-## 🛠️ Technology Stack
+---
 
-**Frontend:**
-- **React & Vite**: Fast, modern frontend framework and build tool.
-- **Monaco Editor**: The core editor engine that powers VS Code, providing a familiar and powerful typing experience.
-- **Tailwind CSS**: Utility-first CSS framework used for the glassmorphism styling and responsive design.
-- **GSAP**: Industry-standard animation library for smooth UI entrance transitions.
-- **Lucide React**: Beautiful, consistent iconography.
+## Room Modes
 
-**Backend & Synchronization:**
-- **Node.js & Express**: Lightweight backend server.
-- **Socket.IO**: Enables real-time, bidirectional WebSocket communication.
-- **Yjs & y-socket.io**: Handles the heavy lifting of conflict-free replicated data types (CRDTs) to ensure all clients stay perfectly in sync without data loss.
-- **y-monaco**: Binds the Yjs document state directly to the Monaco Editor instance.
+Rooms are created via `POST /api/rooms` or Study Squad creation (`join-room` never auto-creates rooms) and enforce `deleted_at IS NULL` across Socket.IO, Yjs, fork, and HTTP endpoints:
 
-## 🚀 Getting Started
+1. **Pairing**: Open collaborative editing for registered users and guests.
+2. **Teaching**: Broadcast mode where the host controls write access (`host:grant-write`), read-only state (`host:set-readonly`), and viewport spotlighting (`host:force-spotlight`).
+3. **Interview**: Authenticated candidate + host sessions with WebRTC audio/video/screen signaling, private interviewer rubric/notes, host-pushed prompts (with hidden test cases redacted for candidates), and rate-limited (`1 per 5s`) prompt test execution + paste activity alerts.
+4. **Exam**: Timed coding + MCQ exams with private per-student drafts and answer isolation, server-side timer & auto-expiry enforcement, configurable `attempt_limit` (default `1` MCQ / `3` coding), withheld scores until host `release-results`, rate-limited/sanitized activity signals, and CSV gradebook export (formula-injection sanitized).
+5. **Friends Squads**: Authenticated study groups (`crypto.randomBytes` invite codes) tied to shared `friends` coding rooms and problem checklists; membership is keyed by `user_id` and cleaned up on user deletion.
 
-### Prerequisites
+---
+
+## Code Execution Sandbox
+
+- There is **no public `/api/execute` endpoint**, and `'shell'` execution is removed.
+- Supported languages: `javascript`, `typescript`, `python`, `c`, `cpp`.
+- All user runs (`execute`, `exam:run-sample`, `exam:submit`, `interview:run-prompt-tests`) enforce global and per-user concurrency/rate limits and execute inside disposable Docker containers with `--network none`, `--read-only`, `--user 65534:65534`, `--cap-drop ALL`, `--security-opt no-new-privileges`, memory/CPU/PIDs/output/timeout caps, and 4KB per-test stdout truncation inside test harnesses. If Docker / remote runner is unavailable, execution is refused cleanly (never falling back to the host).
+
+### Running code execution safely
+
+Never mount `/var/run/docker.sock` into the CollabOS web application container — container escape from an app container with Docker socket access compromises the entire host.
+
+CollabOS supports two safe production setups:
+1. **Isolated Runner Host (Recommended)**: Run `backend/runner/server.js` on a dedicated sandbox host/VM with Docker installed, expose it privately with `RUNNER_SECRET` (16+ chars), and configure `RUNNER_URL` + `RUNNER_SECRET` on the CollabOS web app.
+2. **Execution Disabled**: If neither `RUNNER_URL` nor local Docker is available, the server starts with `GET /api/capabilities` returning `executionAvailable: false` and the editor displays **"Code execution is not available"**.
+
+---
+
+## Prerequisites & Local Setup
 
 - **Node.js 20+** and npm
-- **`pdftotext` (`poppler-utils`)** for PDF document extraction (Notes / Exam Auto-Importer):
-  - Ubuntu / Debian: `sudo apt-get install -y poppler-utils`
-  - macOS (Homebrew): `brew install poppler`
-  - Windows: install Poppler for Windows and ensure `pdftotext` is on your `PATH`
-- **Docker** (required for server-side code execution, sample tests, exam grading, and interview tests). Pull/build sandbox images:
+- **`pdftotext` (`poppler-utils`)** for PDF document extraction (Notes Hub & Document Question Importer):
+  - Debian / Ubuntu: `sudo apt-get install -y poppler-utils`
+  - macOS: `brew install poppler`
+- **Docker** (optional for local development execution; pull/build images):
   ```bash
   docker pull node:22-alpine
   docker pull python:3.12-slim
@@ -51,55 +60,70 @@ CollabOS goes beyond a simple synced text box. It includes a suite of differenti
 
 ### Environment Variables
 
-Copy `.env.example` to `backend/.env` and set strong values before running in production:
-- `JWT_SECRET` (required in production, minimum 32 characters)
-- `ADMIN_PASSWORD` (required in production for seeding/bootstrapping the admin user)
-- `ALLOWED_ORIGINS` (comma-separated frontend origins allowed by CORS and Socket.IO)
-- `DB_PATH` (optional SQLite file path; keep outside git)
+Copy `.env.example` to `backend/.env` before running:
 
-### 1. Start the Backend
+| Variable | Description |
+|---|---|
+| `PORT` | HTTP/Socket.IO server port (default `5000`) |
+| `NODE_ENV` | `development`, `test`, or `production` |
+| `DB_PATH` | SQLite database file path (keep outside git; default `./collabos.db`) |
+| `JWT_SECRET` | Signing secret for user/guest JWTs (**required 32+ chars in production**) |
+| `ADMIN_PASSWORD` | Seed password for initial `Admin` account (**required in production** if no admin exists) |
+| `ADMIN_EMAIL` | Optional email for initial seeded Admin (default `admin@collabos.local`) |
+| `ALLOWED_ORIGINS` | Comma-separated origin allowlist for HTTP CORS and Socket.IO |
+| `TRUST_PROXY` | Proxy hop count passed to Express `trust proxy` for rate limiting (default `0`) |
+| `RUNNER_URL` | Optional URL of isolated `backend/runner/server.js` sandbox host |
+| `RUNNER_SECRET` | Shared Bearer secret for authenticating requests to `RUNNER_URL` |
+| `EXEC_IMAGE_NODE` / `EXEC_IMAGE_PYTHON` / `EXEC_IMAGE_CPP` | Override Docker sandbox images |
+| `EXEC_MEMORY_LIMIT` / `EXEC_CPU_LIMIT` / `EXEC_PIDS_LIMIT` | Per-container resource caps (defaults `128m`, `0.5`, `64`) |
+| `VITE_BACKEND_URL` | Frontend build-time API origin (in `frontend/.env`) |
 
-Open a terminal and navigate to the backend directory:
+### Running Locally
+
 ```bash
+# Terminal 1: Backend
 cd backend
 npm install
 npm run dev
-```
-The backend server will start running on `http://localhost:5000`.
 
-### 2. Start the Frontend
-
-Open a second, separate terminal and navigate to the frontend directory:
-```bash
+# Terminal 2: Frontend
 cd frontend
 npm install
 npm run dev
 ```
-The frontend application will start running on `http://localhost:5173`.
 
-### 3. Docker Setup
+### Tests, Linting & Production Build
 
-Build the production image from the repository root:
+```bash
+cd backend && npm test          # Skips Docker container tests automatically if docker info fails
+cd frontend && npm run lint
+cd frontend && npm run build
+```
+
+---
+
+## Deployment & Architecture Notes
+
+### Docker Build & Deploy
+
 ```bash
 docker build -t collabos .
-```
-Mount a persistent volume for `/data` and pass `JWT_SECRET`, `ADMIN_PASSWORD`, and `ALLOWED_ORIGINS`.
-
-### Running code execution safely
-
-Never mount `/var/run/docker.sock` into the CollabOS web application container — container escape from an app with socket access compromises the entire host.
-
-CollabOS supports two safe production modes:
-1. **Isolated Runner Host (Recommended)**: Deploy `backend/runner/server.js` on a dedicated sandbox host/VM with Docker installed, expose it over a private network with `RUNNER_SECRET`, and configure `RUNNER_URL` + `RUNNER_SECRET` on the CollabOS app container.
-2. **Execution Disabled**: If neither `RUNNER_URL` nor local Docker is available, the app starts cleanly with `GET /api/capabilities` reporting `executionAvailable: false` and the UI showing **"Code execution is not available"**.
-
-### 4. Tests & Linting
-
-```bash
-cd backend && npm test
-cd frontend && npm run lint && npm run build
+docker run -d \
+  -p 5000:5000 \
+  -v collabos_data:/data \
+  -e NODE_ENV=production \
+  -e JWT_SECRET="replace-with-32-plus-char-random-secret" \
+  -e ADMIN_PASSWORD="replace-with-strong-admin-password" \
+  -e ALLOWED_ORIGINS="https://your-domain.example" \
+  -e TRUST_PROXY=1 \
+  -e RUNNER_URL="http://private-runner-host:5050" \
+  -e RUNNER_SECRET="replace-with-runner-secret" \
+  collabos
 ```
 
-## 💡 How It Works
+### Single-Instance Architecture Limit
 
-CollabOS relies on **CRDTs (Conflict-free Replicated Data Types)** via Yjs to manage state. Instead of constantly overwriting the entire document on the server, every keystroke is treated as a mathematical operation that is broadcasted via Socket.IO. The Yjs engine on each connected client merges these operations in real-time, ensuring that even if two people type on the same line at the exact same millisecond, the document remains perfectly consistent across all screens.
+CollabOS currently runs as a **single-instance stateful Node.js process**:
+- Active Yjs `Y.Doc` CRDT instances (`activeRooms`), active Socket.IO room/call maps, execution concurrency counters, and express rate-limit stores reside in local process memory.
+- Persistence (`rooms`, `room_member_state`, `room_bans`, `snapshots`, `exams`, `assignments`, `study_groups`) uses local SQLite with WAL mode and is flushed cleanly on `SIGTERM` / `SIGINT`.
+- Do **not** scale horizontally behind round-robin load balancing across multiple replicas without migrating rate-limit/socket state to Redis/pub-sub and replacing embedded SQLite with a shared database.

@@ -381,6 +381,12 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
       setKickedMessage(message || 'You have been removed from the room')
     })
 
+    sock.on('server-restarting', ({ message }) => {
+      window.dispatchEvent(new CustomEvent('toast', {
+        detail: { message: message || 'Server restarting, reconnecting...', type: 'info' },
+      }))
+    })
+
     sock.on('room-deleted', ({ message }) => {
       setRoomDeletedMessage(message || 'Room has been deleted by the host')
     })

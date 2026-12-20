@@ -3046,7 +3046,7 @@ app.delete('/api/groups/:groupId/problems/:problemId', requireAuth, (req, res) =
 })
 
 // ── Room cleanup cron (every hour) ──
-setInterval(() => {
+const roomCleanupInterval = setInterval(() => {
   try {
     const cleaned = cleanupExpiredRooms(30)
     if (cleaned > 0) console.log(`🧹 Cleaned up ${cleaned} expired rooms`)
@@ -3054,9 +3054,10 @@ setInterval(() => {
     console.error('Room cleanup failed:', err.message)
   }
 }, 60 * 60 * 1000)
+roomCleanupInterval.unref?.()
 
 // ── Auto-checkpoint (every 5 min for active rooms) ──
-setInterval(() => {
+const autoCheckpointInterval = setInterval(() => {
   for (const [roomId, room] of activeRooms) {
     if (Date.now() - room.lastActivity < 5 * 60 * 1000) {
       try {
@@ -3070,9 +3071,10 @@ setInterval(() => {
     }
   }
 }, 5 * 60 * 1000)
+autoCheckpointInterval.unref?.()
 
 // ── Exam auto-expiry checker (every 2s) ──
-setInterval(() => {
+const examExpiryInterval = setInterval(() => {
   const db = getDb()
   const activeExams = db.prepare(`SELECT room_id, duration_minutes, started_at, paused_remaining_ms FROM exams WHERE status = 'active'`).all()
   for (const ex of activeExams) {
@@ -3086,11 +3088,17 @@ setInterval(() => {
     }
   }
 }, 2000)
+examExpiryInterval.unref?.()
 
-// ── Graceful shutdown ──
-process.on('SIGINT', () => {
-  console.log('\n🛑 Shutting down...')
+// ── Graceful shutdown & process error safety ──
+let isShuttingDown = false
+
+function flushAllYjsSnapshots() {
   for (const [roomId, room] of activeRooms) {
+    if (room.saveTimer) {
+      clearTimeout(room.saveTimer)
+      room.saveTimer = null
+    }
     try {
       if (getRoom(roomId)) {
         const update = Y.encodeStateAsUpdate(room.ydoc)
@@ -3100,8 +3108,71 @@ process.on('SIGINT', () => {
       console.error(`Failed to save snapshot for ${roomId}:`, err.message)
     }
   }
-  closeDb()
-  process.exit(0)
+}
+
+async function gracefulShutdown(reason = 'SIGTERM', exitCode = 0) {
+  if (isShuttingDown) return
+  isShuttingDown = true
+  console.log(`\n🛑 Shutting down (${reason})...`)
+
+  const forceExitTimer = setTimeout(() => {
+    console.error('Forced exit after shutdown timeout')
+    try { closeDb() } catch {}
+    process.exit(exitCode || 1)
+  }, 9500)
+  forceExitTimer.unref?.()
+
+  clearInterval(roomCleanupInterval)
+  clearInterval(autoCheckpointInterval)
+  clearInterval(examExpiryInterval)
+
+  // Flush all Yjs room documents synchronously before closing DB
+  flushAllYjsSnapshots()
+
+  // Notify connected clients and wait briefly for message flush before disconnecting
+  try {
+    io.emit('server-restarting', { message: 'Server restarting, please reconnect shortly.' })
+    await new Promise((r) => setTimeout(r, 30))
+    io.disconnectSockets(true)
+    if (io._nsps) {
+      for (const nsp of io._nsps.values()) {
+        nsp.disconnectSockets(true)
+      }
+    }
+  } catch (err) {
+    console.error('Socket disconnect error during shutdown:', err.message)
+  }
+
+  // Stop accepting new connections and drain HTTP server
+  try {
+    await new Promise((resolve) => {
+      httpServer.close(() => resolve())
+      if (typeof httpServer.closeIdleConnections === 'function') {
+        httpServer.closeIdleConnections()
+      }
+      setTimeout(resolve, 1500)
+    })
+  } catch {}
+
+  try {
+    closeDb()
+  } catch (err) {
+    console.error('Failed closing database:', err.message)
+  }
+
+  clearTimeout(forceExitTimer)
+  process.exit(exitCode)
+}
+
+process.on('SIGINT', () => { gracefulShutdown('SIGINT', 0) })
+process.on('SIGTERM', () => { gracefulShutdown('SIGTERM', 0) })
+process.on('unhandledRejection', (err) => {
+  console.error('Unhandled Promise Rejection:', err)
+  gracefulShutdown('unhandledRejection', 1)
+})
+process.on('uncaughtException', (err) => {
+  console.error('Uncaught Exception:', err)
+  gracefulShutdown('uncaughtException', 1)
 })
 
 // ── Start ──

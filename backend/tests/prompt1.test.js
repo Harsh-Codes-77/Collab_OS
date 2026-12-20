@@ -1,10 +1,16 @@
 import { describe, it, after } from 'node:test'
 import assert from 'node:assert/strict'
 import os from 'node:os'
+import { spawnSync } from 'node:child_process'
 import { startTestServer, spawnExpectExit, connectSocket, createTempDbPath, cleanupDbFiles } from './helpers/testServer.js'
 
 const TEST_JWT_SECRET = 'super-secret-test-jwt-key-32-chars-minimum!'
 const TEST_ADMIN_PASS = 'AuditAdminPass!2026'
+
+function hasDockerDaemon() {
+  const res = spawnSync(process.env.DOCKER_BIN || 'docker', ['info'], { stdio: 'ignore', timeout: 3000 })
+  return res.status === 0
+}
 
 async function createPairingRoom(baseUrl, name, username) {
   const res = await fetch(`${baseUrl}/api/rooms`, {
@@ -42,7 +48,11 @@ describe('Prompt 1: Stop RCE, sandbox execution, rate limits, socket validation,
     assert.ok(!bodyText.includes('"stdout":"PWNED'), 'Unauthenticated execute must not run code')
   })
 
-  it('2. Executed user code runs in isolated Docker container (cannot read host /etc/passwd, DB_PATH, or server env)', async () => {
+  it('2. Executed user code runs in isolated Docker container (cannot read host /etc/passwd, DB_PATH, or server env)', async (t) => {
+    if (!hasDockerDaemon()) {
+      t.skip('Docker daemon unavailable (docker info failed); skipping container sandbox test')
+      return
+    }
     const srv = await startTestServer({
       JWT_SECRET: TEST_JWT_SECRET,
       ADMIN_PASSWORD: TEST_ADMIN_PASS,
@@ -153,7 +163,11 @@ describe('Prompt 1: Stop RCE, sandbox execution, rate limits, socket validation,
     assert.ok(!String(result.stdout || '').includes('SHELL_EXECUTED'), 'shell language must be rejected')
   })
 
-  it('4. Enforces global and per-user concurrent and per-minute execution limits', async () => {
+  it('4. Enforces global and per-user concurrent and per-minute execution limits', async (t) => {
+    if (!hasDockerDaemon()) {
+      t.skip('Docker daemon unavailable (docker info failed); skipping Docker execution rate limit test')
+      return
+    }
     const srv = await startTestServer({
       JWT_SECRET: TEST_JWT_SECRET,
       ADMIN_PASSWORD: TEST_ADMIN_PASS,
