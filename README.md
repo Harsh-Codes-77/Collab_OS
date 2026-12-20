@@ -106,9 +106,18 @@ cd frontend && npm run build
 
 ### Docker Build & Deploy
 
+A `docker-compose.yml` is included at the repository root configured with `restart: unless-stopped` and persistent `/data` storage (and no `/var/run/docker.sock` mount):
+
+```bash
+docker compose up -d --build
+```
+
+Or run the container directly with `--restart unless-stopped`:
+
 ```bash
 docker build -t collabos .
 docker run -d \
+  --restart unless-stopped \
   -p 5000:5000 \
   -v collabos_data:/data \
   -e NODE_ENV=production \

@@ -1,0 +1,23 @@
+services:
+  collabos:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    ports:
+      - "${PORT:-5000}:5000"
+    volumes:
+      - collabos_data:/data
+    environment:
+      NODE_ENV: production
+      PORT: ${PORT:-5000}
+      DB_PATH: /data/collabos.db
+      JWT_SECRET: ${JWT_SECRET}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:5173}
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      RUNNER_URL: ${RUNNER_URL:-}
+      RUNNER_SECRET: ${RUNNER_SECRET:-}
+
+volumes:
+  collabos_data:

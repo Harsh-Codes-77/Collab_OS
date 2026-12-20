@@ -8,6 +8,7 @@ import { YSocketIO } from 'y-socket.io/dist/server'
 import cors from 'cors'
 import { rateLimit, ipKeyGenerator } from 'express-rate-limit'
 import * as Y from 'yjs'
+import * as AwarenessProtocol from 'y-protocols/awareness'
 import bcrypt from 'bcrypt'
 import { v4 as uuidv4 } from 'uuid'
 import multer from 'multer'
@@ -228,8 +229,13 @@ try {
 }
 
 // ── Initialize DB & Seed Admin ──
-getDb()
-await ensureSeedUsers()
+try {
+  getDb()
+  await ensureSeedUsers()
+} catch (err) {
+  console.error('FATAL: Database initialization failed:', err?.message || err)
+  process.exit(1)
+}
 
 // ── Socket.IO ──
 const io = new Server(httpServer, {
@@ -701,7 +707,158 @@ function disconnectUserSockets(userId, message = 'Session revoked by administrat
 }
 
 // ── Yjs + Persistence ──
+const MAX_YJS_PACKET_BYTES = 1024 * 1024 // 1 MB
+const YJS_STRIKE_LIMIT = 5
+const YJS_STRIKE_WINDOW_MS = 60_000
+
+function toSafeYjsUint8Array(payload) {
+  if (Buffer.isBuffer(payload)) {
+    if (payload.byteLength === 0 || payload.byteLength > MAX_YJS_PACKET_BYTES) return null
+    return new Uint8Array(payload.buffer, payload.byteOffset, payload.byteLength)
+  }
+  if (payload instanceof Uint8Array) {
+    if (payload.byteLength === 0 || payload.byteLength > MAX_YJS_PACKET_BYTES) return null
+    return payload
+  }
+  if (payload instanceof ArrayBuffer) {
+    if (payload.byteLength === 0 || payload.byteLength > MAX_YJS_PACKET_BYTES) return null
+    return new Uint8Array(payload)
+  }
+  return null
+}
+
+function recordYjsStrike(socket, reason = 'Invalid Yjs payload') {
+  const now = Date.now()
+  let st = socket.data.yjsStrikes
+  if (!st || now > st.resetTime) {
+    st = { count: 0, resetTime: now + YJS_STRIKE_WINDOW_MS }
+    socket.data.yjsStrikes = st
+  }
+  st.count++
+  if (st.count >= YJS_STRIKE_LIMIT) {
+    console.warn(`⚠️ Disconnecting Yjs socket ${socket.id} [room=${socket.data.roomId || 'unknown'}] after ${st.count} strikes: ${reason}`)
+    try { socket.disconnect(true) } catch {}
+    return true
+  }
+  return false
+}
+
+function checkYjsSocketWriteAccess(socket) {
+  if (socket.data.isEmbed) {
+    return { ok: false, reason: 'Embeds are read-only' }
+  }
+  const roomId = socket.data.roomId
+  const userId = socket.data.userId
+  const roomUserMap = roomUsers.get(roomId)
+  let mainSock = null
+  if (roomUserMap) {
+    for (const [sid, u] of roomUserMap.entries()) {
+      if (u.userId === userId) {
+        mainSock = io.sockets.sockets.get(sid) || null
+        if (mainSock) break
+      }
+    }
+  }
+  if (!mainSock) return { ok: false, reason: 'Read-only access' }
+  return canAccessRoom(getIdentityFromSocket(socket), roomId, 'yjs:write', { socket: mainSock })
+}
+
 const ySocketIO = new YSocketIO(io)
+
+// Replace y-socket.io handlers BEFORE initialize() so malformed Yjs frames can never throw uncaught errors
+ySocketIO.initSyncListeners = (socket, doc) => {
+  socket.on('sync-step-1', (sv, ack) => {
+    const bytes = toSafeYjsUint8Array(sv)
+    if (!bytes) {
+      recordYjsStrike(socket, 'Malformed sync-step-1 payload')
+      return
+    }
+    try {
+      const update = Y.encodeStateAsUpdate(doc, bytes)
+      if (typeof ack === 'function') ack(update)
+    } catch (err) {
+      console.warn(`⚠️ Invalid sync-step-1 [room=${socket.data.roomId || 'unknown'}]:`, err?.message || err)
+      recordYjsStrike(socket, 'Invalid sync-step-1 state vector')
+    }
+  })
+
+  socket.on('sync-update', (upd) => {
+    const access = checkYjsSocketWriteAccess(socket)
+    if (!access.ok) return
+    const bytes = toSafeYjsUint8Array(upd)
+    if (!bytes) {
+      recordYjsStrike(socket, 'Malformed sync-update payload')
+      return
+    }
+    try {
+      Y.applyUpdate(doc, bytes, null)
+    } catch (err) {
+      console.warn(`⚠️ Corrupt Yjs sync-update [room=${socket.data.roomId || 'unknown'}]:`, err?.message || err)
+      recordYjsStrike(socket, 'Corrupt Yjs sync-update frame')
+    }
+  })
+
+  socket.on('sync-step-2', (upd) => {
+    const access = checkYjsSocketWriteAccess(socket)
+    if (!access.ok) return
+    const bytes = toSafeYjsUint8Array(upd)
+    if (!bytes) {
+      recordYjsStrike(socket, 'Malformed sync-step-2 payload')
+      return
+    }
+    try {
+      Y.applyUpdate(doc, bytes, null)
+    } catch (err) {
+      console.warn(`⚠️ Corrupt Yjs sync-step-2 [room=${socket.data.roomId || 'unknown'}]:`, err?.message || err)
+      recordYjsStrike(socket, 'Corrupt Yjs sync-step-2 frame')
+    }
+  })
+}
+
+ySocketIO.initAwarenessListeners = (socket, doc) => {
+  socket.on('awareness-update', (upd) => {
+    const access = checkYjsSocketWriteAccess(socket)
+    if (!access.ok) return
+    const bytes = toSafeYjsUint8Array(upd)
+    if (!bytes) {
+      recordYjsStrike(socket, 'Malformed awareness-update payload')
+      return
+    }
+    try {
+      AwarenessProtocol.applyAwarenessUpdate(doc.awareness, bytes, socket)
+    } catch (err) {
+      console.warn(`⚠️ Corrupt awareness-update [room=${socket.data.roomId || 'unknown'}]:`, err?.message || err)
+      recordYjsStrike(socket, 'Corrupt awareness-update frame')
+    }
+  })
+}
+
+ySocketIO.startSynchronization = (socket, doc) => {
+  try {
+    socket.emit('sync-step-1', Y.encodeStateVector(doc), (upd) => {
+      const access = checkYjsSocketWriteAccess(socket)
+      if (!access.ok) return
+      const bytes = toSafeYjsUint8Array(upd)
+      if (!bytes) {
+        recordYjsStrike(socket, 'Malformed initial sync reply')
+        return
+      }
+      try {
+        Y.applyUpdate(doc, bytes, socket)
+      } catch (err) {
+        console.warn(`⚠️ Corrupt initial sync reply [room=${socket.data.roomId || 'unknown'}]:`, err?.message || err)
+        recordYjsStrike(socket, 'Corrupt initial sync reply frame')
+      }
+    })
+    socket.emit(
+      'awareness-update',
+      AwarenessProtocol.encodeAwarenessUpdate(doc.awareness, Array.from(doc.awareness.getStates().keys()))
+    )
+  } catch (err) {
+    console.warn(`⚠️ Failed startSynchronization [room=${socket.data.roomId || 'unknown'}]:`, err?.message || err)
+  }
+}
+
 ySocketIO.initialize()
 
 // Secure the dynamic /yjs|{roomId} namespaces
@@ -764,39 +921,26 @@ if (ySocketIO.nsp) {
     }
   })
 
-  // Enforce server-side read-only on Yjs sync-update & drop awareness-update for read-only/embed sockets
+  // Validate Yjs binary packets BEFORE listeners run & enforce RO/embed rules
   ySocketIO.nsp.on('connection', (socket) => {
-    const checkYjsWriteAccess = () => {
-      if (socket.data.isEmbed) {
-        return { ok: false, reason: 'Embeds are read-only' }
-      }
-      const roomId = socket.data.roomId
-      const userId = socket.data.userId
-      const roomUserMap = roomUsers.get(roomId)
-      let mainSock = null
-      if (roomUserMap) {
-        for (const [sid, u] of roomUserMap.entries()) {
-          if (u.userId === userId) {
-            mainSock = io.sockets.sockets.get(sid) || null
-            if (mainSock) break
+    socket.use(([event, payload], next) => {
+      if (['sync-update', 'sync-step-1', 'sync-step-2', 'awareness-update'].includes(event)) {
+        const bytes = toSafeYjsUint8Array(payload)
+        if (!bytes) {
+          recordYjsStrike(socket, `Invalid ${event} payload`)
+          return
+        }
+        if (event === 'awareness-update') {
+          const access = checkYjsSocketWriteAccess(socket)
+          if (!access.ok) {
+            return // Silently drop awareness updates from read-only or embed sockets
           }
         }
-      }
-      if (!mainSock) return { ok: false, reason: 'Read-only access' }
-      return canAccessRoom(getIdentityFromSocket(socket), roomId, 'yjs:write', { socket: mainSock })
-    }
-
-    socket.use(([event], next) => {
-      if (event === 'awareness-update') {
-        const access = checkYjsWriteAccess()
-        if (!access.ok) {
-          return // Silently drop awareness updates from read-only or embed sockets
-        }
-      }
-      if (event === 'sync-update') {
-        const access = checkYjsWriteAccess()
-        if (!access.ok) {
-          return next(new Error(access.reason || 'Read-only access'))
+        if (event === 'sync-update' || event === 'sync-step-2') {
+          const access = checkYjsSocketWriteAccess(socket)
+          if (!access.ok) {
+            return next(new Error(access.reason || 'Read-only access'))
+          }
         }
       }
       return next()
@@ -3166,13 +3310,23 @@ async function gracefulShutdown(reason = 'SIGTERM', exitCode = 0) {
 
 process.on('SIGINT', () => { gracefulShutdown('SIGINT', 0) })
 process.on('SIGTERM', () => { gracefulShutdown('SIGTERM', 0) })
-process.on('unhandledRejection', (err) => {
-  console.error('Unhandled Promise Rejection:', err)
-  gracefulShutdown('unhandledRejection', 1)
+process.on('unhandledRejection', (reason) => {
+  const roomId = reason?.roomId ? ` [room=${reason.roomId}]` : ''
+  console.error(`Unhandled Promise Rejection${roomId}:`, reason)
 })
 process.on('uncaughtException', (err) => {
-  console.error('Uncaught Exception:', err)
-  gracefulShutdown('uncaughtException', 1)
+  const roomId = err?.roomId ? ` [room=${err.roomId}]` : ''
+  console.error(`Uncaught Exception${roomId}:`, err)
+  if (err?.code === 'EADDRINUSE' || err?.fatalStartup) {
+    gracefulShutdown('fatalStartup', 1)
+  }
+})
+
+httpServer.on('error', (err) => {
+  console.error('HTTP server error:', err?.message || err)
+  if (err?.code === 'EADDRINUSE') {
+    gracefulShutdown('EADDRINUSE', 1)
+  }
 })
 
 // ── Start ──
