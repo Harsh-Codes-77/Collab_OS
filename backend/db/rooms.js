@@ -10,8 +10,8 @@ export function upsertRoom(id, data = {}) {
   }
 
   const stmt = db.prepare(`
-    INSERT INTO rooms (id, name, password_hash, max_participants, default_language, host_session_id, owner_user_id, mode, public_embed, settings)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO rooms (id, name, password_hash, max_participants, default_language, host_session_id, owner_user_id, mode, public_embed, require_login, settings)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   stmt.run(
     id,
@@ -23,6 +23,7 @@ export function upsertRoom(id, data = {}) {
     data.owner_user_id || null,
     data.mode || 'pairing',
     data.public_embed ? 1 : 0,
+    data.require_login ? 1 : 0,
     JSON.stringify(data.settings || {})
   )
   return getRoom(id)
@@ -56,6 +57,7 @@ export function updateRoom(id, data) {
   if (data.owner_user_id !== undefined) { fields.push('owner_user_id = ?'); values.push(data.owner_user_id) }
   if (data.mode !== undefined) { fields.push('mode = ?'); values.push(data.mode) }
   if (data.public_embed !== undefined) { fields.push('public_embed = ?'); values.push(data.public_embed ? 1 : 0) }
+  if (data.require_login !== undefined) { fields.push('require_login = ?'); values.push(data.require_login ? 1 : 0) }
   if (data.settings !== undefined) { fields.push('settings = ?'); values.push(JSON.stringify(data.settings)) }
 
   if (fields.length === 0) return
@@ -171,32 +173,24 @@ export function claimRoomHost(roomId, ownerUserId, username) {
   tx()
 }
 
-export function addRoomBan(roomId, userId, bannedBy = null, ipUaHash = null) {
+export function addRoomBan(roomId, userId, bannedBy = null) {
   if (!roomId || !userId) return
   const db = getDb()
   db.prepare(`
-    INSERT INTO room_bans (room_id, user_id, banned_by, ip_ua_hash)
-    VALUES (?, ?, ?, ?)
+    INSERT INTO room_bans (room_id, user_id, banned_by)
+    VALUES (?, ?, ?)
     ON CONFLICT(room_id, user_id) DO UPDATE SET
-      banned_by = COALESCE(excluded.banned_by, room_bans.banned_by),
-      ip_ua_hash = COALESCE(excluded.ip_ua_hash, room_bans.ip_ua_hash)
-  `).run(roomId, userId, bannedBy, ipUaHash || null)
+      banned_by = COALESCE(excluded.banned_by, room_bans.banned_by)
+  `).run(roomId, userId, bannedBy)
 }
 
-export function isUserBanned(roomId, userId, guestIpUaHash = null) {
-  if (!roomId) return false
+export function isUserBanned(roomId, userId) {
+  if (!roomId || !userId) return false
   const db = getDb()
-  if (userId) {
-    const row = db.prepare('SELECT 1 FROM room_bans WHERE room_id = ? AND user_id = ? LIMIT 1').get(roomId, userId)
-    if (row) return true
-    const kicked = db.prepare('SELECT is_kicked FROM room_member_state WHERE room_id = ? AND user_id = ? LIMIT 1').get(roomId, userId)
-    if (kicked?.is_kicked) return true
-  }
-  if (guestIpUaHash) {
-    const row = db.prepare('SELECT 1 FROM room_bans WHERE room_id = ? AND ip_ua_hash = ? LIMIT 1').get(roomId, guestIpUaHash)
-    if (row) return true
-  }
-  return false
+  const row = db.prepare('SELECT 1 FROM room_bans WHERE room_id = ? AND user_id = ? LIMIT 1').get(roomId, userId)
+  if (row) return true
+  const kicked = db.prepare('SELECT is_kicked FROM room_member_state WHERE room_id = ? AND user_id = ? LIMIT 1').get(roomId, userId)
+  return !!kicked?.is_kicked
 }
 
 export function getRoomMemberState(roomId, userId) {

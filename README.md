@@ -72,8 +72,10 @@ Copy `.env.example` to `backend/.env` before running:
 | `ADMIN_EMAIL` | Optional email for initial seeded Admin (default `admin@collabos.local`) |
 | `ALLOWED_ORIGINS` | Comma-separated origin allowlist for HTTP CORS and Socket.IO |
 | `TRUST_PROXY` | Proxy hop count passed to Express `trust proxy` for rate limiting (default `0`) |
-| `RUNNER_URL` | Optional URL of isolated `backend/runner/server.js` sandbox host |
+| `RUNNER_URL` | Optional URL of isolated `backend/runner/server.js` sandbox host (`http://` allowed only for localhost/private IPs; otherwise `https://` required) |
 | `RUNNER_SECRET` | Shared Bearer secret for authenticating requests to `RUNNER_URL` |
+| `RUNNER_HOST` / `RUNNER_MAX_CONCURRENT` / `RUNNER_REQUIRE_HEALTH_AUTH` | Runner bind host (default `127.0.0.1`), parallel execution cap (default `4`), and optional `/health` auth (`1`) |
+| `RATE_LIMIT_API_MAX` / `RATE_LIMIT_LOGIN_IP_MAX` | General per-user API limit (default `600/min`, warns if `<100`) and per-IP login spray limit (default `50/15m`) |
 | `EXEC_IMAGE_NODE` / `EXEC_IMAGE_PYTHON` / `EXEC_IMAGE_CPP` | Override Docker sandbox images |
 | `EXEC_MEMORY_LIMIT` / `EXEC_CPU_LIMIT` / `EXEC_PIDS_LIMIT` | Per-container resource caps (defaults `128m`, `0.5`, `64`) |
 | `VITE_BACKEND_URL` | Frontend build-time API origin (in `frontend/.env`) |

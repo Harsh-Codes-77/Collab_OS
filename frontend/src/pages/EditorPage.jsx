@@ -845,6 +845,15 @@ function EditorLayout() {
         {/* Editor + Console */}
         <div className="flex-1 flex flex-col min-w-0 h-full" style={{ background: 'var(--color-bg)' }}>
           <TabBar onToggleSidebar={() => setSidebarOpen(p => !p)} />
+          {isHost && !room.executionAvailable && (
+            <div
+              role="status"
+              className="px-3 py-1.5 text-xs flex items-center justify-between gap-2 shrink-0"
+              style={{ background: 'rgba(240, 195, 90, 0.12)', borderBottom: '1px solid rgba(240, 195, 90, 0.35)', color: '#f0c35a' }}
+            >
+              <span>Code execution is currently unavailable — Docker or the remote runner is offline. Code runs and auto-graded tests cannot execute until restored.</span>
+            </div>
+          )}
           <div className="flex-1 min-h-0 flex flex-col relative">
             <div className="flex-1 min-h-0 flex flex-col w-full">
               <Suspense fallback={<div className="flex-1 flex items-center justify-center text-xs" style={{ color: 'var(--color-text-3)' }}>Loading editor...</div>}>

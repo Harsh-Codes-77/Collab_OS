@@ -367,6 +367,7 @@ function runMigrations(db) {
   // Safe migrations for existing collabos.db files
   addColumnIfMissing(db, 'rooms', 'mode', "TEXT DEFAULT 'pairing'")
   addColumnIfMissing(db, 'rooms', 'public_embed', 'INTEGER DEFAULT 0')
+  addColumnIfMissing(db, 'rooms', 'require_login', 'INTEGER DEFAULT 0')
   addColumnIfMissing(db, 'rooms', 'owner_user_id', 'TEXT')
   addColumnIfMissing(db, 'rooms', 'deleted_at', 'DATETIME')
   addColumnIfMissing(db, 'room_participants', 'session_token', 'TEXT')

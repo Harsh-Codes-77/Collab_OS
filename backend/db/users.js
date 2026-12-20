@@ -10,7 +10,41 @@ const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '2h'
 
 let runtimeJwtSecret = null
 
+function isPrivateOrLocalHost(hostname) {
+  const h = String(hostname || '').replace(/^\[|\]$/g, '').toLowerCase()
+  if (!h) return false
+  if (h === 'localhost' || h === '::1') return true
+  const ipv4 = h.startsWith('::ffff:') ? h.slice(7) : h
+  const m = ipv4.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (m) {
+    const [a, b, c, d] = m.slice(1).map(Number)
+    if ([a, b, c, d].some((n) => n < 0 || n > 255)) return false
+    if (a === 127 || a === 10) return true
+    if (a === 172 && b >= 16 && b <= 31) return true
+    if (a === 192 && b === 168) return true
+    if (a === 169 && b === 254) return true
+    return false
+  }
+  if (h.includes(':') && (h.startsWith('fc') || h.startsWith('fd') || h.startsWith('fe80:'))) {
+    return true
+  }
+  return false
+}
+
 export function validateProductionConfig() {
+  const runnerUrl = (process.env.RUNNER_URL || '').trim()
+  if (runnerUrl) {
+    let parsed
+    try {
+      parsed = new URL(runnerUrl)
+    } catch {
+      throw new Error('FATAL: RUNNER_URL is not a valid URL.')
+    }
+    if (parsed.protocol === 'http:' && !isPrivateOrLocalHost(parsed.hostname)) {
+      throw new Error('FATAL: Insecure RUNNER_URL: http:// is only allowed for localhost or private IPs. Use https:// otherwise.')
+    }
+  }
+
   if (process.env.NODE_ENV === 'production') {
     const jwtSecret = process.env.JWT_SECRET
     const adminPassword = process.env.ADMIN_PASSWORD

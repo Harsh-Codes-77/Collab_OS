@@ -225,14 +225,36 @@ describe('Round 2 Prompt B: Room lifecycle, soft-delete, guest IP+UA bans, metad
     profSock.disconnect()
     g1Sock.disconnect()
 
-    // Restart server to confirm DB persistence of guest IP+UA ban
+    // Restart server to confirm DB persistence of guest:uuid ban
     await srv.stop()
     srv = await startTestServer({ DB_PATH: dbPath, JWT_SECRET: TEST_JWT_SECRET, ADMIN_PASSWORD: TEST_ADMIN_PASS })
 
+    // Banned guest tries to re-mint a token with a new username using its existing guest cookie -> keeps same guest:uuid and stays banned
+    const g1Renamed = await fetch(`${srv.baseUrl}/api/auth/guest`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: g1Cookies.headerString,
+        'User-Agent': 'SameBrowserUA/1.0',
+      },
+      body: JSON.stringify({ username: 'TrollGuestRenamed' }),
+    })
+    const g1RenamedCookies = extractCookies(g1Renamed)
+    const g1RenamedSock = await connectSocket(srv.baseUrl, {
+      auth: { guestToken: g1RenamedCookies.jar.collabos_guest },
+      extraHeaders: { 'User-Agent': 'SameBrowserUA/1.0' },
+    })
+    t.after(() => g1RenamedSock.disconnect())
+
+    const kickedRejoin = waitEvent(g1RenamedSock, 'kicked', 1500)
+    g1RenamedSock.emit('join-room', { roomId })
+    assert.ok(await kickedRejoin, 'Banned guest rejoining with same guest cookie & new username must remain kicked across restart')
+
+    // Innocent separate guest on same IP+UA gets a distinct guest:uuid and must NOT suffer collateral ban
     const g2 = await fetch(`${srv.baseUrl}/api/auth/guest`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'User-Agent': 'SameBrowserUA/1.0' },
-      body: JSON.stringify({ username: 'TrollGuestTwo' }),
+      body: JSON.stringify({ username: 'InnocentGuestTwo' }),
     })
     const g2Cookies = extractCookies(g2)
     const g2Sock = await connectSocket(srv.baseUrl, {
@@ -240,10 +262,10 @@ describe('Round 2 Prompt B: Room lifecycle, soft-delete, guest IP+UA bans, metad
       extraHeaders: { 'User-Agent': 'SameBrowserUA/1.0' },
     })
     t.after(() => g2Sock.disconnect())
-
-    const kickedRejoin = waitEvent(g2Sock, 'kicked', 1500)
+    const joinedG2 = waitEvent(g2Sock, 'room-joined', 1500)
     g2Sock.emit('join-room', { roomId })
-    assert.ok(await kickedRejoin, 'Banned guest rejoining with brand new guest token & same IP+UA must be kicked')
+    const g2JoinedPayload = await joinedG2
+    assert.equal(g2JoinedPayload?.roomId, roomId, 'Separate guest sharing IP+UA must not be collateral-banned')
 
     // Registered student with the same UA stays allowed
     const stuSock = await connectSocket(srv.baseUrl, {
@@ -253,7 +275,7 @@ describe('Round 2 Prompt B: Room lifecycle, soft-delete, guest IP+UA bans, metad
     const joinedStu = waitEvent(stuSock, 'room-joined', 1500)
     stuSock.emit('join-room', { roomId })
     const stuJoinedPayload = await joinedStu
-    assert.equal(stuJoinedPayload?.roomId, roomId, 'Registered user must not be blocked by guest IP+UA ban')
+    assert.equal(stuJoinedPayload?.roomId, roomId, 'Registered user must stay allowed')
   })
 
   it('B.4 & B.5: GET /api/rooms/:id returns only { exists, hasPassword } to non-members, and join-room sanitizes color', async (t) => {

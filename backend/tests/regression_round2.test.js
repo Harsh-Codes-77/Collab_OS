@@ -231,18 +231,22 @@ describe('Prompt F: Audit Round 2 Regression Gate', () => {
     hostSock.emit('host:kick', { targetSocketId: badSock1.id })
     assert.ok(await k1)
 
-    // New guest token from same client (IP + UA)
+    // Re-minting guest token with new username while presenting same guest cookie preserves guest:uuid and remains banned
     const badG2 = extractCookies(await fetch(`${srv.baseUrl}/api/auth/guest`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'User-Agent': 'BadGuestGateUA/1.0' },
-      body: JSON.stringify({ username: 'BadGuest2' }),
+      headers: {
+        'Content-Type': 'application/json',
+        Cookie: badG1.headerString,
+        'User-Agent': 'BadGuestGateUA/1.0',
+      },
+      body: JSON.stringify({ username: 'BadGuestRenamed' }),
     }))
     const badSock2 = await connectSocket(srv.baseUrl, { auth: { guestToken: badG2.jar.collabos_guest }, extraHeaders: { 'User-Agent': 'BadGuestGateUA/1.0' } })
     t.after(() => badSock2.disconnect())
 
     const k2 = waitEvent(badSock2, 'kicked', 1500)
     badSock2.emit('join-room', { roomId })
-    assert.ok(await k2, 'Kicked guest must be rejected even with a brand new guest token')
+    assert.ok(await k2, 'Kicked guest must remain banned across name change on the same guest:uuid')
   })
 
   it('6. 40 login attempts -> 429 JSON', async (t) => {

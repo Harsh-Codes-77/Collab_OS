@@ -4,7 +4,11 @@ import crypto from 'crypto'
 import { executeCode, runTestCases, checkLocalDockerAvailable } from '../execution.js'
 
 const PORT = parseInt(process.env.RUNNER_PORT || '5050', 10)
+const HOST = process.env.RUNNER_HOST || '127.0.0.1'
 const SECRET = process.env.RUNNER_SECRET || ''
+const REQUIRE_HEALTH_AUTH = ['1', 'true'].includes(String(process.env.RUNNER_REQUIRE_HEALTH_AUTH || '').toLowerCase())
+const MAX_CONCURRENT = Math.max(1, parseInt(process.env.RUNNER_MAX_CONCURRENT || '4', 10) || 4)
+let activeRuns = 0
 
 if (!SECRET || SECRET.length < 16) {
   console.error('FATAL: RUNNER_SECRET must be set (at least 16 chars) on the runner host.')
@@ -44,20 +48,34 @@ function readJsonBody(req, maxBytes = 1024 * 1024) {
 }
 
 const server = http.createServer(async (req, res) => {
+  const auth = req.headers.authorization || ''
+  const isAuthorized = safeEqual(auth, `Bearer ${SECRET}`)
+
   if (req.method === 'GET' && req.url === '/health') {
+    if (REQUIRE_HEALTH_AUTH && !isAuthorized) {
+      res.writeHead(401, { 'Content-Type': 'application/json' })
+      res.end(JSON.stringify({ error: 'Unauthorized runner request' }))
+      return
+    }
     const dockerOk = await checkLocalDockerAvailable()
     res.writeHead(200, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ ok: dockerOk, executionAvailable: dockerOk }))
     return
   }
 
-  const auth = req.headers.authorization || ''
-  if (!safeEqual(auth, `Bearer ${SECRET}`)) {
+  if (!isAuthorized) {
     res.writeHead(401, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ error: 'Unauthorized runner request' }))
     return
   }
 
+  if (activeRuns >= MAX_CONCURRENT) {
+    res.writeHead(429, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: 'Runner capacity reached, please retry shortly' }))
+    return
+  }
+
+  activeRuns++
   try {
     if (req.method === 'POST' && req.url === '/execute') {
       const body = await readJsonBody(req)
@@ -89,9 +107,11 @@ const server = http.createServer(async (req, res) => {
   } catch (err) {
     res.writeHead(400, { 'Content-Type': 'application/json' })
     res.end(JSON.stringify({ error: err.message }))
+  } finally {
+    activeRuns = Math.max(0, activeRuns - 1)
   }
 })
 
-server.listen(PORT, '0.0.0.0', () => {
-  console.log(`CollabOS isolated runner listening on port ${PORT}`)
+server.listen(PORT, HOST, () => {
+  console.log(`CollabOS isolated runner listening on ${HOST}:${PORT} (maxConcurrent=${MAX_CONCURRENT})`)
 })

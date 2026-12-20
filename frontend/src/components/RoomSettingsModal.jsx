@@ -5,6 +5,7 @@ import { X, Settings, Trash2, Copy } from 'lucide-react'
 export default function RoomSettingsModal({ isOpen, onClose }) {
   const {
     isHost, roomMode, setRoomMode, publicEmbedEnabled, setPublicEmbedEnabled,
+    requireLogin, setRequireLogin,
     roomId, fontSize, setFontSize, mainSocket
   } = useRoom()
   const { addToast } = useToast()
@@ -26,7 +27,7 @@ export default function RoomSettingsModal({ isOpen, onClose }) {
             <Settings size={14} style={{ color: 'var(--color-accent)' }} />
             <span style={{ fontSize: '14px', fontWeight: 600, color: 'var(--color-text)' }}>Room Settings</span>
           </div>
-          <button onClick={onClose} className="p-1 rounded transition-colors hover:bg-white/10 cursor-pointer bg-transparent border-none" style={{ color: 'var(--color-text-3)' }}>
+          <button aria-label="Close room settings" onClick={onClose} className="p-1 rounded transition-colors hover:bg-white/10 cursor-pointer bg-transparent border-none" style={{ color: 'var(--color-text-3)' }}>
             <X size={14} />
           </button>
         </div>
@@ -87,6 +88,27 @@ export default function RoomSettingsModal({ isOpen, onClose }) {
           <div className="space-y-3 pt-2" style={{ borderTop: '1px solid var(--color-border)' }}>
             <div className="flex items-center justify-between">
               <div>
+                <label htmlFor="settings-require-login" className="eyebrow block" style={{ fontSize: '11px', color: 'var(--color-text)' }}>Require Login</label>
+                <p style={{ fontSize: '12px', color: 'var(--color-text-3)' }}>Require a signed-in account to join (blocks guests).</p>
+              </div>
+              {isHost ? (
+                <button
+                  id="settings-require-login"
+                  type="button"
+                  aria-label="Require Login"
+                  onClick={() => setRequireLogin(!requireLogin)}
+                  className="w-10 h-5 rounded-full relative cursor-pointer transition-colors"
+                  style={{ background: requireLogin ? 'var(--color-accent)' : 'var(--color-surface)', border: `1px solid ${requireLogin ? 'var(--color-accent-border)' : 'var(--color-border)'}` }}
+                >
+                  <div className="absolute top-[2px] left-[2px] w-3.5 h-3.5 rounded-full bg-white transition-transform" style={{ transform: `translateX(${requireLogin ? '18px' : '0'})` }} />
+                </button>
+              ) : (
+                <div className="text-xs" style={{ color: 'var(--color-text-3)' }}>{requireLogin ? 'Enabled' : 'Disabled'}</div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between">
+              <div>
                 <label htmlFor="settings-public-embed" className="eyebrow block" style={{ fontSize: '11px', color: 'var(--color-text)' }}>Public Embed</label>
                 <p style={{ fontSize: '12px', color: 'var(--color-text-3)' }}>Allow read-only iframe embedding of this room.</p>
               </div>
@@ -94,6 +116,7 @@ export default function RoomSettingsModal({ isOpen, onClose }) {
                 <button
                   id="settings-public-embed"
                   type="button"
+                  aria-label="Public Embed"
                   onClick={() => setPublicEmbedEnabled(!publicEmbedEnabled)}
                   className="w-10 h-5 rounded-full relative cursor-pointer transition-colors"
                   style={{ background: publicEmbedEnabled ? 'var(--color-accent)' : 'var(--color-surface)', border: `1px solid ${publicEmbedEnabled ? 'var(--color-accent-border)' : 'var(--color-border)'}` }}

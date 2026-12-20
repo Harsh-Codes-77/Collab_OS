@@ -64,6 +64,10 @@ export const SOCKET_SCHEMAS = {
     enabled: z.boolean(),
   }),
 
+  'host:set-require-login': z.object({
+    enabled: z.boolean(),
+  }),
+
   'host:delete-room': emptyOrObj,
 
   'spotlight:request': z.object({
