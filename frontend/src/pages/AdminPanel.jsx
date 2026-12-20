@@ -361,7 +361,7 @@ export default function AdminPanel() {
             <p className="text-xs" style={{ color: 'var(--color-text-3)' }}>
               Modifying {overrideTarget.targetType} mark for <strong>{overrideTarget.student_username}</strong> ({overrideTarget.item_title}). Recorded in permanent audit log.
             </p>
-            <input type="number" min={0} max={overrideTarget.max_score} required value={overrideScore} onChange={e => setOverrideScore(e.target.value)} className="w-full px-3 py-2 rounded outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
+            <input type="number" step="0.01" min={0} max={overrideTarget.max_score} required value={overrideScore} onChange={e => setOverrideScore(e.target.value)} className="w-full px-3 py-2 rounded outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
             <textarea rows={3} required value={overrideReason} onChange={e => setOverrideReason(e.target.value)} placeholder="Mandatory audit reason..." className="w-full px-3 py-2 rounded outline-none text-xs resize-y" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
             <div className="flex justify-end gap-2">
               <button type="button" onClick={() => setOverrideTarget(null)} className="px-3 py-1.5 rounded text-xs cursor-pointer bg-transparent" style={{ border: '1px solid var(--color-border)', color: 'var(--color-text-3)' }}>Cancel</button>

@@ -192,9 +192,13 @@ export default function StudentPanel() {
                     <div key={m.id} className="p-2.5 rounded flex items-center justify-between" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
                       <div>
                         <div className="text-xs font-medium">{m.item_title} <span className="pill" style={{ fontSize: '9px' }}>EXAM</span></div>
-                        <div className="text-[10px]" style={{ color: 'var(--color-text-3)' }}>Room: {m.room_id} · {m.passed_tests}/{m.total_tests} tests</div>
+                        <div className="text-[10px]" style={{ color: 'var(--color-text-3)' }}>
+                          Room: {m.room_id} · {m.resultsPending || m.score == null ? 'Pending release' : `${m.passed_tests}/${m.total_tests} tests`}
+                        </div>
                       </div>
-                      <span className="pill pill--success font-mono">{m.score}/{m.max_score}</span>
+                      <span className="pill pill--success font-mono">
+                        {m.resultsPending || m.score == null ? `--/${m.max_score}` : `${m.score}/${m.max_score}`}
+                      </span>
                     </div>
                   ))}
                   {data.assignmentMarks.map(m => (

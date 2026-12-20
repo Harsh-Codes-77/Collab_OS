@@ -25,7 +25,8 @@ import { getInterviewState, updateInterviewEvaluation, setInterviewPrompt, updat
 import {
   getExamState, isExamOpenForSubmission, configureExam, setExamLifecycle, upsertExamQuestion,
   deleteExamQuestion, getRawExamQuestion, saveExamDraft, getExamDraft, saveExamSubmission,
-  logProctorEvent, getExamDashboardData, gradeExamSubmissionManual, exportExamCsv
+  logProctorEvent, getExamDashboardData, gradeExamSubmissionManual, exportExamCsv,
+  getEffectiveAttemptLimit, getQuestionAttemptCount
 } from './db/exam.js'
 import {
   listAssignments, upsertAssignment, deleteAssignment,
@@ -1633,16 +1634,24 @@ io.on('connection', (socket) => {
   safeOn(socket, 'exam:configure', (payload) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket) || socket.data.userRole === 'student') return
-    configureExam(roomId, payload || {})
-    broadcastExamState(roomId)
+    try {
+      configureExam(roomId, payload || {})
+      broadcastExamState(roomId)
+    } catch (err) {
+      socket.emit('room-error', { message: err.message })
+    }
   })
 
   safeOn(socket, 'exam:upsert-question', (question) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket) || socket.data.userRole === 'student') return
-    const q = { ...question, id: question.id || uuidv4() }
-    upsertExamQuestion(roomId, q)
-    broadcastExamState(roomId)
+    try {
+      const q = { ...question, id: question.id || uuidv4() }
+      upsertExamQuestion(roomId, q)
+      broadcastExamState(roomId)
+    } catch (err) {
+      socket.emit('room-error', { message: err.message })
+    }
   })
 
   safeOn(socket, 'exam:delete-question', ({ questionId }) => {
@@ -1703,6 +1712,18 @@ io.on('connection', (socket) => {
   safeOn(socket, 'exam:save-draft', ({ questionId, code, language }) => {
     const roomId = socket.data.roomId
     if (!roomId || !questionId || !socket.data.userId) return
+    const isHost = isSocketHost(socket)
+    if (!isHost) {
+      const openCheck = isExamOpenForSubmission(roomId)
+      if (!openCheck.open) {
+        if (openCheck.exam.status === 'active' && openCheck.remainingMs <= 0) {
+          setExamLifecycle(roomId, 'end')
+          broadcastExamState(roomId)
+        }
+        socket.emit('room-error', { message: openCheck.reason })
+        return
+      }
+    }
     saveExamDraft({
       roomId,
       questionId,
@@ -1749,6 +1770,18 @@ io.on('connection', (socket) => {
     const rawQ = getRawExamQuestion(roomId, questionId)
     if (!rawQ) return
 
+    if (!isHost) {
+      const attemptLimit = getEffectiveAttemptLimit(
+        examState.exam?.attemptLimit != null ? { attempt_limit: examState.exam.attemptLimit } : null,
+        rawQ.type
+      )
+      const currentAttempts = getQuestionAttemptCount(roomId, questionId, userId)
+      if (currentAttempts >= attemptLimit) {
+        socket.emit('room-error', { message: `Maximum attempts (${attemptLimit}) reached for this question` })
+        return
+      }
+    }
+
     let score = 0
     let passedTests = 0
     let totalTests = 0
@@ -1778,7 +1811,7 @@ io.on('connection', (socket) => {
           })
           passedTests = evalRes.passed
           testResults = evalRes.results
-          score = Math.round((passedTests / totalTests) * rawQ.points)
+          score = Math.round(((passedTests / totalTests) * rawQ.points) * 100) / 100
         } finally {
           slot.release()
         }
@@ -1805,8 +1838,8 @@ io.on('connection', (socket) => {
 
     const updated = getExamState(roomId, userId, isHost)
     socket.emit('exam:state', updated)
-    const hideMcqResult = !isHost && rawQ.type === 'mcq' && !examState.exam.resultsReleased
-    if (hideMcqResult) {
+    const hideResult = !isHost && !examState.exam.resultsReleased && (rawQ.type === 'mcq' || testResults.some(tr => tr?.isHidden))
+    if (hideResult) {
       socket.emit('exam:submitted', {
         questionId,
         attemptNumber,

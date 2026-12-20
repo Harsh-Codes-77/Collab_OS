@@ -182,8 +182,10 @@ export const SOCKET_SCHEMAS = {
     title: z.string().max(300).optional(),
     durationMinutes: z.number().int().min(1).max(600).optional(),
     proctoringEnabled: z.boolean().optional(),
+    strictProctoring: z.boolean().optional(),
     resultsReleased: z.boolean().optional(),
     shuffleQuestions: z.boolean().optional(),
+    attemptLimit: z.union([z.number().int().min(1).max(50), z.null()]).optional(),
   }).passthrough(),
 
   'exam:upsert-question': z.object({

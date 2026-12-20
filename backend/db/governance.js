@@ -1,5 +1,6 @@
 import { v4 as uuidv4 } from 'uuid'
 import { getDb } from './index.js'
+import { clampDecimalScore, formatStudentExamSubmission } from './exam.js'
 
 export function createGradeChangeRequest({ roomId, targetType, submissionId, requestedScore, reason, requestedBy }) {
   const db = getDb()
@@ -24,7 +25,7 @@ export function createGradeChangeRequest({ roomId, targetType, submissionId, req
     maxScore = sub.max_points ?? 100
   }
 
-  const safeRequested = Math.max(0, Math.min(maxScore, parseInt(requestedScore, 10) || 0))
+  const safeRequested = clampDecimalScore(requestedScore, maxScore)
   const id = uuidv4()
   db.prepare(`
     INSERT INTO grade_change_requests (id, room_id, target_type, submission_id, student_username, current_score, requested_score, max_score, reason, requested_by)
@@ -49,7 +50,7 @@ export function overrideGradeAsAdmin({ roomId, targetType, submissionId, newScor
       studentUsername = sub.username
       oldScore = sub.score ?? 0
       maxScore = sub.max_score ?? 100
-      const clamped = Math.max(0, Math.min(maxScore, parseInt(newScore, 10) || 0))
+      const clamped = clampDecimalScore(newScore, maxScore)
       db.prepare('UPDATE exam_submissions SET score = ?, is_admin_override = 1 WHERE id = ?').run(clamped, submissionId)
       logAudit(db, { roomId, targetType, submissionId, studentUsername, oldScore, newScore: clamped, actorUsername: adminUsername, actorRole: 'admin', reason })
       return clamped
@@ -59,7 +60,7 @@ export function overrideGradeAsAdmin({ roomId, targetType, submissionId, newScor
       studentUsername = sub.username
       oldScore = sub.score ?? 0
       maxScore = sub.max_points ?? 100
-      const clamped = Math.max(0, Math.min(maxScore, parseInt(newScore, 10) || 0))
+      const clamped = clampDecimalScore(newScore, maxScore)
       db.prepare(`UPDATE assignment_submissions SET score = ?, status = 'graded', graded_by = ?, graded_at = CURRENT_TIMESTAMP WHERE id = ?`).run(clamped, `${adminUsername} (Admin Override)`, submissionId)
       logAudit(db, { roomId, targetType, submissionId, studentUsername, oldScore, newScore: clamped, actorUsername: adminUsername, actorRole: 'admin', reason })
       return clamped
@@ -230,9 +231,10 @@ export function getStudentDashboardOverview(userId) {
     ORDER BY rp.last_joined DESC
   `).all(userId)
 
-  const examMarks = db.prepare(`
-    SELECT s.id, s.room_id, s.score, s.max_score, s.passed_tests, s.total_tests,
-           q.title as item_title, q.type as item_type, e.title as exam_title,
+  const rawExamMarks = db.prepare(`
+    SELECT s.id, s.room_id, s.question_id, s.score, s.max_score, s.passed_tests, s.total_tests, s.test_results,
+           s.attempt_number, q.title as item_title, q.type as item_type, e.title as exam_title,
+           COALESCE(e.results_released, 0) as results_released,
            strftime('%Y-%m-%dT%H:%M:%SZ', s.submitted_at) as submitted_at
     FROM exam_submissions s
     JOIN exam_questions q ON s.question_id = q.id
@@ -240,6 +242,30 @@ export function getStudentDashboardOverview(userId) {
     WHERE s.user_id = ?
     ORDER BY s.submitted_at DESC
   `).all(userId)
+
+  const examMarks = rawExamMarks.map((row) => {
+    const formatted = formatStudentExamSubmission(row, {
+      questionType: row.item_type,
+      resultsReleased: !!row.results_released,
+      isHost: false,
+    })
+    return {
+      id: formatted.id,
+      room_id: formatted.room_id,
+      question_id: formatted.question_id,
+      score: formatted.score,
+      max_score: formatted.max_score,
+      passed_tests: formatted.passed_tests,
+      total_tests: formatted.total_tests,
+      resultsPending: formatted.resultsPending,
+      testResults: formatted.testResults,
+      attempt_number: formatted.attempt_number,
+      item_title: row.item_title,
+      item_type: row.item_type,
+      exam_title: row.exam_title,
+      submitted_at: formatted.submitted_at,
+    }
+  })
 
   const assignmentMarks = db.prepare(`
     SELECT s.id, s.room_id, s.score, s.max_points as max_score, s.status, s.feedback,

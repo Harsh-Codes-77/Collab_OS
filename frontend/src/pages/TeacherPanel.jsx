@@ -279,7 +279,7 @@ export default function TeacherPanel() {
             </p>
             <div className="space-y-1">
               <label htmlFor="teacher-proposed-score" className="eyebrow" style={{ fontSize: '10px' }}>Proposed Score (max {reqTarget.max_score})</label>
-              <input id="teacher-proposed-score" type="number" min={0} max={reqTarget.max_score} required value={reqScore} onChange={e => setReqScore(e.target.value)} className="w-full px-3 py-2 rounded outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
+              <input id="teacher-proposed-score" type="number" step="0.01" min={0} max={reqTarget.max_score} required value={reqScore} onChange={e => setReqScore(e.target.value)} className="w-full px-3 py-2 rounded outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
             </div>
             <div className="space-y-1">
               <label htmlFor="teacher-grade-reason" className="eyebrow" style={{ fontSize: '10px' }}>Justification Reason</label>

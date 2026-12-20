@@ -1,6 +1,64 @@
 import { getDb } from './index.js'
 import { v4 as uuidv4 } from 'uuid'
 
+export function clampDecimalScore(rawScore, maxScore = 100) {
+  const n = Number(rawScore)
+  const max = Number(maxScore) || 100
+  if (!Number.isFinite(n)) return 0
+  const clamped = Math.max(0, Math.min(max, n))
+  return Math.round(clamped * 100) / 100
+}
+
+export function getEffectiveAttemptLimit(exam, questionType = 'coding') {
+  if (exam?.attempt_limit != null && Number.isInteger(exam.attempt_limit) && exam.attempt_limit >= 1) {
+    return exam.attempt_limit
+  }
+  return questionType === 'mcq' ? 1 : 3
+}
+
+export function getQuestionAttemptCount(roomId, questionId, userId) {
+  const db = getDb()
+  return db.prepare(`
+    SELECT COUNT(*) as c FROM exam_submissions
+    WHERE room_id = ? AND question_id = ? AND user_id = ?
+  `).get(roomId, questionId, userId)?.c || 0
+}
+
+export function formatStudentExamSubmission(submissionRow, { questionType = 'coding', resultsReleased = false, isHost = false } = {}) {
+  const rawResults = Array.isArray(submissionRow.testResults)
+    ? submissionRow.testResults
+    : safeParseJson(submissionRow.test_results, [])
+  const hasHidden = rawResults.some(tr => tr?.isHidden)
+  const hidePending = !isHost && !resultsReleased && (questionType === 'mcq' || hasHidden)
+
+  if (hidePending) {
+    return {
+      ...submissionRow,
+      score: null,
+      passed_tests: null,
+      total_tests: null,
+      resultsPending: true,
+      testResults: questionType === 'mcq'
+        ? []
+        : rawResults.map(tr =>
+            tr?.isHidden
+              ? { id: tr.id, passed: null, isHidden: true, input: '[Hidden]', expectedOutput: '[Hidden]', actualOutput: '[Pending]', stderr: '', executionTime: 0 }
+              : tr
+          ),
+    }
+  }
+
+  return {
+    ...submissionRow,
+    resultsPending: false,
+    testResults: rawResults.map(tr =>
+      (!isHost && tr?.isHidden)
+        ? { id: tr.id, passed: !!tr.passed, isHidden: true, input: '[Hidden]', expectedOutput: '[Hidden]', actualOutput: tr.passed ? '[Passed]' : '[Mismatch]', stderr: tr.stderr ? 'Runtime error' : '', executionTime: tr.executionTime || 0 }
+        : tr
+    ),
+  }
+}
+
 export function ensureExam(roomId) {
   const db = getDb()
   let exam = db.prepare('SELECT * FROM exams WHERE room_id = ?').get(roomId)
@@ -85,24 +143,11 @@ export function getExamState(roomId, userId = null, isHost = false) {
     ORDER BY attempt_number DESC, submitted_at DESC
   `).all(roomId, userId) : []
 
-  const mySubmissions = rawSubs.map(s => {
-    const qType = qTypeById.get(s.question_id)
-    const hideMcqScore = !isHost && qType === 'mcq' && !exam.results_released
-    return {
-      ...s,
-      score: hideMcqScore ? null : s.score,
-      passed_tests: hideMcqScore ? null : s.passed_tests,
-      total_tests: hideMcqScore ? null : s.total_tests,
-      resultsPending: hideMcqScore,
-      testResults: hideMcqScore
-        ? []
-        : safeParseJson(s.test_results, []).map(tr =>
-            (!isHost && tr?.isHidden)
-              ? { id: tr.id, passed: !!tr.passed, isHidden: true, input: '[Hidden]', expectedOutput: '[Hidden]', actualOutput: tr.passed ? '[Passed]' : '[Mismatch]', stderr: tr.stderr ? 'Runtime error' : '', executionTime: tr.executionTime || 0 }
-              : tr
-          ),
-    }
-  })
+  const mySubmissions = rawSubs.map(s => formatStudentExamSubmission(s, {
+    questionType: qTypeById.get(s.question_id) || 'coding',
+    resultsReleased: !!exam.results_released,
+    isHost,
+  }))
 
   const myDrafts = userId ? db.prepare(`
     SELECT question_id, code, language, strftime('%Y-%m-%dT%H:%M:%SZ', updated_at) as updated_at
@@ -124,6 +169,9 @@ export function getExamState(roomId, userId = null, isHost = false) {
       remainingMs,
       resultsReleased: !!exam.results_released,
       strictProctoring: !!exam.strict_proctoring,
+      attemptLimit: exam.attempt_limit ?? null,
+      codingAttemptLimit: getEffectiveAttemptLimit(exam, 'coding'),
+      mcqAttemptLimit: getEffectiveAttemptLimit(exam, 'mcq'),
     },
     questions,
     mySubmissions,
@@ -134,19 +182,50 @@ export function getExamState(roomId, userId = null, isHost = false) {
 
 export function configureExam(roomId, data) {
   const db = getDb()
-  ensureExam(roomId)
+  const existing = ensureExam(roomId)
+
+  let nextDuration = existing.duration_minutes || 30
+  let nextPausedRemaining = existing.paused_remaining_ms
+  if (data.durationMinutes != null) {
+    nextDuration = Math.max(1, Math.min(300, parseInt(data.durationMinutes, 10) || 30))
+    if (nextDuration !== existing.duration_minutes && (existing.status === 'active' || existing.status === 'paused')) {
+      const oldFullMs = (existing.duration_minutes || 30) * 60 * 1000
+      const newFullMs = nextDuration * 60 * 1000
+      const deltaMs = newFullMs - oldFullMs
+      const baseMs = existing.paused_remaining_ms != null ? existing.paused_remaining_ms : oldFullMs
+      nextPausedRemaining = Math.max(0, Math.min(newFullMs, baseMs + deltaMs))
+    }
+  }
+
+  let nextAttemptLimit = existing.attempt_limit
+  if (data.attemptLimit !== undefined) {
+    if (data.attemptLimit === null || data.attemptLimit === '') {
+      nextAttemptLimit = null
+    } else {
+      const parsed = Number(data.attemptLimit)
+      if (!Number.isInteger(parsed) || parsed < 1 || parsed > 50) {
+        throw new Error('Attempt limit must be an integer between 1 and 50')
+      }
+      nextAttemptLimit = parsed
+    }
+  }
+
   db.prepare(`
     UPDATE exams
     SET title = COALESCE(?, title),
         description = COALESCE(?, description),
-        duration_minutes = COALESCE(?, duration_minutes),
-        strict_proctoring = COALESCE(?, strict_proctoring)
+        duration_minutes = ?,
+        paused_remaining_ms = ?,
+        strict_proctoring = COALESCE(?, strict_proctoring),
+        attempt_limit = ?
     WHERE room_id = ?
   `).run(
     data.title ?? null,
     data.description ?? null,
-    data.durationMinutes != null ? Math.max(1, Math.min(300, parseInt(data.durationMinutes, 10) || 30)) : null,
+    nextDuration,
+    nextPausedRemaining,
     data.strictProctoring != null ? (data.strictProctoring ? 1 : 0) : null,
+    nextAttemptLimit,
     roomId
   )
 }
@@ -180,6 +259,24 @@ export function setExamLifecycle(roomId, action) {
 export function upsertExamQuestion(roomId, q) {
   const db = getDb()
   ensureExam(roomId)
+  const qType = q.type || 'coding'
+  const pts = q.points === undefined ? 10 : Number(q.points)
+  if (!Number.isInteger(pts) || pts < 1 || pts > 1000) {
+    throw new Error('Question points must be an integer >= 1')
+  }
+
+  const opts = Array.isArray(q.options) ? q.options : []
+  let safeCorrectOption = 0
+  if (qType === 'mcq') {
+    const corr = q.correctOption ?? 0
+    if (opts.length < 2 || !Number.isInteger(corr) || corr < 0 || corr >= opts.length) {
+      throw new Error('MCQ must have at least 2 options and correctOption < options.length')
+    }
+    safeCorrectOption = corr
+  } else {
+    safeCorrectOption = Number.isInteger(q.correctOption) ? q.correctOption : 0
+  }
+
   const existingRow = q.id ? db.prepare('SELECT room_id FROM exam_questions WHERE id = ?').get(q.id) : null
   const safeId = (!q.id || (existingRow && existingRow.room_id !== roomId)) ? uuidv4() : q.id
   const existingCount = db.prepare('SELECT COUNT(*) as c FROM exam_questions WHERE room_id = ?').get(roomId).c
@@ -200,15 +297,15 @@ export function upsertExamQuestion(roomId, q) {
     safeId,
     roomId,
     q.orderIndex ?? existingCount,
-    q.type || 'coding',
+    qType,
     q.title || 'Untitled Question',
     q.prompt || '',
     q.language || 'javascript',
     q.starterCode || '',
     JSON.stringify(q.testCases || []),
-    JSON.stringify(q.options || []),
-    q.correctOption ?? 0,
-    Math.max(1, parseInt(q.points, 10) || 10)
+    JSON.stringify(opts),
+    safeCorrectOption,
+    pts
   )
 }
 
@@ -341,7 +438,7 @@ export function gradeExamSubmissionManual(roomId, submissionId, score) {
   const db = getDb()
   const sub = db.prepare('SELECT * FROM exam_submissions WHERE id = ? AND room_id = ?').get(submissionId, roomId)
   if (!sub) return null
-  const clamped = Math.max(0, Math.min(sub.max_score || 100, parseInt(score, 10) || 0))
+  const clamped = clampDecimalScore(score, sub.max_score || 100)
   db.prepare('UPDATE exam_submissions SET score = ?, is_admin_override = 1 WHERE id = ? AND room_id = ?').run(clamped, submissionId, roomId)
   return db.prepare('SELECT * FROM exam_submissions WHERE id = ?').get(submissionId)
 }

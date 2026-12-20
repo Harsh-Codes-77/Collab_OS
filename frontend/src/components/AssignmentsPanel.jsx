@@ -426,7 +426,7 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
                       Grade Locked ({inspectSub.score}/{inspectSub.max_points}) — Teachers cannot modify graded marks directly.
                     </div>
                     <div className="flex gap-2">
-                      <input type="number" min={0} max={inspectSub.max_points} value={gradeScore} onChange={e => setGradeScore(e.target.value)} placeholder="New Score" className="w-24 px-2 py-1 rounded text-xs outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
+                      <input type="number" step="0.01" min={0} max={inspectSub.max_points} value={gradeScore} onChange={e => setGradeScore(e.target.value)} placeholder="New Score" className="w-24 px-2 py-1 rounded text-xs outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
                       <input type="text" value={gradeReqReason} onChange={e => setGradeReqReason(e.target.value)} placeholder="Reason for Admin..." className="flex-1 px-2 py-1 rounded text-xs outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
                     </div>
                     <button onClick={() => handleRequestGradeChange(inspectSub)} className="w-full py-1.5 rounded flex items-center justify-center gap-1 cursor-pointer font-semibold text-xs" style={{ background: 'var(--color-accent-muted)', color: 'var(--color-accent)', border: '1px solid var(--color-accent-border)' }}>
@@ -447,7 +447,7 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
                 ) : (
                   <div className="space-y-2">
                     <div className="flex gap-2">
-                      <input type="number" min={0} max={inspectSub.max_points} value={gradeScore} onChange={e => setGradeScore(e.target.value)} placeholder="Score" className="w-20 px-2 py-1 rounded text-xs outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
+                      <input type="number" step="0.01" min={0} max={inspectSub.max_points} value={gradeScore} onChange={e => setGradeScore(e.target.value)} placeholder="Score" className="w-20 px-2 py-1 rounded text-xs outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
                       <input type="text" value={gradeFeedback} onChange={e => setGradeFeedback(e.target.value)} placeholder="Feedback..." className="flex-1 px-2 py-1 rounded text-xs outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
                     </div>
                     {inspectSub.status === 'graded' && userRole === 'admin' && (

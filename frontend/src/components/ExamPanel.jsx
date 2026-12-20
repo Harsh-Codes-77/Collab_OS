@@ -783,6 +783,7 @@ export default function ExamPanel({ isOpen, onClose }) {
                         <input
                           id="exam-admin-override-input"
                           type="number"
+                          step="0.01"
                           min={0}
                           max={inspectSub.max_score}
                           value={manualScore}

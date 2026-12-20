@@ -1,4 +1,5 @@
 import { getDb } from './index.js'
+import { clampDecimalScore } from './exam.js'
 import { v4 as uuidv4 } from 'uuid'
 
 export function listAssignments(roomId, userId = null, isHost = false) {
@@ -134,7 +135,7 @@ export function gradeAssignmentSubmission({ roomId, submissionId, score, feedbac
   const sub = db.prepare('SELECT * FROM assignment_submissions WHERE id = ? AND room_id = ?').get(submissionId, roomId)
   if (!sub) return null
 
-  const clampedScore = Math.max(0, Math.min(sub.max_points || 100, parseInt(score, 10) || 0))
+  const clampedScore = clampDecimalScore(score, sub.max_points || 100)
   db.prepare(`
     UPDATE assignment_submissions
     SET score = ?, feedback = ?, status = 'graded', graded_by = ?, graded_at = CURRENT_TIMESTAMP
