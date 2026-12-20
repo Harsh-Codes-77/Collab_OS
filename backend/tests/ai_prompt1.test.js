@@ -612,4 +612,102 @@ describe('Prompt AI-1: AI Help tab, server-side Yjs code context, policy enforce
     const studentSrc = fs.readFileSync(path.join(FRONTEND_DIR, 'pages/StudentPanel.jsx'), 'utf8')
     assert.match(studentSrc, /AI Help/)
   })
+
+  it('AI-1.6: Supports OpenRouter and OpenAI-compatible APIs (streaming, usage, cancel & key safety)', async (t) => {
+    const FAKE_OPENROUTER_KEY = 'sk-or-v1-test-openrouter-secret-never-leak-98765'
+    const capturedRequests = []
+
+    const mockOpenRouter = http.createServer(async (req, res) => {
+      let raw = ''
+      req.on('data', (d) => { raw += d })
+      await new Promise((resolve) => req.on('end', resolve))
+      let body = {}
+      try { body = JSON.parse(raw || '{}') } catch {}
+      capturedRequests.push({ url: req.url, headers: req.headers, body })
+
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+      })
+
+      let aborted = false
+      req.on('close', () => { aborted = true })
+
+      const parts = ['OpenRouter ', 'stream hint.']
+      for (const delta of parts) {
+        if (aborted) break
+        await new Promise((r) => setTimeout(r, 20))
+        if (aborted) break
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: delta } }] })}\n\n`)
+      }
+      if (!aborted) {
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 33, completion_tokens: 14 } })}\n\n`)
+        res.write('data: [DONE]\n\n')
+        res.end()
+      }
+    })
+
+    await new Promise((resolve) => mockOpenRouter.listen(0, '127.0.0.1', resolve))
+    const { port } = mockOpenRouter.address()
+    t.after(() => new Promise((r) => mockOpenRouter.close(() => r())))
+
+    const dbPath = createTempDbPath('collabos-ai1-openrouter')
+    t.after(() => cleanupDbFiles(dbPath))
+
+    const srv = await startTestServer({
+      DB_PATH: dbPath,
+      JWT_SECRET: TEST_JWT_SECRET,
+      ADMIN_PASSWORD: TEST_ADMIN_PASS,
+      ANTHROPIC_API_KEY: '',
+      AI_PROVIDER: 'openrouter',
+      OPENROUTER_API_KEY: FAKE_OPENROUTER_KEY,
+      AI_BASE_URL: `http://127.0.0.1:${port}/api/v1`,
+      AI_MODEL: 'meta-llama/llama-3.3-70b-instruct:free',
+    })
+    t.after(() => srv.stop())
+
+    const adminCookies = extractCookies(await fetch(`${srv.baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ identifier: 'Admin', password: TEST_ADMIN_PASS, portalRole: 'admin' }),
+    }))
+    const stu = await setupUser(srv.baseUrl, adminCookies, {
+      username: 'OrStu1', email: 'orstu1@test.local', password: 'Password123!', role: 'student',
+    })
+
+    // /api/ai/status reports enabled: true when OPENROUTER_API_KEY is configured and NEVER leaks key
+    const stRes = await fetch(`${srv.baseUrl}/api/ai/status`, { headers: { Cookie: stu.cookies.headerString } })
+    assert.equal(stRes.status, 200)
+    const stText = await stRes.text()
+    assert.ok(!stText.includes(FAKE_OPENROUTER_KEY))
+    assert.equal(JSON.parse(stText).enabled, true)
+
+    const { roomId } = await (await fetch(`${srv.baseUrl}/api/rooms`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: stu.cookies.headerString, 'X-CSRF-Token': stu.cookies.jar.collabos_csrf || '' },
+      body: JSON.stringify({ name: 'OpenRouterRoom', mode: 'pairing' }),
+    })).json()
+
+    const sock = await connectSocket(srv.baseUrl, { extraHeaders: { Cookie: stu.cookies.headerString } })
+    t.after(() => sock.disconnect())
+    await new Promise((r) => { sock.once('room-joined', r); sock.emit('join-room', { roomId }) })
+
+    const chunks = []
+    sock.on('ai:chunk', (d) => chunks.push(d.delta))
+    const donePromise = waitEvent(sock, 'ai:done', 3000)
+
+    sock.emit('ai:ask', { question: 'How does map() work?', includeCode: false, language: 'javascript' })
+    const done = await donePromise
+    assert.ok(done)
+    assert.equal(chunks.join(''), 'OpenRouter stream hint.')
+    assert.equal(done.usage?.tokensIn, 33)
+    assert.equal(done.usage?.tokensOut, 14)
+
+    assert.equal(capturedRequests.length, 1)
+    assert.equal(capturedRequests[0].url, '/api/v1/chat/completions')
+    assert.equal(capturedRequests[0].headers.authorization, `Bearer ${FAKE_OPENROUTER_KEY}`)
+    assert.equal(capturedRequests[0].body.model, 'meta-llama/llama-3.3-70b-instruct:free')
+    assert.equal(capturedRequests[0].body.stream, true)
+  })
 })

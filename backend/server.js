@@ -54,7 +54,7 @@ import {
   createStudyGroup, joinStudyGroupByCode, listUserStudyGroups, getStudyGroupById,
   getStudyGroupByRoomId, addGroupProblem, updateGroupProblem, deleteGroupProblem, isGroupMember
 } from './db/groups.js'
-import { askModel } from './ai/llm.js'
+import { askModel, isAiConfigured } from './ai/llm.js'
 import { checkAiLimits, recordAiUsage } from './db/ai.js'
 
 const upload = multer({
@@ -2533,7 +2533,7 @@ io.on('connection', (socket) => {
       socket.emit('ai:error', { message: access.reason })
       return
     }
-    if (!(process.env.ANTHROPIC_API_KEY || '').trim()) {
+    if (!isAiConfigured()) {
       socket.emit('ai:error', { message: 'AI is not enabled on this server.' })
       return
     }
@@ -2705,7 +2705,7 @@ app.get('/api/ai/status', requireAuth, aiStatusLimiter, (req, res) => {
   if (!parsed.success) {
     return res.status(400).json({ error: 'Invalid roomId parameter' })
   }
-  const hasKey = Boolean((process.env.ANTHROPIC_API_KEY || '').trim())
+  const hasKey = isAiConfigured()
   const { roomId } = parsed.data
   if (!roomId) {
     return res.json({ enabled: hasKey })
