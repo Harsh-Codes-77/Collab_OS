@@ -9,7 +9,7 @@ const EXECUTABLE_LANGUAGES = ['javascript', 'typescript', 'python', 'c', 'cpp']
 export default function OutputConsole({ isOpen, onClose, onToggle }) {
   const {
     mainSocket, activeFileId, files, getFileContent, connected,
-    isReadOnly, setFileLanguage, fontSize, setFontSize
+    isReadOnly, executionAvailable = true, setFileLanguage, fontSize, setFontSize
   } = useRoom()
   const [output, setOutput] = useState(null)
   const [running, setRunning] = useState(false)
@@ -20,7 +20,7 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
 
   const activeFile = files.find(f => f.id === activeFileId)
   const language = activeFile?.language || 'plaintext'
-  const canRun = EXECUTABLE_LANGUAGES.includes(language) && !isReadOnly
+  const canRun = executionAvailable && EXECUTABLE_LANGUAGES.includes(language) && !isReadOnly
 
   useEffect(() => {
     const handler = (e) => setCursorPos(e.detail)
@@ -99,7 +99,7 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
         <button
           onClick={handleRun}
           disabled={!canRun || running}
-          title={isReadOnly ? 'Execution disabled in read-only mode' : (!EXECUTABLE_LANGUAGES.includes(language) ? `Cannot run ${language}` : 'Run active file')}
+          title={!executionAvailable ? 'Code execution is not available' : isReadOnly ? 'Execution disabled in read-only mode' : (!EXECUTABLE_LANGUAGES.includes(language) ? `Cannot run ${language}` : 'Run active file')}
           className="flex items-center gap-1.5 px-2.5 py-1 rounded-md cursor-pointer disabled:opacity-30 disabled:cursor-not-allowed transition-transform active:scale-95"
           style={{
             background: canRun && !running ? 'var(--color-teal-muted)' : 'var(--color-surface)',
@@ -128,6 +128,12 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
             {connected ? 'Synced' : 'Connecting...'}
           </span>
         </div>
+
+        {!executionAvailable && (
+          <span className="pill pill--danger" style={{ fontSize: '10px', padding: '1px 6px' }}>
+            Code execution is not available
+          </span>
+        )}
 
         {isReadOnly && (
           <span className="pill pill--danger" style={{ fontSize: '10px', padding: '1px 6px' }}>

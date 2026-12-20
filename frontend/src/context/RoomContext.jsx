@@ -135,6 +135,20 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
   const [fontSize, setFontSizeState] = useState(() => parseInt(localStorage.getItem('collabos-font-size') || '15', 10))
 
   const [examStatus, setExamStatus] = useState('draft')
+  const [executionAvailable, setExecutionAvailable] = useState(true)
+
+  useEffect(() => {
+    let active = true
+    fetch(`${BACKEND_URL}/api/capabilities`)
+      .then(r => r.json())
+      .then(data => {
+        if (active && typeof data.executionAvailable === 'boolean') {
+          setExecutionAvailable(data.executionAvailable)
+        }
+      })
+      .catch(() => {})
+    return () => { active = false }
+  }, [])
 
   const awaySnapshotRef = useRef(null)
 
@@ -925,6 +939,7 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
     kickedMessage,
     roomDeletedMessage,
     examStatus,
+    executionAvailable,
     setRoomMode,
     setPublicEmbedEnabled,
     kickUser,
@@ -952,7 +967,7 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
     state, mergedUsers, provider, mainSocket, ydoc, yFiles, yFileTree, yMeta, yComments, yWhiteboard, comments,
     roomId, userName, sessionToken, isHost, userRole, isReadOnly, serverReadOnly, hasWriteAccess,
     roomMode, modeConfig, publicEmbedEnabled, forkedFrom, awaySummary, unsyncedTabs, fontSize, setFontSize,
-    passwordRequired, passwordError, submitPassword, roomError, kickedMessage, roomDeletedMessage, examStatus,
+    passwordRequired, passwordError, submitPassword, roomError, kickedMessage, roomDeletedMessage, examStatus, executionAvailable,
     setRoomMode, setPublicEmbedEnabled, kickUser, toggleUserReadOnly, grantWriteAccess, transferHost,
     createFile, createFolder, deleteFile, renameFile, setFileLanguage, getFileContent, markTabSyncing,
     openTab, closeTab, setActiveFile, toggleHand, addComment, replyComment, toggleResolveComment, deleteComment,

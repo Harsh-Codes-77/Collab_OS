@@ -9,7 +9,8 @@ RUN npm run build
 FROM node:22-bookworm-slim AS runtime
 WORKDIR /app/backend
 
-# Install build tools for better-sqlite3 native build, poppler-utils (pdftotext), and docker CLI
+# Install build tools for better-sqlite3 native build and poppler-utils (pdftotext).
+# Code execution runs via an external RUNNER_URL sandbox service (no Docker daemon in container).
 RUN apt-get update && apt-get install -y --no-install-recommends \
     python3 \
     make \

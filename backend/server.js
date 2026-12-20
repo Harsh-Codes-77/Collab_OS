@@ -32,7 +32,7 @@ import {
   listAssignments, upsertAssignment, deleteAssignment,
   submitAssignment, gradeAssignmentSubmission, reopenAssignmentSubmission
 } from './db/assignments.js'
-import { executeCode, runTestCases } from './execution.js'
+import { executeCode, runTestCases, checkExecutionAvailability } from './execution.js'
 import { extractTextFromFile, extractQuestionsFromText, summarizeNotesText } from './extractor.js'
 import {
   ensureSeedUsers, registerUser, authenticateUser, verifyAuthToken,
@@ -2121,6 +2121,15 @@ app.get('/', (req, res) => {
 
 app.get('/health', (req, res) => {
   res.status(200).json({ message: 'OK', success: true })
+})
+
+app.get('/api/capabilities', async (req, res) => {
+  const execCap = await checkExecutionAvailability()
+  res.json({
+    executionAvailable: execCap.available,
+    executionMode: execCap.mode,
+    ...(execCap.message ? { message: execCap.message } : {}),
+  })
 })
 
 // Room creation

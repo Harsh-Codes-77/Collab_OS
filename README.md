@@ -83,7 +83,15 @@ Build the production image from the repository root:
 ```bash
 docker build -t collabos .
 ```
-Mount a persistent volume for `/data` and the Docker socket if running containerized code execution, and pass `JWT_SECRET`, `ADMIN_PASSWORD`, and `ALLOWED_ORIGINS`.
+Mount a persistent volume for `/data` and pass `JWT_SECRET`, `ADMIN_PASSWORD`, and `ALLOWED_ORIGINS`.
+
+### Running code execution safely
+
+Never mount `/var/run/docker.sock` into the CollabOS web application container — container escape from an app with socket access compromises the entire host.
+
+CollabOS supports two safe production modes:
+1. **Isolated Runner Host (Recommended)**: Deploy `backend/runner/server.js` on a dedicated sandbox host/VM with Docker installed, expose it over a private network with `RUNNER_SECRET`, and configure `RUNNER_URL` + `RUNNER_SECRET` on the CollabOS app container.
+2. **Execution Disabled**: If neither `RUNNER_URL` nor local Docker is available, the app starts cleanly with `GET /api/capabilities` reporting `executionAvailable: false` and the UI showing **"Code execution is not available"**.
 
 ### 4. Tests & Linting
 

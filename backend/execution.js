@@ -12,6 +12,67 @@ function getDockerBin() {
   return process.env.DOCKER_BIN || 'docker'
 }
 
+export function checkLocalDockerAvailable(timeoutMs = 2000) {
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (ok) => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(ok)
+    }
+    let child
+    try {
+      child = spawn(getDockerBin(), ['info'], {
+        stdio: 'ignore',
+        env: {
+          PATH: process.env.PATH || '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+          ...(process.env.DOCKER_HOST ? { DOCKER_HOST: process.env.DOCKER_HOST } : {}),
+        },
+      })
+    } catch {
+      return finish(false)
+    }
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL') } catch {}
+      finish(false)
+    }, timeoutMs)
+    child.on('error', () => finish(false))
+    child.on('close', (code) => finish(code === 0))
+  })
+}
+
+export async function checkExecutionAvailability() {
+  const runnerUrl = (process.env.RUNNER_URL || '').trim().replace(/\/+$/, '')
+  if (runnerUrl) {
+    try {
+      const controller = new AbortController()
+      const t = setTimeout(() => controller.abort(), 2500)
+      const res = await fetch(`${runnerUrl}/health`, { signal: controller.signal })
+      clearTimeout(t)
+      if (!res.ok) {
+        return { available: false, mode: 'remote-runner', message: 'Code execution is not available' }
+      }
+      const data = await res.json().catch(() => ({}))
+      const ok = !!data.executionAvailable
+      return {
+        available: ok,
+        mode: 'remote-runner',
+        ...(ok ? {} : { message: 'Code execution is not available' }),
+      }
+    } catch {
+      return { available: false, mode: 'remote-runner', message: 'Code execution is not available' }
+    }
+  }
+
+  const dockerOk = await checkLocalDockerAvailable()
+  return {
+    available: dockerOk,
+    mode: dockerOk ? 'local-docker' : 'disabled',
+    ...(dockerOk ? {} : { message: 'Code execution is not available' }),
+  }
+}
+
 function getImageForLanguage(language) {
   if (language === 'javascript' || language === 'typescript') {
     return process.env.EXEC_IMAGE_NODE || 'node:22-alpine'
@@ -191,6 +252,42 @@ export async function executeCode({ code, language, stdin = '' }) {
     return { stdout: '', stderr: 'No code to execute.', exitCode: 1, executionTime: 0, error: 'No code to execute.' }
   }
 
+  const runnerUrl = (process.env.RUNNER_URL || '').trim().replace(/\/+$/, '')
+  if (runnerUrl) {
+    try {
+      const controller = new AbortController()
+      const t = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS + 5000)
+      const rRes = await fetch(`${runnerUrl}/execute`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(process.env.RUNNER_SECRET ? { Authorization: `Bearer ${process.env.RUNNER_SECRET}` } : {}),
+        },
+        body: JSON.stringify({ code: safeCode, language, stdin: String(stdin || '').slice(0, MAX_STDIN_BYTES) }),
+        signal: controller.signal,
+      })
+      clearTimeout(t)
+      if (!rRes.ok) {
+        return {
+          stdout: '',
+          stderr: 'Docker sandbox unavailable: Code execution is not available.',
+          exitCode: 1,
+          executionTime: 0,
+          error: 'Code execution is not available',
+        }
+      }
+      return await rRes.json()
+    } catch {
+      return {
+        stdout: '',
+        stderr: 'Docker sandbox unavailable: Code execution is not available.',
+        exitCode: 1,
+        executionTime: 0,
+        error: 'Code execution is not available',
+      }
+    }
+  }
+
   const image = getImageForLanguage(language)
   let shellCmd = ''
   if (language === 'javascript') {
@@ -317,6 +414,30 @@ export async function runTestCases({ code, language, testCases, includeHiddenDet
         stderr: 'No code to execute.',
         executionTime: 0,
       })),
+    }
+  }
+
+  const runnerUrl = (process.env.RUNNER_URL || '').trim().replace(/\/+$/, '')
+  if (runnerUrl) {
+    try {
+      const controller = new AbortController()
+      const t = setTimeout(() => controller.abort(), 70_000)
+      const rRes = await fetch(`${runnerUrl}/run-tests`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(process.env.RUNNER_SECRET ? { Authorization: `Bearer ${process.env.RUNNER_SECRET}` } : {}),
+        },
+        body: JSON.stringify({ code: safeCode, language, testCases: safeTests, includeHiddenDetails }),
+        signal: controller.signal,
+      })
+      clearTimeout(t)
+      if (!rRes.ok) {
+        return { passed: 0, total: safeTests.length, compileError: 'Code execution is not available', results: [] }
+      }
+      return await rRes.json()
+    } catch {
+      return { passed: 0, total: safeTests.length, compileError: 'Code execution is not available', results: [] }
     }
   }
 
