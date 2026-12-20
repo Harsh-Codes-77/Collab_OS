@@ -174,13 +174,13 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
             </select>
           )}
 
-          <span className="whitespace-nowrap shrink-0" style={{ fontVariantNumeric: 'tabular-nums' }}>
+          <span className="hidden sm:inline whitespace-nowrap shrink-0" style={{ fontVariantNumeric: 'tabular-nums' }}>
             Ln {cursorPos.line}, Col {cursorPos.column}
           </span>
 
           <button
             onClick={() => setShowStdin(s => !s)}
-            className="flex items-center gap-1 px-2 py-1 rounded-md cursor-pointer transition-colors hover:bg-white/5"
+            className="flex items-center gap-1 px-2 py-1 rounded-md cursor-pointer transition-colors hover:bg-white/5 shrink-0"
             style={{
               color: showStdin || stdin ? 'var(--color-accent)' : 'var(--color-text-3)',
               background: showStdin ? 'var(--color-accent-muted)' : 'transparent',
@@ -194,7 +194,7 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
 
           <button
             onClick={onToggle}
-            className="flex items-center gap-1.5 px-2 py-1 rounded-md cursor-pointer transition-colors hover:bg-white/5 active:scale-95"
+            className="flex items-center gap-1.5 px-2 py-1 rounded-md cursor-pointer transition-colors hover:bg-white/5 active:scale-95 shrink-0"
             style={{
               color: isOpen ? 'var(--color-text)' : 'var(--color-text-3)',
               background: isOpen ? 'var(--color-surface)' : 'transparent',
@@ -203,7 +203,7 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
             aria-label="Toggle output console"
           >
             <Terminal size={12} />
-            Console
+            <span className="hidden sm:inline">Console</span>
           </button>
         </div>
       </div>

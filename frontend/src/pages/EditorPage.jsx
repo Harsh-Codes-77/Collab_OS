@@ -409,7 +409,7 @@ function EditorLayout() {
         )}
 
         {/* Sidebar */}
-        <aside ref={sidebarRef} className={`sidebar w-64 sm:w-60 flex flex-col shrink-0 ${sidebarOpen ? 'absolute inset-y-0 left-0 z-50' : 'hidden lg:flex relative z-20'}`} style={{ background: 'var(--color-bg)', borderRight: '1px solid var(--color-border)' }}>
+        <aside ref={sidebarRef} className={`sidebar w-64 sm:w-60 flex flex-col shrink-0 ${sidebarOpen ? 'fixed inset-y-0 left-0 z-50 lg:static lg:z-20' : 'hidden lg:flex relative z-20'}`} style={{ background: 'var(--color-bg)', borderRight: '1px solid var(--color-border)' }}>
           <div className="flex items-center justify-between gap-2 px-3 py-2.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
             <div
               className="flex items-center gap-2 cursor-pointer"
