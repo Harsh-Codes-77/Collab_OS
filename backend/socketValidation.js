@@ -144,7 +144,7 @@ export const SOCKET_SCHEMAS = {
   }),
 
   'interview:paste-attempt': z.object({
-    fileName: z.string().max(200).optional(),
+    fileName: z.string().max(1000).optional(),
   }),
 
   'webrtc:join': z.object({
@@ -261,6 +261,7 @@ export const SOCKET_SCHEMAS = {
     title: z.string().min(1).max(300),
     description: z.string().max(20_000).optional(),
     dueAt: optShortStr,
+    allowLate: z.boolean().optional(),
     maxScore: z.number().min(1).max(10000).optional(),
   }).passthrough(),
 

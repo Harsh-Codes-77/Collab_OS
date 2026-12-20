@@ -378,6 +378,7 @@ function runMigrations(db) {
   addColumnIfMissing(db, 'exam_submissions', 'is_admin_override', 'INTEGER DEFAULT 0')
   addColumnIfMissing(db, 'exams', 'attempt_limit', 'INTEGER')
   addColumnIfMissing(db, 'assignment_submissions', 'user_id', 'TEXT')
+  addColumnIfMissing(db, 'assignments', 'allow_late', 'INTEGER DEFAULT 0')
   addColumnIfMissing(db, 'exam_proctor_events', 'user_id', 'TEXT')
   addColumnIfMissing(db, 'room_bans', 'ip_ua_hash', 'TEXT')
   addColumnIfMissing(db, 'study_group_members', 'user_id', 'TEXT')

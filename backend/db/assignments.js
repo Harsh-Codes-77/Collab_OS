@@ -9,7 +9,7 @@ export function listAssignments(roomId, userId = null, isHost = false) {
     FROM assignments
     WHERE room_id = ?
     ORDER BY created_at DESC
-  `).all(roomId).map(a => ({ ...a, created_at: a.created_at_iso }))
+  `).all(roomId).map(a => ({ ...a, created_at: a.created_at_iso, allowLate: !!a.allow_late }))
 
   const submissions = isHost
     ? db.prepare(`
@@ -43,14 +43,36 @@ export function listAssignments(roomId, userId = null, isHost = false) {
   return { assignments: items, submissions }
 }
 
+function parseIsoDueAt(dueAt) {
+  const raw = String(dueAt ?? '').trim()
+  if (!raw) return ''
+  if (!/^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2})?)?$/.test(raw)) {
+    throw new Error('Invalid due date: expected ISO 8601 format (e.g. YYYY-MM-DD or YYYY-MM-DDTHH:mm:ssZ)')
+  }
+  const ms = Date.parse(raw)
+  if (!Number.isFinite(ms)) {
+    throw new Error('Invalid due date: expected valid ISO 8601 date')
+  }
+  const d = new Date(ms)
+  if (raw.length === 10) {
+    const [y, m, day] = raw.split('-').map(Number)
+    if (d.getUTCFullYear() !== y || d.getUTCMonth() + 1 !== m || d.getUTCDate() !== day) {
+      throw new Error('Invalid due date: calendar date does not exist')
+    }
+  }
+  return d.toISOString()
+}
+
 export function upsertAssignment(roomId, data) {
   const db = getDb()
   const existing = data.id ? db.prepare('SELECT room_id FROM assignments WHERE id = ?').get(data.id) : null
   const id = (!data.id || (existing && existing.room_id !== roomId)) ? uuidv4() : data.id
+  const cleanDueAt = parseIsoDueAt(data.dueAt)
+  const allowLate = data.allowLate ? 1 : 0
 
   db.prepare(`
-    INSERT INTO assignments (id, room_id, title, description, language, starter_code, attachment_name, attachment_text, max_points, due_at, created_by)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO assignments (id, room_id, title, description, language, starter_code, attachment_name, attachment_text, max_points, due_at, allow_late, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       title = excluded.title,
       description = excluded.description,
@@ -59,7 +81,8 @@ export function upsertAssignment(roomId, data) {
       attachment_name = CASE WHEN excluded.attachment_name != '' THEN excluded.attachment_name ELSE assignments.attachment_name END,
       attachment_text = CASE WHEN excluded.attachment_text != '' THEN excluded.attachment_text ELSE assignments.attachment_text END,
       max_points = excluded.max_points,
-      due_at = excluded.due_at
+      due_at = excluded.due_at,
+      allow_late = excluded.allow_late
   `).run(
     id,
     roomId,
@@ -70,11 +93,13 @@ export function upsertAssignment(roomId, data) {
     String(data.attachmentName || '').slice(0, 200),
     String(data.attachmentText || '').slice(0, 50000),
     Math.max(1, parseInt(data.maxPoints, 10) || 100),
-    String(data.dueAt || '').slice(0, 60),
+    cleanDueAt,
+    allowLate,
     String(data.createdBy || '').slice(0, 60)
   )
 
-  return db.prepare(`SELECT *, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as created_at_iso FROM assignments WHERE id = ?`).get(id)
+  const row = db.prepare(`SELECT *, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as created_at_iso FROM assignments WHERE id = ?`).get(id)
+  return row ? { ...row, allowLate: !!row.allow_late } : null
 }
 
 export function deleteAssignment(roomId, assignmentId) {
@@ -87,6 +112,13 @@ export function submitAssignment({ roomId, assignmentId, userId, username, files
   const db = getDb()
   const assignment = db.prepare('SELECT * FROM assignments WHERE id = ? AND room_id = ?').get(assignmentId, roomId)
   if (!assignment) return null
+
+  if (assignment.due_at && String(assignment.due_at).trim() && !assignment.allow_late) {
+    const dueMs = Date.parse(assignment.due_at)
+    if (Number.isFinite(dueMs) && Date.now() > dueMs) {
+      return { blocked: true, error: 'Assignment due date has passed and late submissions are not allowed.' }
+    }
+  }
 
   const existing = db.prepare('SELECT * FROM assignment_submissions WHERE room_id = ? AND assignment_id = ? AND user_id = ?').get(roomId, assignmentId, userId)
   if (existing) {

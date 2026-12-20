@@ -316,8 +316,29 @@ function getReqIpUaHash(req) {
 
 const userRunBuckets = new Map()   // userIdKey -> { count, resetTime }
 const userConcurrentRuns = new Map() // userIdKey -> number
+const interviewTestLastRun = new Map() // userId -> timestampMs
+const proctorEventBuckets = new Map() // userId -> { count, resetTime }
 let globalConcurrentRuns = 0
 let globalRunBucket = { count: 0, resetTime: Date.now() + 60000 }
+
+function checkProctorRateLimit(userId) {
+  if (!userId) return false
+  const now = Date.now()
+  let bucket = proctorEventBuckets.get(userId)
+  if (!bucket || now > bucket.resetTime) {
+    bucket = { count: 0, resetTime: now + 60_000 }
+    proctorEventBuckets.set(userId, bucket)
+  }
+  if (bucket.count >= 30) return false
+  bucket.count++
+  return true
+}
+
+function sanitizeControlText(raw, maxLen = 200) {
+  return String(raw || '')
+    .replace(/[\u0000-\u001F\u007F-\u009F]/g, '')
+    .slice(0, maxLen)
+}
 const pingBuckets = new Map()      // socketId -> { count, resetTime }
 
 function acquireExecutionSlot(socket) {
@@ -743,27 +764,38 @@ if (ySocketIO.nsp) {
     }
   })
 
-  // Enforce server-side read-only on Yjs sync-update packets
+  // Enforce server-side read-only on Yjs sync-update & drop awareness-update for read-only/embed sockets
   ySocketIO.nsp.on('connection', (socket) => {
-    socket.use(([event], next) => {
-      if (event === 'sync-update') {
-        if (socket.data.isEmbed) {
-          return next(new Error('Embeds are read-only'))
-        }
-        const roomId = socket.data.roomId
-        const userId = socket.data.userId
-        const roomUserMap = roomUsers.get(roomId)
-        let mainSock = null
-        if (roomUserMap) {
-          for (const [sid, u] of roomUserMap.entries()) {
-            if (u.userId === userId) {
-              mainSock = io.sockets.sockets.get(sid) || null
-              if (mainSock) break
-            }
+    const checkYjsWriteAccess = () => {
+      if (socket.data.isEmbed) {
+        return { ok: false, reason: 'Embeds are read-only' }
+      }
+      const roomId = socket.data.roomId
+      const userId = socket.data.userId
+      const roomUserMap = roomUsers.get(roomId)
+      let mainSock = null
+      if (roomUserMap) {
+        for (const [sid, u] of roomUserMap.entries()) {
+          if (u.userId === userId) {
+            mainSock = io.sockets.sockets.get(sid) || null
+            if (mainSock) break
           }
         }
-        const access = canAccessRoom(getIdentityFromSocket(socket), roomId, 'yjs:write', { socket: mainSock })
-        if (!access.ok || !mainSock) {
+      }
+      if (!mainSock) return { ok: false, reason: 'Read-only access' }
+      return canAccessRoom(getIdentityFromSocket(socket), roomId, 'yjs:write', { socket: mainSock })
+    }
+
+    socket.use(([event], next) => {
+      if (event === 'awareness-update') {
+        const access = checkYjsWriteAccess()
+        if (!access.ok) {
+          return // Silently drop awareness updates from read-only or embed sockets
+        }
+      }
+      if (event === 'sync-update') {
+        const access = checkYjsWriteAccess()
+        if (!access.ok) {
           return next(new Error(access.reason || 'Read-only access'))
         }
       }
@@ -1599,6 +1631,23 @@ io.on('connection', (socket) => {
   safeOn(socket, 'interview:run-prompt-tests', async ({ code, language }) => {
     const roomId = socket.data.roomId
     if (!roomId) return
+    const dbRoom = getRoom(roomId)
+    if (!dbRoom || dbRoom.mode !== 'interview') {
+      socket.emit('interview:test-results', { error: 'Interview prompt tests can only be run in an interview room', results: [] })
+      return
+    }
+    const callerIsHost = isSocketHost(socket)
+    const callerIsCandidate = socket.data.userRole === 'student' && !isUserReadOnly(roomId, socket)
+    if (!callerIsHost && !callerIsCandidate) {
+      socket.emit('interview:test-results', { error: 'Only the host or candidate can run interview prompt tests', results: [] })
+      return
+    }
+    const now = Date.now()
+    const lastRun = interviewTestLastRun.get(socket.data.userId) || 0
+    if (now - lastRun < 5000) {
+      socket.emit('interview:test-results', { error: 'Please wait 5 seconds between interview test runs.', results: [] })
+      return
+    }
     const state = getInterviewState(roomId, true)
     const testCases = state.activePrompt?.testCases || []
     if (testCases.length === 0) {
@@ -1610,14 +1659,23 @@ io.on('connection', (socket) => {
       socket.emit('interview:test-results', { error: slot.error, results: [] })
       return
     }
+    interviewTestLastRun.set(socket.data.userId, now)
     try {
-      const res = await runTestCases({ code, language, testCases, includeHiddenDetails: isSocketHost(socket) })
+      const res = await runTestCases({ code, language, testCases, includeHiddenDetails: callerIsHost })
       const hostSid = roomHosts.get(roomId)
       const roomUserMap = roomUsers.get(roomId)
       if (roomUserMap) {
         const sanitizedRes = {
           ...res,
-          results: (res.results || []).map(tr => tr.isHidden ? { ...tr, input: '[Hidden]', expectedOutput: '[Hidden]' } : tr),
+          results: (res.results || []).map(tr => tr.isHidden
+            ? {
+                ...tr,
+                input: '[Hidden]',
+                expectedOutput: '[Hidden]',
+                actualOutput: tr.passed ? '[Passed]' : '[Mismatch]',
+                stderr: tr.stderr ? 'Runtime error' : '',
+              }
+            : tr),
           ranBy: socket.data.username,
         }
         for (const [sid] of roomUserMap.entries()) {
@@ -1631,13 +1689,15 @@ io.on('connection', (socket) => {
 
   safeOn(socket, 'interview:paste-attempt', ({ fileName }) => {
     const roomId = socket.data.roomId
-    if (!roomId) return
-    logProctorEvent(roomId, socket.data.userId, socket.data.username || 'Candidate', 'paste_attempt', `File: ${fileName || 'editor'}`)
+    if (!roomId || isSocketHost(socket)) return
+    if (!checkProctorRateLimit(socket.data.userId)) return
+    const cleanFile = sanitizeControlText(fileName || 'editor', 200) || 'editor'
+    logProctorEvent(roomId, socket.data.userId, socket.data.username || 'Candidate', 'paste_attempt', `File: ${cleanFile}`)
     const hostSid = roomHosts.get(roomId)
     if (hostSid) {
       io.to(hostSid).emit('interview:paste-alert', {
         username: socket.data.username,
-        fileName,
+        fileName: cleanFile,
         timestamp: new Date().toISOString(),
       })
     }
@@ -1966,14 +2026,16 @@ io.on('connection', (socket) => {
     if (!roomId || isSocketHost(socket)) return
     const allowed = ['tab_switch', 'window_blur', 'paste_attempt', 'fullscreen_exit']
     if (!allowed.includes(eventType)) return
+    if (!checkProctorRateLimit(socket.data.userId)) return
 
-    logProctorEvent(roomId, socket.data.userId, socket.data.username, eventType, String(details || '').slice(0, 200))
+    const cleanDetails = sanitizeControlText(details, 200)
+    logProctorEvent(roomId, socket.data.userId, socket.data.username, eventType, cleanDetails)
     const hostSid = roomHosts.get(roomId)
     if (hostSid) {
       io.to(hostSid).emit('exam:proctor-alert', {
         username: socket.data.username,
         eventType,
-        details,
+        details: cleanDetails,
         created_at: new Date().toISOString(),
       })
       io.to(hostSid).emit('exam:dashboard', getExamDashboardData(roomId))
@@ -2038,8 +2100,12 @@ io.on('connection', (socket) => {
     const roomId = socket.data.roomId
     if (!roomId || !isSocketHost(socket)) return
     if (socket.data.userRole === 'student') return
-    upsertAssignment(roomId, { ...(payload || {}), createdBy: socket.data.username })
-    broadcastAssignments(roomId)
+    try {
+      upsertAssignment(roomId, { ...(payload || {}), createdBy: socket.data.username })
+      broadcastAssignments(roomId)
+    } catch (err) {
+      socket.emit('room-error', { message: err.message })
+    }
   })
 
   safeOn(socket, 'assignments:delete', ({ assignmentId }) => {

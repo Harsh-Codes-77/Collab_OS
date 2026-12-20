@@ -28,6 +28,7 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
   const [starterCode, setStarterCode] = useState('')
   const [maxPoints, setMaxPoints] = useState(100)
   const [dueAt, setDueAt] = useState('')
+  const [allowLate, setAllowLate] = useState(false)
   const [attachmentName, setAttachmentName] = useState('')
   const [attachmentText, setAttachmentText] = useState('')
   const [uploadingBrief, setUploadingBrief] = useState(false)
@@ -108,12 +109,14 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
       starterCode,
       maxPoints: Number(maxPoints) || 100,
       dueAt,
+      allowLate,
       attachmentName,
       attachmentText,
     })
     setTitle('')
     setDescription('')
     setStarterCode('')
+    setAllowLate(false)
     setAttachmentName('')
     setAttachmentText('')
     setTab('list')
@@ -358,8 +361,12 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
                 <option value="c">C</option>
               </select>
               <input type="number" min={1} value={maxPoints} onChange={e => setMaxPoints(e.target.value)} placeholder="Pts" className="px-2 py-1.5 rounded outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
-              <input type="text" value={dueAt} onChange={e => setDueAt(e.target.value)} placeholder="Due date" className="px-2 py-1.5 rounded outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
+              <input type="text" value={dueAt} onChange={e => setDueAt(e.target.value)} placeholder="Due date (ISO e.g. 2026-12-31)" className="px-2 py-1.5 rounded outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
             </div>
+            <label className="flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--color-text-4)' }}>
+              <input type="checkbox" checked={allowLate} onChange={e => setAllowLate(e.target.checked)} />
+              Allow late submissions after due date
+            </label>
             <textarea rows={3} value={starterCode} onChange={e => setStarterCode(e.target.value)} placeholder="Starter code (optional)..." className="w-full px-2.5 py-1.5 rounded outline-none font-mono text-[11px] resize-y" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
             <button type="submit" className="w-full py-2 rounded cursor-pointer border-none font-semibold text-xs" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)' }}>
               Publish Assignment

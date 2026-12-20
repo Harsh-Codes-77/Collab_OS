@@ -355,8 +355,8 @@ const outcomes = req.testCases.map((tc) => {
   const timedOut = !!(r.error && r.error.code === 'ETIMEDOUT');
   const errStr = timedOut ? 'Execution timed out (5000ms limit)' : (r.stderr || (r.error ? r.error.message : ''));
   return {
-    stdout: String(r.stdout || '').slice(0, 32768),
-    stderr: String(errStr || '').slice(0, 8192),
+    stdout: String(r.stdout || '').slice(0, 4096),
+    stderr: String(errStr || '').slice(0, 2048),
     exitCode: timedOut ? 124 : (r.status ?? 1),
     executionTime: Date.now() - t0,
   };
@@ -377,14 +377,14 @@ for tc in req['testCases']:
     try:
         p = subprocess.run(['python3', '/work/main.py'], cwd='/work', env=clean_env, input=tc.get('input', ''), text=True, capture_output=True, timeout=5)
         outcomes.append({
-            'stdout': (p.stdout or '')[:32768],
-            'stderr': (p.stderr or '')[:8192],
+            'stdout': (p.stdout or '')[:4096],
+            'stderr': (p.stderr or '')[:2048],
             'exitCode': p.returncode,
             'executionTime': int(time.time() * 1000) - t0,
         })
     except subprocess.TimeoutExpired as e:
         outcomes.append({
-            'stdout': (e.stdout or '')[:32768] if isinstance(e.stdout, str) else '',
+            'stdout': (e.stdout or '')[:4096] if isinstance(e.stdout, str) else '',
             'stderr': 'Execution timed out (5000ms limit)',
             'exitCode': 124,
             'executionTime': int(time.time() * 1000) - t0,
@@ -457,9 +457,10 @@ export async function runTestCases({ code, language, testCases, includeHiddenDet
   const shellCmd = `printf '%s' '${harnessB64}' | base64 -d > ${runnerFile} && exec ${runnerBin} ${runnerFile}`
 
   const totalTimeout = Math.min(60_000, Math.max(12_000, safeTests.length * 5500 + 6000))
+  const dynamicOutputCap = Math.max(64_000, Math.min(1_024_000, safeTests.length * 8192 + 32_768))
   const res = await runDockerContainer(image, shellCmd, Buffer.from(`${payloadB64}\n`, 'utf8'), {
     timeout: totalTimeout,
-    maxOutputBytes: 512_000,
+    maxOutputBytes: dynamicOutputCap,
   })
 
   if (res.sandboxUnavailable || res.exitCode !== 0) {
