@@ -1,11 +1,16 @@
 import Anthropic from '@anthropic-ai/sdk'
 
 const DEFAULT_ANTHROPIC_MODEL = 'claude-3-5-haiku-latest'
-const DEFAULT_OPENROUTER_MODEL = 'meta-llama/llama-3.3-70b-instruct:free'
+const DEFAULT_OPENROUTER_MODEL = 'openrouter/free'
 const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini'
 
 function sanitizeProviderError(err) {
-  const raw = String(err?.message || 'AI provider error')
+  let raw = String(err?.message || 'AI provider error')
+  try {
+    const parsed = JSON.parse(raw)
+    if (parsed?.error?.message) raw = String(parsed.error.message)
+    else if (parsed?.message) raw = String(parsed.message)
+  } catch {}
   return raw
     .replace(/sk-(?:ant|or-v1|proj|live|test)?-[A-Za-z0-9_-]+/g, '[redacted]')
     .replace(/gsk_[A-Za-z0-9_-]+/g, '[redacted]')
@@ -115,18 +120,24 @@ async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, o
       : {}),
   }
 
-  const res = await fetch(`${cfg.baseURL}/chat/completions`, {
+  const sendChatRequest = (modelName) => fetch(`${cfg.baseURL}/chat/completions`, {
     method: 'POST',
     headers,
     signal,
     body: JSON.stringify({
-      model: cfg.model,
+      model: modelName,
       messages: formattedMessages,
       max_tokens: maxTokens,
       stream: true,
       stream_options: { include_usage: true },
     }),
   })
+
+  let res = await sendChatRequest(cfg.model)
+  if (!res.ok && cfg.provider === 'openrouter' && (res.status === 404 || res.status === 429) && cfg.model !== 'openrouter/free') {
+    await res.body?.cancel?.().catch(() => {})
+    res = await sendChatRequest('openrouter/free')
+  }
 
   if (!res.ok) {
     const errText = await res.text().catch(() => '')

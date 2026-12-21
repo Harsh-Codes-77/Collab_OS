@@ -625,6 +625,11 @@ describe('Prompt AI-1: AI Help tab, server-side Yjs code context, policy enforce
       try { body = JSON.parse(raw || '{}') } catch {}
       capturedRequests.push({ url: req.url, headers: req.headers, body })
 
+      if (body.model === 'retired/model:free') {
+        res.writeHead(404, { 'Content-Type': 'application/json' })
+        return res.end(JSON.stringify({ error: { message: 'This model is unavailable for free', code: 404 } }))
+      }
+
       res.writeHead(200, {
         'Content-Type': 'text/event-stream; charset=utf-8',
         'Cache-Control': 'no-cache',
@@ -663,7 +668,7 @@ describe('Prompt AI-1: AI Help tab, server-side Yjs code context, policy enforce
       AI_PROVIDER: 'openrouter',
       OPENROUTER_API_KEY: FAKE_OPENROUTER_KEY,
       AI_BASE_URL: `http://127.0.0.1:${port}/api/v1`,
-      AI_MODEL: 'meta-llama/llama-3.3-70b-instruct:free',
+      AI_MODEL: 'retired/model:free',
     })
     t.after(() => srv.stop())
 
@@ -704,10 +709,11 @@ describe('Prompt AI-1: AI Help tab, server-side Yjs code context, policy enforce
     assert.equal(done.usage?.tokensIn, 33)
     assert.equal(done.usage?.tokensOut, 14)
 
-    assert.equal(capturedRequests.length, 1)
-    assert.equal(capturedRequests[0].url, '/api/v1/chat/completions')
-    assert.equal(capturedRequests[0].headers.authorization, `Bearer ${FAKE_OPENROUTER_KEY}`)
-    assert.equal(capturedRequests[0].body.model, 'meta-llama/llama-3.3-70b-instruct:free')
-    assert.equal(capturedRequests[0].body.stream, true)
+    assert.equal(capturedRequests.length, 2, 'OpenRouter 404 must automatically fall back to openrouter/free')
+    assert.equal(capturedRequests[0].body.model, 'retired/model:free')
+    assert.equal(capturedRequests[1].url, '/api/v1/chat/completions')
+    assert.equal(capturedRequests[1].headers.authorization, `Bearer ${FAKE_OPENROUTER_KEY}`)
+    assert.equal(capturedRequests[1].body.model, 'openrouter/free')
+    assert.equal(capturedRequests[1].body.stream, true)
   })
 })
