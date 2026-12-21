@@ -31,6 +31,7 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
   const [allowLate, setAllowLate] = useState(false)
   const [attachmentName, setAttachmentName] = useState('')
   const [attachmentText, setAttachmentText] = useState('')
+  const [includeAttachmentInKb, setIncludeAttachmentInKb] = useState(false)
   const [uploadingBrief, setUploadingBrief] = useState(false)
 
   // Student submit state
@@ -110,6 +111,7 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
       maxPoints: Number(maxPoints) || 100,
       dueAt,
       allowLate,
+      includeAttachmentInKb,
       attachmentName,
       attachmentText,
     })
@@ -117,6 +119,7 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
     setDescription('')
     setStarterCode('')
     setAllowLate(false)
+    setIncludeAttachmentInKb(false)
     setAttachmentName('')
     setAttachmentText('')
     setTab('list')
@@ -366,6 +369,10 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
             <label className="flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--color-text-4)' }}>
               <input type="checkbox" checked={allowLate} onChange={e => setAllowLate(e.target.checked)} />
               Allow late submissions after due date
+            </label>
+            <label className="flex items-center gap-2 text-xs cursor-pointer" style={{ color: 'var(--color-text-4)' }}>
+              <input type="checkbox" checked={includeAttachmentInKb} onChange={e => setIncludeAttachmentInKb(e.target.checked)} />
+              Include attachment in Class Memory
             </label>
             <textarea rows={3} value={starterCode} onChange={e => setStarterCode(e.target.value)} placeholder="Starter code (optional)..." className="w-full px-2.5 py-1.5 rounded outline-none font-mono text-[11px] resize-y" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
             <button type="submit" className="w-full py-2 rounded cursor-pointer border-none font-semibold text-xs" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)' }}>

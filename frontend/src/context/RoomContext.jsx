@@ -140,6 +140,8 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
   const [aiEnabled, setAiEnabled] = useState(true)
   const [aiHintsOnly, setAiHintsOnly] = useState(false)
   const [aiLearnEnabled, setAiLearnEnabled] = useState(true)
+  const [aiCodeIndexEnabled, setAiCodeIndexEnabled] = useState(false)
+  const [excludedCodeFiles, setExcludedCodeFiles] = useState([])
 
   useEffect(() => {
     let active = true
@@ -425,6 +427,8 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
       setAiEnabled(data.aiEnabled !== false)
       setAiHintsOnly(!!data.aiHintsOnly)
       setAiLearnEnabled(data.aiLearnEnabled !== false)
+      setAiCodeIndexEnabled(!!data.aiCodeIndexEnabled)
+      setExcludedCodeFiles(Array.isArray(data.excludedCodeFiles) ? data.excludedCodeFiles : [])
       if (data.users) setServerUsers(data.users)
       if (data.spotlightClientId && !data.isHost && newProvider.awareness.clientID !== data.spotlightClientId) {
         dispatch({ type: ACTIONS.SET_FOLLOWING, payload: data.spotlightClientId })
@@ -465,6 +469,14 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
 
     sock.on('kb:learn-changed', ({ enabled }) => {
       setAiLearnEnabled(!!enabled)
+    })
+
+    sock.on('kb:code-index-changed', ({ enabled }) => {
+      setAiCodeIndexEnabled(!!enabled)
+    })
+
+    sock.on('kb:file-excluded-changed', ({ excludedCodeFiles: list }) => {
+      if (Array.isArray(list)) setExcludedCodeFiles(list)
     })
 
     sock.on('users-updated', ({ users: srvUsers }) => {
@@ -936,6 +948,16 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
     mainSocket.emit('kb:set-learn', { enabled: !!enabled })
   }, [isHost, mainSocket])
 
+  const setKbCodeIndexEnabled = useCallback((enabled) => {
+    if (!isHost || !mainSocket) return
+    mainSocket.emit('kb:set-code-index', { enabled: !!enabled })
+  }, [isHost, mainSocket])
+
+  const setKbFileExcluded = useCallback((fileId, excluded) => {
+    if (!isHost || !mainSocket || !fileId) return
+    mainSocket.emit('kb:set-file-excluded', { fileId: String(fileId), excluded: !!excluded })
+  }, [isHost, mainSocket])
+
   const kickUser = useCallback((targetSocketId) => {
     if (!isHost || !mainSocket || !targetSocketId) return
     mainSocket.emit('host:kick', { targetSocketId })
@@ -983,6 +1005,8 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
     aiEnabled,
     aiHintsOnly,
     aiLearnEnabled,
+    aiCodeIndexEnabled,
+    excludedCodeFiles,
     forkedFrom,
     awaySummary,
     unsyncedTabs,
@@ -1001,6 +1025,8 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
     setRequireLogin,
     setAiPolicy,
     setKbLearnEnabled,
+    setKbCodeIndexEnabled,
+    setKbFileExcluded,
     kickUser,
     toggleUserReadOnly,
     grantWriteAccess,
@@ -1025,9 +1051,9 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
   }), [
     state, mergedUsers, provider, mainSocket, ydoc, yFiles, yFileTree, yMeta, yComments, yWhiteboard, comments,
     roomId, userName, sessionToken, isHost, userRole, isReadOnly, serverReadOnly, hasWriteAccess,
-    roomMode, modeConfig, publicEmbedEnabled, requireLogin, aiEnabled, aiHintsOnly, aiLearnEnabled, forkedFrom, awaySummary, unsyncedTabs, fontSize, setFontSize,
+    roomMode, modeConfig, publicEmbedEnabled, requireLogin, aiEnabled, aiHintsOnly, aiLearnEnabled, aiCodeIndexEnabled, excludedCodeFiles, forkedFrom, awaySummary, unsyncedTabs, fontSize, setFontSize,
     passwordRequired, passwordError, submitPassword, roomError, kickedMessage, roomDeletedMessage, examStatus, executionAvailable,
-    setRoomMode, setPublicEmbedEnabled, setRequireLogin, setAiPolicy, setKbLearnEnabled, kickUser, toggleUserReadOnly, grantWriteAccess, transferHost,
+    setRoomMode, setPublicEmbedEnabled, setRequireLogin, setAiPolicy, setKbLearnEnabled, setKbCodeIndexEnabled, setKbFileExcluded, kickUser, toggleUserReadOnly, grantWriteAccess, transferHost,
     createFile, createFolder, deleteFile, renameFile, setFileLanguage, getFileContent, markTabSyncing,
     openTab, closeTab, setActiveFile, toggleHand, addComment, replyComment, toggleResolveComment, deleteComment,
   ])

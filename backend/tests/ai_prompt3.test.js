@@ -230,6 +230,11 @@ describe('Prompt AI-3: Teacher code snapshots into Class Memory', () => {
     ]))
     await new Promise((r) => setTimeout(r, 200))
 
+    // Enable "Index my code" (default OFF per Prompt J)
+    const idxEv = waitEvent(hostSock, 'kb:code-index-changed', 1500)
+    hostSock.emit('kb:set-code-index', { enabled: true })
+    assert.equal((await idxEv)?.enabled, true)
+
     // Save checkpoints
     const kbUpdPromise = waitEvent(hostSock, 'kb:updated', 2500)
     hostSock.emit('checkpoint:save', { label: 'Lecture v1' })
@@ -237,22 +242,30 @@ describe('Prompt AI-3: Teacher code snapshots into Class Memory', () => {
     assert.ok(await kbUpdPromise, 'Saving checkpoint after host code edit must emit kb:updated')
     await new Promise((r) => setTimeout(r, 150))
 
-    // Verify kb_items & kb_chunks
+    // Verify kb_items (starts pending)
     const db = new Database(dbPath, { readonly: true })
     const pairItems = db.prepare("SELECT * FROM kb_items WHERE room_id = ? AND source_type = 'code' AND deleted_at IS NULL").all(pairRoom)
-    const pairChunks = db.prepare('SELECT * FROM kb_chunks WHERE room_id = ?').all(pairRoom)
     const examItems = db.prepare('SELECT * FROM kb_items WHERE room_id = ?').all(examRoom)
     db.close()
 
     assert.equal(pairItems.length, 1, 'Exactly one host file <= 50KB must be ingested (skip student file and >50KB file)')
+    assert.equal(pairItems[0].status, 'pending')
     assert.equal(examItems.length, 0, 'Exam room checkpoints must never ingest code')
 
-    const codeChunk = pairChunks.find((c) => c.item_id === pairItems[0].id)
-    assert.ok(codeChunk)
-    const meta = JSON.parse(codeChunk.meta_json || '{}')
+    const meta = JSON.parse(pairItems[0].draft_meta_json || '{}')
     assert.equal(meta.fileName, 'search.js')
     assert.equal(meta.language, 'javascript')
     assert.ok(meta.diffSummary && meta.diffSummary.length > 0, 'Meta must include a short diffSummary')
+
+    // Host publishes the pending code snapshot -> chunks created & searchable
+    const pubListP = waitEvent(hostSock, 'kb:list', 2000)
+    hostSock.emit('kb:publish', { itemId: pairItems[0].id })
+    await pubListP
+
+    const dbPub = new Database(dbPath, { readonly: true })
+    const pairChunks = dbPub.prepare('SELECT * FROM kb_chunks WHERE room_id = ?').all(pairRoom)
+    dbPub.close()
+    assert.ok(pairChunks.some((c) => c.item_id === pairItems[0].id))
     assert.ok(!pairChunks.some((c) => c.text.includes('student_only_file')), 'Student code must never enter KB')
 
     // Unchanged file skipped on repeat checkpoint
@@ -332,6 +345,10 @@ describe('Prompt AI-3: Teacher code snapshots into Class Memory', () => {
     const hostSock = await connectSocket(srv.baseUrl, { extraHeaders: { Cookie: prof.cookies.headerString } })
     t.after(() => hostSock.disconnect())
     await new Promise((r) => { hostSock.once('room-joined', r); hostSock.emit('join-room', { roomId }) })
+
+    const idxEv = waitEvent(hostSock, 'kb:code-index-changed', 1500)
+    hostSock.emit('kb:set-code-index', { enabled: true })
+    assert.equal((await idxEv)?.enabled, true)
 
     const hostYjs = yClientIo(`${srv.baseUrl}/yjs|${roomId}`, {
       transports: ['websocket'],

@@ -207,16 +207,15 @@ describe('Prompt AI-5: Teacher insights, topic gaps, student usage, privacy & 90
     assert.ok(Array.isArray(topicGaps) && topicGaps.length === 1)
     assert.equal(topicGaps[0].question, 'Explain Red-Black Trees balancing')
 
-    // Privacy: student names MUST NOT appear on topQuestions or topicGaps!
-    const qSerialized = JSON.stringify({ topQuestions, topicGaps })
-    assert.equal(qSerialized.includes('StuInsAlpha'), false, 'Student names must not appear on topQuestions/topicGaps by default')
-    assert.equal(qSerialized.includes('StuInsBeta'), false, 'Student names must not appear on topQuestions/topicGaps by default')
+    // Privacy: student names MUST NOT appear in topQuestions, topicGaps, or studentUsage ("Student 1", "Student 2")!
+    const allInsightsJson = JSON.stringify({ topQuestions, topicGaps, studentUsage })
+    assert.equal(allInsightsJson.includes('StuInsAlpha'), false, 'Student names must stay hidden in overview insights')
+    assert.equal(allInsightsJson.includes('StuInsBeta'), false, 'Student names must stay hidden in overview insights')
 
-    // Per-student usage counts
-    const usageA = studentUsage.find((u) => u.username === 'StuInsAlpha')
-    const usageB = studentUsage.find((u) => u.username === 'StuInsBeta')
-    assert.equal(usageA?.questionCount, 3)
-    assert.equal(usageB?.questionCount, 1)
+    // Per-student anonymized usage counts
+    assert.equal(studentUsage.length, 2)
+    assert.deepEqual(studentUsage.map((u) => u.username), ['Student 1', 'Student 2'])
+    assert.deepEqual(studentUsage.map((u) => u.questionCount).sort((a, b) => a - b), [1, 3])
 
     // Opening question detail reveals student attribution ONLY then
     const detailUrl = `${srv.baseUrl}/api/teacher/ai-insights/detail?roomId=${encodeURIComponent(roomId)}&question=${encodeURIComponent('How does recursion work?')}`

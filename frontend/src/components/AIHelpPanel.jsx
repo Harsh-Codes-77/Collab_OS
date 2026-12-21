@@ -81,8 +81,10 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
     aiEnabled,
     aiHintsOnly,
     aiLearnEnabled,
+    aiCodeIndexEnabled,
     setAiPolicy,
     setKbLearnEnabled,
+    setKbCodeIndexEnabled,
   } = useRoom()
 
   const [aiMode, setAiMode] = useState('class') // 'class' | 'coding'
@@ -401,7 +403,7 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
             />
             <span>Hints Only</span>
           </label>
-          <label className="flex items-center gap-1.5 cursor-pointer w-full pt-1" style={{ borderTop: '1px solid var(--color-border)' }} htmlFor="ai-host-learn">
+          <label className="flex items-center gap-1.5 cursor-pointer pt-1" style={{ borderTop: '1px solid var(--color-border)' }} htmlFor="ai-host-learn">
             <input
               id="ai-host-learn"
               type="checkbox"
@@ -410,6 +412,16 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
             />
             <span>Learn from this room</span>
           </label>
+          <label className="flex items-center gap-1.5 cursor-pointer pt-1" style={{ borderTop: '1px solid var(--color-border)' }} htmlFor="ai-host-code-index">
+            <input
+              id="ai-host-code-index"
+              type="checkbox"
+              checked={!!aiCodeIndexEnabled}
+              disabled={!aiLearnEnabled}
+              onChange={(e) => setKbCodeIndexEnabled(e.target.checked)}
+            />
+            <span>Index my code</span>
+          </label>
         </div>
       )}
 
@@ -417,6 +429,7 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
         <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-3">
           {(() => {
             const pendingVoice = kbItems.filter((i) => i.source_type === 'voice' && i.status === 'pending')
+            const pendingApprovals = kbItems.filter((i) => i.source_type !== 'voice' && i.status === 'pending')
             const publishedItems = kbItems.filter((i) => i.status !== 'pending')
 
             const getEditableLines = (item) => {
@@ -521,6 +534,56 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
                         </div>
                       )
                     })}
+                  </div>
+                )}
+
+                {pendingApprovals.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between px-1">
+                      <span className="text-[11px] font-semibold" style={{ color: 'var(--color-accent)' }}>
+                        Teacher Approval Required ({pendingApprovals.length})
+                      </span>
+                    </div>
+                    {pendingApprovals.map((item) => (
+                      <div
+                        key={item.id}
+                        className="p-2.5 rounded-md space-y-2"
+                        style={{ background: 'var(--color-surface)', border: '1px solid var(--color-accent-border)' }}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium truncate" style={{ color: 'var(--color-text)' }}>{item.title}</div>
+                            <div className="text-[10px] mt-0.5 flex items-center gap-1.5" style={{ color: 'var(--color-text-3)' }}>
+                              <span className="uppercase">{item.source_type}</span>
+                              <span>· PENDING APPROVAL</span>
+                              {item.meta?.diffSummary && <span className="truncate">· {item.meta.diffSummary}</span>}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => mainSocket?.emit('kb:delete', { itemId: item.id })}
+                            className="p-1 rounded cursor-pointer bg-transparent border-none hover:bg-white/10 shrink-0"
+                            style={{ color: 'var(--color-error)' }}
+                            aria-label={`Discard ${item.title}`}
+                          >
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                        {item.draftText && (
+                          <pre className="text-[10px] p-1.5 rounded max-h-20 overflow-y-auto whitespace-pre-wrap font-mono m-0" style={{ background: 'var(--color-bg)', color: 'var(--color-text-3)' }}>
+                            {item.draftText.slice(0, 260)}{item.draftText.length > 260 ? '…' : ''}
+                          </pre>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => mainSocket?.emit('kb:publish', { itemId: item.id })}
+                          className="w-full py-1 px-2 rounded text-[10px] font-semibold cursor-pointer border-none"
+                          style={{ background: 'var(--color-teal)', color: '#0b0e14' }}
+                        >
+                          Publish to class memory
+                        </button>
+                      </div>
+                    ))}
                   </div>
                 )}
 

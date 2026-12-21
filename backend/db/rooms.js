@@ -64,6 +64,12 @@ export function updateRoom(id, data) {
   if (data.ai_enabled !== undefined) { fields.push('ai_enabled = ?'); values.push(data.ai_enabled ? 1 : 0) }
   if (data.ai_hints_only !== undefined) { fields.push('ai_hints_only = ?'); values.push(data.ai_hints_only ? 1 : 0) }
   if (data.ai_learn_enabled !== undefined) { fields.push('ai_learn_enabled = ?'); values.push(data.ai_learn_enabled ? 1 : 0) }
+  if (data.ai_code_index_enabled !== undefined) { fields.push('ai_code_index_enabled = ?'); values.push(data.ai_code_index_enabled ? 1 : 0) }
+  if (data.ai_code_excluded_files !== undefined) {
+    const val = Array.isArray(data.ai_code_excluded_files) ? JSON.stringify(data.ai_code_excluded_files) : String(data.ai_code_excluded_files || '[]')
+    fields.push('ai_code_excluded_files = ?')
+    values.push(val)
+  }
   if (data.settings !== undefined) { fields.push('settings = ?'); values.push(JSON.stringify(data.settings)) }
 
   if (fields.length === 0) return

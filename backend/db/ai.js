@@ -292,9 +292,9 @@ export function getTeacherAiInsights(ownerUserId) {
     GROUP BY l.user_id
     ORDER BY questionCount DESC, lastAskedAt DESC
     LIMIT 100
-  `).all(ownerUserId).map((row) => ({
-    userId: row.userId,
-    username: row.username,
+  `).all(ownerUserId).map((row, idx) => ({
+    userId: `student-${idx + 1}`,
+    username: `Student ${idx + 1}`,
     questionCount: Number(row.questionCount || 0),
     classQuestions: Number(row.classQuestions || 0),
     codingQuestions: Number(row.codingQuestions || 0),

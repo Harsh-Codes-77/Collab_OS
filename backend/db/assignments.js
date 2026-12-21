@@ -69,10 +69,11 @@ export function upsertAssignment(roomId, data) {
   const id = (!data.id || (existing && existing.room_id !== roomId)) ? uuidv4() : data.id
   const cleanDueAt = parseIsoDueAt(data.dueAt)
   const allowLate = data.allowLate ? 1 : 0
+  const includeAttachmentInKb = data.includeAttachmentInKb ? 1 : 0
 
   db.prepare(`
-    INSERT INTO assignments (id, room_id, title, description, language, starter_code, attachment_name, attachment_text, max_points, due_at, allow_late, created_by)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO assignments (id, room_id, title, description, language, starter_code, attachment_name, attachment_text, max_points, due_at, allow_late, include_attachment_in_kb, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(id) DO UPDATE SET
       title = excluded.title,
       description = excluded.description,
@@ -82,7 +83,8 @@ export function upsertAssignment(roomId, data) {
       attachment_text = CASE WHEN excluded.attachment_text != '' THEN excluded.attachment_text ELSE assignments.attachment_text END,
       max_points = excluded.max_points,
       due_at = excluded.due_at,
-      allow_late = excluded.allow_late
+      allow_late = excluded.allow_late,
+      include_attachment_in_kb = excluded.include_attachment_in_kb
   `).run(
     id,
     roomId,
@@ -95,6 +97,7 @@ export function upsertAssignment(roomId, data) {
     Math.max(1, parseInt(data.maxPoints, 10) || 100),
     cleanDueAt,
     allowLate,
+    includeAttachmentInKb,
     String(data.createdBy || '').slice(0, 60)
   )
 

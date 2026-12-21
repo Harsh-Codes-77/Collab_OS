@@ -266,6 +266,7 @@ export const SOCKET_SCHEMAS = {
     description: z.string().max(20_000).optional(),
     dueAt: optShortStr,
     allowLate: z.boolean().optional(),
+    includeAttachmentInKb: z.boolean().optional(),
     maxScore: z.number().min(1).max(10000).optional(),
   }).passthrough(),
 
@@ -338,6 +339,26 @@ export const SOCKET_SCHEMAS = {
 
   'kb:set-learn': z.object({
     enabled: z.boolean(),
+  }),
+
+  'kb:set-code-index': z.object({
+    enabled: z.boolean(),
+  }),
+
+  'kb:set-file-excluded': z.object({
+    fileId: idStr,
+    excluded: z.boolean(),
+  }),
+
+  'kb:publish': z.object({
+    itemId: idStr,
+    title: z.string().trim().max(200).optional(),
+    text: z.string().max(50_000).optional(),
+    lines: z.array(z.object({
+      id: optIdStr,
+      text: z.string().trim().min(1).max(1000),
+      timestamp: z.union([z.number(), z.string().max(64)]).optional(),
+    })).max(200).optional(),
   }),
 
   'kb:voice-lines': z.object({

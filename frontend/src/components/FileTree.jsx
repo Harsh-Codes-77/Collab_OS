@@ -6,7 +6,11 @@ import {
 } from 'lucide-react'
 
 export default function FileTree() {
-  const { files, createFile, createFolder, deleteFile, renameFile, openTab, activeFileId, isReadOnly } = useRoom()
+  const {
+    files, createFile, createFolder, deleteFile, renameFile, openTab, activeFileId, isReadOnly,
+    isHost, roomMode, excludedCodeFiles = [], setKbFileExcluded,
+  } = useRoom()
+  const canConfigureKbFiles = isHost && !['exam', 'interview'].includes(roomMode)
   const [expandedFolders, setExpandedFolders] = useState(new Set())
   const [creatingIn, setCreatingIn] = useState(null)
   const [renamingId, setRenamingId] = useState(null)
@@ -149,6 +153,7 @@ export default function FileTree() {
         onContextMenu={handleContextMenu}
         deleteFile={deleteFile}
         isReadOnly={isReadOnly}
+        excludedCodeFiles={excludedCodeFiles}
       />
 
       {creatingIn && creatingIn.parentId === null && (
@@ -163,6 +168,13 @@ export default function FileTree() {
       {contextMenu && !isReadOnly && (
         <ContextMenuOverlay
           {...contextMenu}
+          canConfigureKb={canConfigureKbFiles && contextMenu.file?.type === 'file'}
+          isExcluded={excludedCodeFiles.includes(contextMenu.file?.id)}
+          onToggleExclude={() => {
+            const fid = contextMenu.file.id
+            setKbFileExcluded(fid, !excludedCodeFiles.includes(fid))
+            setContextMenu(null)
+          }}
           onRename={() => { setRenamingId(contextMenu.file.id); setContextMenu(null) }}
           onDelete={() => { deleteFile(contextMenu.file.id); setContextMenu(null) }}
           onNewFile={() => {
@@ -405,7 +417,7 @@ function RenameInput({ defaultValue, onSubmit, onCancel }) {
   )
 }
 
-function ContextMenuOverlay({ x, y, onRename, onDelete, onNewFile, onNewFolder, onClose }) {
+function ContextMenuOverlay({ x, y, canConfigureKb, isExcluded, onToggleExclude, onRename, onDelete, onNewFile, onNewFolder, onClose }) {
   return (
     <div className="fixed inset-0" style={{ zIndex: 50 }} onClick={onClose}>
       <div
@@ -443,6 +455,15 @@ function ContextMenuOverlay({ x, y, onRename, onDelete, onNewFile, onNewFolder, 
         >
           <Pencil size={13} /> Rename
         </button>
+        {canConfigureKb && (
+          <button onClick={onToggleExclude} className="w-full text-left px-3 py-1.5 flex items-center gap-2 cursor-pointer"
+            style={{ color: 'var(--color-text-4)', background: 'none', border: 'none' }}
+            onMouseEnter={(e) => e.currentTarget.style.background = 'var(--color-surface-raised)'}
+            onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
+          >
+            <span>{isExcluded ? 'Allow in Class Memory' : 'Do not index'}</span>
+          </button>
+        )}
         <button onClick={onDelete} className="w-full text-left px-3 py-1.5 flex items-center gap-2 cursor-pointer"
           style={{ color: 'var(--color-error)', background: 'none', border: 'none' }}
           onMouseEnter={(e) => e.currentTarget.style.background = 'var(--color-error-muted)'}

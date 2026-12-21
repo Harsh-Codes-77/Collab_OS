@@ -436,6 +436,8 @@ function runMigrations(db) {
   addColumnIfMissing(db, 'rooms', 'ai_enabled', 'INTEGER DEFAULT 1')
   addColumnIfMissing(db, 'rooms', 'ai_hints_only', 'INTEGER DEFAULT 0')
   addColumnIfMissing(db, 'rooms', 'ai_learn_enabled', 'INTEGER DEFAULT 1')
+  addColumnIfMissing(db, 'rooms', 'ai_code_index_enabled', 'INTEGER DEFAULT 0')
+  addColumnIfMissing(db, 'rooms', 'ai_code_excluded_files', "TEXT DEFAULT '[]'")
   addColumnIfMissing(db, 'rooms', 'owner_user_id', 'TEXT')
   addColumnIfMissing(db, 'rooms', 'deleted_at', 'DATETIME')
   addColumnIfMissing(db, 'room_participants', 'session_token', 'TEXT')
@@ -448,12 +450,21 @@ function runMigrations(db) {
   addColumnIfMissing(db, 'exams', 'attempt_limit', 'INTEGER')
   addColumnIfMissing(db, 'assignment_submissions', 'user_id', 'TEXT')
   addColumnIfMissing(db, 'assignments', 'allow_late', 'INTEGER DEFAULT 0')
+  addColumnIfMissing(db, 'assignments', 'include_attachment_in_kb', 'INTEGER DEFAULT 0')
   addColumnIfMissing(db, 'exam_proctor_events', 'user_id', 'TEXT')
   addColumnIfMissing(db, 'room_bans', 'ip_ua_hash', 'TEXT')
   addColumnIfMissing(db, 'kb_items', 'status', "TEXT NOT NULL DEFAULT 'published'")
   addColumnIfMissing(db, 'kb_items', 'draft_text', 'TEXT')
   addColumnIfMissing(db, 'kb_items', 'draft_lines_json', 'TEXT')
+  addColumnIfMissing(db, 'kb_items', 'draft_meta_json', "TEXT DEFAULT '{}'")
   addColumnIfMissing(db, 'ai_usage', 'status', "TEXT NOT NULL DEFAULT 'completed'")
+
+  // Cleanup migration: remove any Class Memory items previously leaked by extract-document
+  db.exec(`
+    DELETE FROM kb_chunks WHERE item_id IN (SELECT id FROM kb_items WHERE source_id LIKE 'extract-%');
+    DELETE FROM kb_chunks_fts WHERE item_id IN (SELECT id FROM kb_items WHERE source_id LIKE 'extract-%');
+    DELETE FROM kb_items WHERE source_id LIKE 'extract-%';
+  `)
   addColumnIfMissing(db, 'study_group_members', 'user_id', 'TEXT')
 
   // Rebuild legacy exam_submissions table if it still enforces UNIQUE(room_id, question_id, username)
