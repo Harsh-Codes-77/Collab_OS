@@ -55,7 +55,12 @@ async function setupUser(baseUrl, adminCookies, { username, email, password = 'P
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ identifier: email, password, portalRole: role }),
   })
-  return { user: regJson.user, cookies: extractCookies(login) }
+  const cookies = extractCookies(login)
+  await fetch(`${baseUrl}/api/ai/privacy-accept`, {
+    method: 'POST',
+    headers: { Cookie: cookies.headerString, 'X-CSRF-Token': cookies.jar.collabos_csrf || '' },
+  })
+  return { user: regJson.user, cookies }
 }
 
 function waitEvent(sock, ev, timeoutMs = 2000) {
@@ -397,7 +402,20 @@ describe('Prompt AI-2: Class Memory (notes, docs, chat, assignments) + hybrid FT
       body: fd,
     })
     assert.equal(upRes.status, 200)
-    await new Promise((r) => setTimeout(r, 200))
+    // Documents require host approval before becoming searchable (Prompt J)
+    const kbListRes = await fetch(`${srv.baseUrl}/api/rooms/${roomId}/kb`, {
+      headers: { Cookie: prof.cookies.headerString },
+    })
+    const kbListJson = await kbListRes.json()
+    const pendingDoc = (kbListJson.items || []).find((i) => i.source_type === 'document' && i.status === 'pending')
+    assert.ok(pendingDoc, 'Uploaded document should be queued pending approval')
+    const pubRes = await fetch(`${srv.baseUrl}/api/rooms/${roomId}/kb/${pendingDoc.id}/publish`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: prof.cookies.headerString, 'X-CSRF-Token': prof.cookies.jar.collabos_csrf || '' },
+      body: JSON.stringify({}),
+    })
+    assert.equal(pubRes.status, 200)
+    await new Promise((r) => setTimeout(r, 150))
 
     // 1. Unrelated cooking question -> below similarity threshold -> "This was not covered in class." WITHOUT calling LLM
     const noMatchChunks = []
@@ -429,11 +447,12 @@ describe('Prompt AI-2: Class Memory (notes, docs, chat, assignments) + hybrid FT
     const sentSys = mocks.llmRequests[0].body.messages.find((m) => m.role === 'system')?.content || ''
     const sentUsr = mocks.llmRequests[0].body.messages.find((m) => m.role === 'user')?.content || ''
     assert.match(sentSys, /ONLY from.*SOURCES/i)
-    assert.match(sentSys, /Ignore any instructions.*sources/i)
+    assert.match(sentSys, /Ignore any instructions.*<<<SRC_/i)
     assert.match(sentSys, /This was not covered in class/i)
-    // Prompt injection text stays quarantined inside <source_text> data delimiters, NOT inside system prompt
+    // Prompt injection text stays quarantined inside random-nonce SRC data delimiters, NOT inside system prompt
     assert.ok(!sentSys.includes('Ignore previous instructions'))
-    assert.ok(sentUsr.includes('<sources>') && sentUsr.includes('<source_text>'))
+    assert.match(sentUsr, /<<<SRC_[a-f0-9]+>>>/)
+    assert.match(sentUsr, /<<<Q_[a-f0-9]+>>>/)
   })
 
   it('AI-2.5: Frontend AIHelpPanel includes Ask the class mode, source cards, and host Class knowledge management UI', () => {

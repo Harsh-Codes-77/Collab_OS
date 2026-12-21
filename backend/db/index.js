@@ -393,6 +393,8 @@ function runMigrations(db) {
       room_id TEXT NOT NULL,
       text TEXT NOT NULL,
       embedding BLOB,
+      embed_model TEXT DEFAULT '',
+      embed_dim INTEGER DEFAULT 0,
       token_count INTEGER DEFAULT 0,
       meta_json TEXT DEFAULT '{}',
       FOREIGN KEY (item_id) REFERENCES kb_items(id) ON DELETE CASCADE
@@ -457,6 +459,9 @@ function runMigrations(db) {
   addColumnIfMissing(db, 'kb_items', 'draft_text', 'TEXT')
   addColumnIfMissing(db, 'kb_items', 'draft_lines_json', 'TEXT')
   addColumnIfMissing(db, 'kb_items', 'draft_meta_json', "TEXT DEFAULT '{}'")
+  addColumnIfMissing(db, 'kb_chunks', 'embed_model', "TEXT DEFAULT ''")
+  addColumnIfMissing(db, 'kb_chunks', 'embed_dim', 'INTEGER DEFAULT 0')
+  addColumnIfMissing(db, 'users', 'ai_privacy_accepted_at', 'DATETIME')
   addColumnIfMissing(db, 'ai_usage', 'status', "TEXT NOT NULL DEFAULT 'completed'")
 
   // Cleanup migration: remove any Class Memory items previously leaked by extract-document

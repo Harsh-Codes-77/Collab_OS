@@ -1,5 +1,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
+import { Link } from 'react-router-dom'
 import { useRoom } from '../context/RoomContext'
+import { useAuth } from '../context/AuthContext'
 import { Sparkles, Send, Square, Copy, Check, AlertCircle, ShieldCheck, X, BookOpen, Trash2, Code2, Mic } from 'lucide-react'
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
@@ -87,6 +89,7 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
     setKbCodeIndexEnabled,
   } = useRoom()
 
+  const { authFetch } = useAuth()
   const [aiMode, setAiMode] = useState('class') // 'class' | 'coding'
   const [hostTab, setHostTab] = useState(initialHostTab || 'chat') // 'chat' | 'knowledge'
   const [kbItems, setKbItems] = useState([])
@@ -96,7 +99,15 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
   const [includeCode, setIncludeCode] = useState(true)
   const [loading, setLoading] = useState(false)
   const [errorMsg, setErrorMsg] = useState('')
-  const [statusState, setStatusState] = useState({ checked: false, enabled: false, configured: true, reason: '' })
+  const [statusState, setStatusState] = useState({
+    checked: false,
+    enabled: false,
+    configured: true,
+    reason: '',
+    providerName: '',
+    privacyAccepted: true,
+    acceptingPrivacy: false,
+  })
   const endRef = useRef(null)
   const activeFile = files?.find((f) => f.id === activeFileId) || null
   const isGuest = !userRole || userRole === 'guest'
@@ -112,25 +123,52 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
       .then(({ ok, body }) => {
         if (cancelled) return
         if (!ok) {
-          setStatusState({ checked: true, enabled: false, configured: false, reason: body?.error || 'AI unavailable' })
+          setStatusState((prev) => ({
+            ...prev,
+            checked: true,
+            enabled: false,
+            configured: false,
+            reason: body?.error || 'AI unavailable',
+          }))
           return
         }
-        setStatusState({
+        setStatusState((prev) => ({
+          ...prev,
           checked: true,
           enabled: !!body.enabled,
           configured: body.configured !== false,
           reason: body.reason || '',
-        })
+          providerName: body.providerName || '',
+          privacyAccepted: body.privacyAccepted !== false,
+        }))
       })
       .catch(() => {
         if (!cancelled) {
-          setStatusState({ checked: true, enabled: false, configured: false, reason: 'Unable to check AI status' })
+          setStatusState((prev) => ({
+            ...prev,
+            checked: true,
+            enabled: false,
+            configured: false,
+            reason: 'Unable to check AI status',
+          }))
         }
       })
     return () => {
       cancelled = true
     }
   }, [isOpen, roomId, roomMode, aiEnabled, isGuest])
+
+  const handleAcceptPrivacy = useCallback(async () => {
+    setStatusState((prev) => ({ ...prev, acceptingPrivacy: true }))
+    setErrorMsg('')
+    try {
+      await authFetch('/api/ai/privacy-accept', { method: 'POST' })
+      setStatusState((prev) => ({ ...prev, privacyAccepted: true, acceptingPrivacy: false }))
+    } catch (err) {
+      setErrorMsg(err.message || 'Unable to save privacy acceptance')
+      setStatusState((prev) => ({ ...prev, acceptingPrivacy: false }))
+    }
+  }, [authFetch])
 
   useEffect(() => {
     if (isOpen && initialHostTab === 'knowledge' && isHost) {
@@ -201,8 +239,15 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
       )
     }
 
-    const onError = ({ message }) => {
+    const onError = ({ code, message, providerName }) => {
       setLoading(false)
+      if (code === 'PRIVACY_CONSENT_REQUIRED') {
+        setStatusState((prev) => ({
+          ...prev,
+          privacyAccepted: false,
+          providerName: providerName || prev.providerName,
+        }))
+      }
       setErrorMsg(message || 'AI request failed')
     }
 
@@ -391,7 +436,7 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
               checked={aiEnabled}
               onChange={(e) => setAiPolicy(e.target.checked, aiHintsOnly)}
             />
-            <span>AI Enabled</span>
+            <span>Allow AI for this class</span>
           </label>
           <label className="flex items-center gap-1.5 cursor-pointer" htmlFor="ai-host-hints-only">
             <input
@@ -633,8 +678,30 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
         <>
           <div className="px-3 py-1.5 text-[10px] flex items-center gap-1.5 shrink-0" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-3)' }}>
             <ShieldCheck size={11} style={{ color: 'var(--color-teal)', flexShrink: 0 }} />
-            <span>Questions (and optional current file code) are sent to the configured AI provider.</span>
+            <span>Your question and, if you tick it, your code are sent to {statusState.providerName || 'the configured AI provider'}.</span>
           </div>
+
+          {!aiBlockedBanner && statusState.checked && !statusState.privacyAccepted && (
+            <div className="mx-2.5 mt-2 p-3 rounded-md space-y-2 text-xs shrink-0" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-accent-border)' }}>
+              <div className="font-semibold" style={{ color: 'var(--color-text)' }}>
+                AI Privacy Notice
+              </div>
+              <p className="m-0 leading-relaxed" style={{ color: 'var(--color-text-4)', fontSize: '11px' }}>
+                Your question and, if you tick it, your code are sent to{' '}
+                <strong style={{ color: 'var(--color-text-6)' }}>{statusState.providerName || 'the configured AI provider'}</strong>.{' '}
+                <Link to="/privacy" className="underline" style={{ color: 'var(--color-accent)' }}>Read privacy details</Link>
+              </p>
+              <button
+                type="button"
+                disabled={statusState.acceptingPrivacy}
+                onClick={handleAcceptPrivacy}
+                className="w-full py-1.5 px-2.5 rounded text-xs font-medium cursor-pointer border-none disabled:opacity-50"
+                style={{ background: 'var(--color-accent)', color: '#0a0a0a' }}
+              >
+                {statusState.acceptingPrivacy ? 'Saving...' : 'Accept & Continue'}
+              </button>
+            </div>
+          )}
 
           {aiBlockedBanner && (
             <div className="mx-2.5 mt-2 p-2.5 rounded-md text-xs flex items-start gap-2" style={{ background: 'rgba(240, 195, 90, 0.1)', border: '1px solid rgba(240, 195, 90, 0.3)', color: '#f0c35a' }}>
@@ -741,7 +808,7 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
                 rows={2}
                 value={question}
                 maxLength={2000}
-                disabled={!!aiBlockedBanner || loading}
+                disabled={!!aiBlockedBanner || loading || (statusState.checked && !statusState.privacyAccepted)}
                 onChange={(e) => setQuestion(e.target.value)}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey) {
@@ -771,7 +838,7 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
               ) : (
                 <button
                   type="submit"
-                  disabled={!question.trim() || !!aiBlockedBanner}
+                  disabled={!question.trim() || !!aiBlockedBanner || (statusState.checked && !statusState.privacyAccepted)}
                   className="p-1.5 rounded cursor-pointer border-none disabled:opacity-40"
                   style={{ background: 'var(--color-accent)', color: '#0a0a0a' }}
                   aria-label="Ask AI"

@@ -210,6 +210,7 @@ export default function PublicShell({ children }) {
             <Link to="/modes" className="no-underline hover:underline" style={{ color: 'var(--color-text-4)' }}>Workspace Modes</Link>
             <Link to="/ai-assistant" className="no-underline hover:underline" style={{ color: 'var(--color-text-4)' }}>AI & Class Memory</Link>
             <Link to="/security" className="no-underline hover:underline" style={{ color: 'var(--color-text-4)' }}>Security & Stack</Link>
+            <Link to="/privacy" className="no-underline hover:underline" style={{ color: 'var(--color-text-4)' }}>Privacy</Link>
             <span style={{ color: 'var(--color-text-2)' }}>·</span>
             <a href="https://github.com/Harsh-Codes-77/Collab_OS" target="_blank" rel="noopener noreferrer" className="flex items-center gap-1.5 no-underline hover:underline" style={{ color: 'var(--color-text-4)' }}>
               <GithubIcon size={13} /> GitHub

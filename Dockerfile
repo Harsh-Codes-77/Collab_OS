@@ -30,8 +30,9 @@ COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist
 ENV NODE_ENV=production
 ENV PORT=5000
 ENV DB_PATH=/data/collabos.db
+ENV TRANSFORMERS_CACHE=/app/.transformers-cache
 
-RUN mkdir -p /data && chown -R node:node /data /app
+RUN mkdir -p /data /app/.transformers-cache && node scripts/download-model.js && chown -R node:node /data /app /app/.transformers-cache
 USER node
 
 EXPOSE 5000

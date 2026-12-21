@@ -3,6 +3,13 @@ const LOCAL_HASH_DIM = 384
 
 let cachedExtractorPromise = null
 
+export function getCurrentEmbedModel() {
+  const configured = (process.env.AI_EMBED_MODEL || '').trim()
+  if (configured) return configured
+  if (process.env.AI_EMBED_PROVIDER === 'local-hash') return 'local-hash'
+  return DEFAULT_EMBED_MODEL
+}
+
 function fnv1aHash(str, seed = 2166136261) {
   let h = seed >>> 0
   for (let i = 0; i < str.length; i++) {
@@ -13,8 +20,7 @@ function fnv1aHash(str, seed = 2166136261) {
 }
 
 /**
- * Deterministic pure-Node L2-normalized embedding fallback using word + char 3-gram features.
- * Keeps offline mode, environments without ONNX downloads, and unit tests fast and reliable.
+ * Deterministic pure-Node L2-normalized embedding ONLY for tests with AI_EMBED_PROVIDER=local-hash.
  */
 function localHashEmbed(text, dim = LOCAL_HASH_DIM) {
   const vec = new Float32Array(dim)
@@ -39,23 +45,31 @@ function localHashEmbed(text, dim = LOCAL_HASH_DIM) {
   let normSq = 0
   for (let i = 0; i < dim; i++) normSq += vec[i] * vec[i]
   const norm = Math.sqrt(normSq) || 1
-  const out = new Array(dim)
-  for (let i = 0; i < dim; i++) out[i] = vec[i] / norm
-  return out
+  for (let i = 0; i < dim; i++) vec[i] = vec[i] / norm
+  return vec
 }
 
 async function getTransformersExtractor() {
   if (cachedExtractorPromise) return cachedExtractorPromise
+  const modelName = getCurrentEmbedModel()
   cachedExtractorPromise = (async () => {
-    const modelName = (process.env.AI_EMBED_MODEL || DEFAULT_EMBED_MODEL).trim() || DEFAULT_EMBED_MODEL
-    const { pipeline } = await import('@huggingface/transformers')
-    return pipeline('feature-extraction', modelName)
+    try {
+      const mod = await import('@huggingface/transformers')
+      if (process.env.TRANSFORMERS_CACHE && mod.env) {
+        mod.env.cacheDir = process.env.TRANSFORMERS_CACHE
+      }
+      return await mod.pipeline('feature-extraction', modelName)
+    } catch (err) {
+      cachedExtractorPromise = null
+      throw err
+    }
   })()
   return cachedExtractorPromise
 }
 
 /**
- * Compute normalized embedding vectors for an array of strings.
+ * Compute normalized embedding Float32Arrays for an array of strings.
+ * NEVER falls back silently to local-hash on real model errors.
  */
 export async function embedTexts(texts) {
   const list = Array.isArray(texts) ? texts.map((t) => String(t || '')) : []
@@ -69,43 +83,46 @@ export async function embedTexts(texts) {
       body: JSON.stringify({ inputs: list }),
     })
     if (!res.ok) {
-      throw new Error(`Mock embedder failed with HTTP ${res.status}`)
+      throw new Error(`Embedding mock server failed with HTTP ${res.status}`)
     }
     const data = await res.json()
-    return Array.isArray(data?.vectors) ? data.vectors : list.map((t) => localHashEmbed(t))
-  }
-
-  if (process.env.AI_EMBED_MOCK === '1' || process.env.AI_EMBED_PROVIDER === 'local-hash') {
-    return list.map((t) => localHashEmbed(t))
-  }
-
-  try {
-    const extractor = await getTransformersExtractor()
-    const out = []
-    for (const item of list) {
-      const tensor = await extractor(item, { pooling: 'mean', normalize: true })
-      out.push(Array.from(tensor.data))
+    if (!Array.isArray(data?.vectors) || data.vectors.length !== list.length) {
+      throw new Error('Embedding mock server returned invalid vectors payload')
     }
-    return out
-  } catch {
+    return data.vectors.map((v) => Float32Array.from(v))
+  }
+
+  if (process.env.AI_EMBED_PROVIDER === 'local-hash') {
     return list.map((t) => localHashEmbed(t))
   }
+
+  const extractor = await getTransformersExtractor()
+  const out = []
+  for (const item of list) {
+    const tensor = await extractor(item, { pooling: 'mean', normalize: true })
+    out.push(new Float32Array(tensor.data))
+  }
+  return out
 }
 
 export async function embedText(text) {
   const [vec] = await embedTexts([text])
-  return vec || localHashEmbed(text)
+  return vec
 }
 
 export function vectorToBuffer(vec) {
-  const arr = Float32Array.from(Array.isArray(vec) ? vec : [])
-  return Buffer.from(arr.buffer, arr.byteOffset, arr.byteLength)
+  const f32 = vec instanceof Float32Array ? vec : Float32Array.from(Array.isArray(vec) ? vec : [])
+  return Buffer.from(f32.buffer, f32.byteOffset, f32.byteLength)
 }
 
-export function bufferToVector(buf) {
-  if (!buf || !Buffer.isBuffer(buf) || buf.byteLength < 4) return []
-  const copy = new Uint8Array(buf).buffer
-  return Array.from(new Float32Array(copy))
+export function bufferToFloat32(buf) {
+  if (!buf || !Buffer.isBuffer(buf) || buf.byteLength < 4) return new Float32Array(0)
+  if ((buf.byteOffset % 4) === 0 && (buf.byteLength % 4) === 0) {
+    return new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4)
+  }
+  const aligned = new Uint8Array(buf.byteLength)
+  aligned.set(buf)
+  return new Float32Array(aligned.buffer)
 }
 
 export function cosineSimilarity(a, b) {
@@ -114,9 +131,11 @@ export function cosineSimilarity(a, b) {
   let na = 0
   let nb = 0
   for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i]
-    na += a[i] * a[i]
-    nb += b[i] * b[i]
+    const av = a[i]
+    const bv = b[i]
+    dot += av * bv
+    na += av * av
+    nb += bv * bv
   }
   const denom = Math.sqrt(na) * Math.sqrt(nb)
   return denom > 0 ? dot / denom : 0

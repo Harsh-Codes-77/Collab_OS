@@ -1,8 +1,9 @@
 import Anthropic from '@anthropic-ai/sdk'
 
-const DEFAULT_ANTHROPIC_MODEL = 'claude-3-5-haiku-latest'
+const DEFAULT_ANTHROPIC_MODEL = 'claude-haiku-4-5-20251001'
 const DEFAULT_OPENROUTER_MODEL = 'openrouter/free'
 const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini'
+const DEFAULT_GROQ_MODEL = 'llama-3.1-8b-instant'
 
 function sanitizeProviderError(err) {
   let raw = String(err?.message || 'AI provider error')
@@ -17,7 +18,7 @@ function sanitizeProviderError(err) {
     .replace(/Bearer\s+[A-Za-z0-9._-]+/gi, 'Bearer [redacted]')
 }
 
-function resolveAiConfig() {
+export function resolveAiConfig() {
   const explicit = (process.env.AI_PROVIDER || '').trim().toLowerCase()
   const openRouterKey = (process.env.OPENROUTER_API_KEY || '').trim()
   const openAiCompatKey = (process.env.AI_API_KEY || process.env.OPENAI_API_KEY || '').trim()
@@ -36,6 +37,7 @@ function resolveAiConfig() {
     if (!apiKey) return null
     return {
       provider: 'openrouter',
+      displayName: (process.env.AI_PROVIDER_NAME || '').trim() || 'OpenRouter',
       apiKey,
       baseURL: customBaseUrl || 'https://openrouter.ai/api/v1',
       model: (process.env.AI_MODEL || DEFAULT_OPENROUTER_MODEL).trim() || DEFAULT_OPENROUTER_MODEL,
@@ -45,17 +47,22 @@ function resolveAiConfig() {
   if (provider === 'openai' || provider === 'openai-compatible' || provider === 'groq') {
     const apiKey = openAiCompatKey || openRouterKey
     if (!apiKey) return null
+    const defaultModel = provider === 'groq' ? DEFAULT_GROQ_MODEL : DEFAULT_OPENAI_MODEL
+    const displayName = (process.env.AI_PROVIDER_NAME || '').trim() || (provider === 'groq' ? 'Groq' : 'OpenAI-compatible provider')
     return {
       provider: 'openai-compatible',
+      explicitProvider: provider,
+      displayName,
       apiKey,
       baseURL: customBaseUrl || (provider === 'groq' ? 'https://api.groq.com/openai/v1' : 'https://api.openai.com/v1'),
-      model: (process.env.AI_MODEL || DEFAULT_OPENAI_MODEL).trim() || DEFAULT_OPENAI_MODEL,
+      model: (process.env.AI_MODEL || defaultModel).trim() || defaultModel,
     }
   }
 
   if (provider === 'anthropic' && anthropicKey) {
     return {
       provider: 'anthropic',
+      displayName: (process.env.AI_PROVIDER_NAME || '').trim() || 'Anthropic',
       apiKey: anthropicKey,
       baseURL: (process.env.ANTHROPIC_BASE_URL || customBaseUrl).trim(),
       model: (process.env.AI_MODEL || DEFAULT_ANTHROPIC_MODEL).trim() || DEFAULT_ANTHROPIC_MODEL,
@@ -63,6 +70,40 @@ function resolveAiConfig() {
   }
 
   return null
+}
+
+export function getPublicProviderName() {
+  const custom = (process.env.AI_PROVIDER_NAME || '').trim()
+  if (custom) return custom
+  const cfg = resolveAiConfig()
+  if (cfg?.displayName) return cfg.displayName
+  const explicit = (process.env.AI_PROVIDER || '').trim().toLowerCase()
+  if (explicit === 'openrouter') return 'OpenRouter'
+  if (explicit === 'anthropic') return 'Anthropic'
+  if (explicit === 'groq') return 'Groq'
+  if (explicit === 'openai' || explicit === 'openai-compatible') return 'OpenAI-compatible provider'
+  return 'Not configured'
+}
+
+export function validateAiConfig() {
+  const cfg = resolveAiConfig()
+  const rawModel = (process.env.AI_MODEL || '').trim()
+  if (!cfg || !rawModel) return
+
+  const lower = rawModel.toLowerCase()
+  if (cfg.provider === 'anthropic') {
+    if (!lower.startsWith('claude-') || lower.includes('/')) {
+      throw new Error(`FATAL: AI_MODEL "${rawModel}" does not match AI_PROVIDER=anthropic (expected a claude-* model).`)
+    }
+  } else if (cfg.provider === 'openrouter') {
+    if (lower.startsWith('claude-') || (lower.startsWith('gpt-') && !lower.includes('/'))) {
+      throw new Error(`FATAL: AI_MODEL "${rawModel}" does not match AI_PROVIDER=openrouter (expected vendor/model or openrouter/free).`)
+    }
+  } else if (cfg.explicitProvider === 'openai' || cfg.explicitProvider === 'groq') {
+    if (lower.startsWith('openrouter/') || lower.startsWith('claude-')) {
+      throw new Error(`FATAL: AI_MODEL "${rawModel}" does not match AI_PROVIDER=${cfg.explicitProvider}.`)
+    }
+  }
 }
 
 export function isAiConfigured() {

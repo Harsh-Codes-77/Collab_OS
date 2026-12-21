@@ -50,7 +50,12 @@ async function setupUser(baseUrl, adminCookies, { username, email, password = 'P
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ identifier: email, password, portalRole: role }),
   })
-  return { user: regJson.user, cookies: extractCookies(login) }
+  const cookies = extractCookies(login)
+  await fetch(`${baseUrl}/api/ai/privacy-accept`, {
+    method: 'POST',
+    headers: { Cookie: cookies.headerString, 'X-CSRF-Token': cookies.jar.collabos_csrf || '' },
+  })
+  return { user: regJson.user, cookies }
 }
 
 function waitEvent(sock, ev, timeoutMs = 2500) {

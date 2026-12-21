@@ -5,6 +5,7 @@ import bcrypt from 'bcrypt'
 import jwt from 'jsonwebtoken'
 import { v4 as uuidv4 } from 'uuid'
 import { getDb, DB_PATH } from './index.js'
+import { validateAiConfig } from '../ai/llm.js'
 
 const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '2h'
 
@@ -55,6 +56,8 @@ export function validateProductionConfig() {
       throw new Error('FATAL: In production, ADMIN_PASSWORD must be set.')
     }
   }
+
+  validateAiConfig()
 }
 
 function getJwtSecret() {
@@ -284,11 +287,23 @@ export function getUserById(id) {
   const db = getDb()
   const row = db.prepare(`
     SELECT id, username, email, role, status,
+           strftime('%Y-%m-%dT%H:%M:%SZ', ai_privacy_accepted_at) as ai_privacy_accepted_at,
            strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as created_at,
            strftime('%Y-%m-%dT%H:%M:%SZ', last_login) as last_login
     FROM users WHERE id = ?
   `).get(id)
   return row ? sanitizeUser(row) : null
+}
+
+export function acceptUserAiPrivacy(userId) {
+  const db = getDb()
+  db.prepare(`
+    UPDATE users
+    SET ai_privacy_accepted_at = COALESCE(ai_privacy_accepted_at, CURRENT_TIMESTAMP)
+    WHERE id = ?
+  `).run(userId)
+  const row = db.prepare("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ai_privacy_accepted_at) as ts FROM users WHERE id = ?").get(userId)
+  return row?.ts || new Date().toISOString()
 }
 
 export function countActiveAdmins() {

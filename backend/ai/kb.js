@@ -2,12 +2,23 @@ import crypto from 'crypto'
 import { v4 as uuidv4 } from 'uuid'
 import { getDb } from '../db/index.js'
 import { getRoom } from '../db/rooms.js'
-import { embedText, embedTexts, vectorToBuffer, bufferToVector, cosineSimilarity } from './embed.js'
+import { embedText, embedTexts, vectorToBuffer, bufferToFloat32, cosineSimilarity, getCurrentEmbedModel } from './embed.js'
 
 const CHUNK_TARGET_TOKENS = 500
 const CHUNK_OVERLAP_TOKENS = 80
 const RRF_K = 60
 export const MAX_KB_CODE_BYTES = 50 * 1024
+
+// Per-room in-memory cache of Float32 vectors & item index health (invalidated on ingest/delete/re-embed)
+const roomVectorCache = new Map()
+
+export function invalidateRoomVectorCache(roomId = null) {
+  if (!roomId) {
+    roomVectorCache.clear()
+    return
+  }
+  roomVectorCache.delete(String(roomId))
+}
 
 const ALLOWED_SOURCE_TYPES = new Set(['note', 'document', 'assignment', 'chat', 'code', 'voice'])
 
@@ -96,10 +107,50 @@ export async function ingestKbItem({
     return { ingested: false, reason: 'Empty content' }
   }
 
-  const vectors = await embedTexts(chunks.map((c) => c.text))
+  const cleanText = String(text || '').trim().slice(0, 50_000)
   const db = getDb()
   const cleanTitle = String(title || `${sourceType} material`).trim().slice(0, 200)
   const cleanSourceId = sourceId ? String(sourceId) : crypto.createHash('sha1').update(`${roomId}:${sourceType}:${text.slice(0, 200)}`).digest('hex')
+  const embedModel = getCurrentEmbedModel()
+
+  let vectors
+  try {
+    vectors = await embedTexts(chunks.map((c) => c.text))
+  } catch (err) {
+    console.error('Embedding failed in ingestKbItem:', err?.message || err)
+    const existingFail = db.prepare(`
+      SELECT id FROM kb_items
+      WHERE room_id = ? AND source_type = ? AND source_id = ?
+      LIMIT 1
+    `).get(roomId, sourceType, cleanSourceId)
+    const itemId = existingFail?.id || uuidv4()
+    const metaJson = JSON.stringify(meta && typeof meta === 'object' ? meta : {})
+
+    db.transaction(() => {
+      if (existingFail) {
+        db.prepare('DELETE FROM kb_chunks WHERE item_id = ?').run(itemId)
+        db.prepare('DELETE FROM kb_chunks_fts WHERE item_id = ?').run(itemId)
+        db.prepare(`
+          UPDATE kb_items
+          SET title = ?, created_by = ?, status = 'needs-reindex', draft_text = ?, draft_meta_json = ?, created_at = CURRENT_TIMESTAMP, deleted_at = NULL
+          WHERE id = ?
+        `).run(cleanTitle, String(createdBy || ''), cleanText, metaJson, itemId)
+      } else {
+        db.prepare(`
+          INSERT INTO kb_items (id, room_id, source_type, source_id, title, created_by, status, draft_text, draft_meta_json)
+          VALUES (?, ?, ?, ?, ?, ?, 'needs-reindex', ?, ?)
+        `).run(itemId, roomId, sourceType, cleanSourceId, cleanTitle, String(createdBy || ''), cleanText, metaJson)
+      }
+    })()
+
+    invalidateRoomVectorCache(roomId)
+    return {
+      ingested: false,
+      needsReindex: true,
+      itemId,
+      reason: err?.message || 'Embedding model unavailable',
+    }
+  }
 
   const existing = db.prepare(`
     SELECT id FROM kb_items
@@ -126,8 +177,8 @@ export async function ingestKbItem({
     }
 
     const insertChunk = db.prepare(`
-      INSERT INTO kb_chunks (id, item_id, room_id, text, embedding, token_count, meta_json)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO kb_chunks (id, item_id, room_id, text, embedding, token_count, meta_json, embed_model, embed_dim)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `)
     const insertFts = db.prepare(`
       INSERT INTO kb_chunks_fts (chunk_id, room_id, item_id, text)
@@ -136,14 +187,16 @@ export async function ingestKbItem({
 
     for (let i = 0; i < chunks.length; i++) {
       const chunkId = uuidv4()
-      const buf = vectorToBuffer(vectors[i])
+      const vec = vectors[i]
+      const buf = vectorToBuffer(vec)
       const metaJson = JSON.stringify({ ...meta, chunkIndex: i })
-      insertChunk.run(chunkId, itemId, roomId, chunks[i].text, buf, chunks[i].tokenCount, metaJson)
+      insertChunk.run(chunkId, itemId, roomId, chunks[i].text, buf, chunks[i].tokenCount, metaJson, embedModel, vec?.length || 0)
       insertFts.run(chunkId, roomId, itemId, chunks[i].text)
     }
   })
 
   runTx()
+  invalidateRoomVectorCache(roomId)
   return { ingested: true, itemId, chunkCount: chunks.length }
 }
 
@@ -163,6 +216,7 @@ export function deleteKbBySource(roomId, sourceType, sourceId) {
       db.prepare('DELETE FROM kb_chunks_fts WHERE item_id = ?').run(row.id)
     }
   })()
+  invalidateRoomVectorCache(roomId)
   return true
 }
 
@@ -176,6 +230,7 @@ export function deleteKbItem(roomId, itemId) {
     db.prepare('DELETE FROM kb_chunks WHERE item_id = ?').run(itemId)
     db.prepare('DELETE FROM kb_chunks_fts WHERE item_id = ?').run(itemId)
   })()
+  invalidateRoomVectorCache(roomId)
   return true
 }
 
@@ -273,6 +328,7 @@ export function savePendingKbItem({
     }
   })()
 
+  invalidateRoomVectorCache(roomId)
   return { saved: true, itemId, title: cleanTitle, status: 'pending' }
 }
 
@@ -637,16 +693,170 @@ export async function ingestHostCodeSnapshots({
   return { ingestedCount, skipped }
 }
 
+const FTS_STOPWORDS = new Set([
+  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'what', 'when', 'where',
+  'who', 'why', 'how', 'are', 'was', 'were', 'does', 'did', 'can', 'could',
+  'would', 'should', 'explain', 'describe', 'tell', 'about', 'define', 'into',
+  'is', 'in', 'on', 'at', 'to', 'of', 'or', 'an', 'do', 'it', 'be', 'by', 'as',
+])
+
 function buildSafeFtsMatchQuery(query) {
   const tokens = String(query || '').match(/[a-zA-Z0-9_]{2,}/g) || []
-  const unique = Array.from(new Set(tokens.slice(0, 12)))
+  const filtered = tokens.filter((t) => !FTS_STOPWORDS.has(t.toLowerCase()))
+  const unique = Array.from(new Set(filtered.slice(0, 12)))
   if (unique.length === 0) return ''
   return unique.map((t) => `"${t}"`).join(' OR ')
 }
 
+function getCachedRoomKb(db, roomId) {
+  const key = String(roomId)
+  const cached = roomVectorCache.get(key)
+  if (cached) return cached
+
+  const reindexTypes = db.prepare(`
+    SELECT DISTINCT source_type
+    FROM kb_items
+    WHERE room_id = ? AND deleted_at IS NULL AND status = 'needs-reindex'
+  `).all(roomId).map((r) => r.source_type)
+
+  const rawRows = db.prepare(`
+    SELECT c.id as chunk_id, c.item_id, c.room_id, c.text, c.embedding, c.meta_json,
+           COALESCE(c.embed_model, '') as embed_model,
+           COALESCE(c.embed_dim, 0) as embed_dim,
+           i.title, i.source_type,
+           strftime('%Y-%m-%dT%H:%M:%SZ', i.created_at) as created_at
+    FROM kb_chunks c
+    JOIN kb_items i ON i.id = c.item_id
+    WHERE c.room_id = ? AND i.room_id = ? AND i.deleted_at IS NULL AND COALESCE(i.status, 'published') = 'published'
+  `).all(roomId, roomId)
+
+  const rows = rawRows.map((r) => ({
+    ...r,
+    vec: bufferToFloat32(r.embedding),
+  }))
+
+  const entry = { reindexTypes, rows }
+  roomVectorCache.set(key, entry)
+  return entry
+}
+
+/**
+ * Re-embed all 'needs-reindex' items or published chunks whose embed_model differs
+ * from the active AI_EMBED_MODEL. Never falls back to hash vectors unless local-hash is explicit.
+ */
+export async function reembedStaleChunks({ roomId = null } = {}) {
+  const db = getDb()
+  const currentModel = getCurrentEmbedModel()
+  const roomFilter = roomId ? 'i.room_id = ? AND ' : ''
+  const params = roomId ? [roomId, currentModel] : [currentModel]
+
+  const staleItems = db.prepare(`
+    SELECT i.id, i.room_id, i.source_type, i.source_id, i.title, i.status, i.draft_text, i.draft_meta_json
+    FROM kb_items i
+    WHERE ${roomFilter}i.deleted_at IS NULL
+      AND (
+        i.status = 'needs-reindex'
+        OR (
+          COALESCE(i.status, 'published') = 'published'
+          AND EXISTS (
+            SELECT 1 FROM kb_chunks c
+            WHERE c.item_id = i.id AND COALESCE(c.embed_model, '') != ?
+          )
+        )
+      )
+  `).all(...params)
+
+  if (staleItems.length === 0) {
+    return { checked: 0, rebuilt: 0, failed: 0, embedModel: currentModel }
+  }
+
+  let rebuilt = 0
+  let failed = 0
+  const touchedRooms = new Set()
+
+  for (const item of staleItems) {
+    const existingChunks = db.prepare(`
+      SELECT id, text, token_count, meta_json
+      FROM kb_chunks
+      WHERE item_id = ?
+      ORDER BY rowid ASC
+    `).all(item.id)
+
+    let workChunks = []
+    if (existingChunks.length > 0) {
+      workChunks = existingChunks.map((c) => ({
+        text: c.text,
+        tokenCount: c.token_count,
+        metaJson: c.meta_json || '{}',
+      }))
+    } else if (item.draft_text && item.draft_text.trim()) {
+      let baseMeta = {}
+      try { baseMeta = JSON.parse(item.draft_meta_json || '{}') || {} } catch {}
+      workChunks = chunkText(item.draft_text).map((c, idx) => ({
+        text: c.text,
+        tokenCount: c.tokenCount,
+        metaJson: JSON.stringify({ ...baseMeta, chunkIndex: idx }),
+      }))
+    }
+
+    if (workChunks.length === 0) continue
+
+    try {
+      const vectors = await embedTexts(workChunks.map((c) => c.text))
+      db.transaction(() => {
+        db.prepare('DELETE FROM kb_chunks WHERE item_id = ?').run(item.id)
+        db.prepare('DELETE FROM kb_chunks_fts WHERE item_id = ?').run(item.id)
+        db.prepare("UPDATE kb_items SET status = 'published' WHERE id = ?").run(item.id)
+
+        const insertChunk = db.prepare(`
+          INSERT INTO kb_chunks (id, item_id, room_id, text, embedding, token_count, meta_json, embed_model, embed_dim)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        const insertFts = db.prepare(`
+          INSERT INTO kb_chunks_fts (chunk_id, room_id, item_id, text)
+          VALUES (?, ?, ?, ?)
+        `)
+
+        for (let i = 0; i < workChunks.length; i++) {
+          const chunkId = uuidv4()
+          const vec = vectors[i]
+          insertChunk.run(
+            chunkId,
+            item.id,
+            item.room_id,
+            workChunks[i].text,
+            vectorToBuffer(vec),
+            workChunks[i].tokenCount,
+            workChunks[i].metaJson,
+            currentModel,
+            vec?.length || 0
+          )
+          insertFts.run(chunkId, item.room_id, item.id, workChunks[i].text)
+        }
+      })()
+      touchedRooms.add(item.room_id)
+      rebuilt++
+    } catch (err) {
+      failed++
+      console.error(`Failed re-embedding kb_item ${item.id}:`, err?.message || err)
+      try {
+        db.prepare("UPDATE kb_items SET status = 'needs-reindex' WHERE id = ?").run(item.id)
+        touchedRooms.add(item.room_id)
+      } catch {}
+    }
+  }
+
+  for (const rid of touchedRooms) {
+    invalidateRoomVectorCache(rid)
+  }
+
+  return { checked: staleItems.length, rebuilt, failed, embedModel: currentModel }
+}
+
 /**
  * Hybrid search scoped strictly to `roomId`:
- * top 8 FTS5 + top 8 cosine similarity merged with RRF, dropping below threshold, max top 5.
+ * top 8 FTS5 + top 8 cosine similarity merged with RRF, dropping vector-only hits below threshold, max top 5.
+ * FTS keyword matches are retained even if vector similarity is low.
  */
 export async function retrieveClassChunks(roomId, query, opts = {}) {
   const db = getDb()
@@ -656,6 +866,7 @@ export async function retrieveClassChunks(roomId, query, opts = {}) {
   const excludeTypes = Array.isArray(opts.excludeTypes)
     ? opts.excludeTypes.map((t) => String(t).trim()).filter(Boolean)
     : []
+  const excludeSet = new Set(excludeTypes)
   const excludeSql = excludeTypes.length > 0
     ? ` AND i.source_type NOT IN (${excludeTypes.map(() => '?').join(', ')})`
     : ''
@@ -665,26 +876,39 @@ export async function retrieveClassChunks(roomId, query, opts = {}) {
     ? opts.minSimilarity
     : (Number.isFinite(minSimEnv) ? minSimEnv : 0.25)
 
-  const rows = db.prepare(`
-    SELECT c.id as chunk_id, c.item_id, c.room_id, c.text, c.embedding, c.meta_json,
-           i.title, i.source_type,
-           strftime('%Y-%m-%dT%H:%M:%SZ', i.created_at) as created_at
-    FROM kb_chunks c
-    JOIN kb_items i ON i.id = c.item_id
-    WHERE c.room_id = ? AND i.room_id = ? AND i.deleted_at IS NULL AND COALESCE(i.status, 'published') = 'published'${excludeSql}
-  `).all(roomId, roomId, ...excludeTypes)
+  const currentEmbedModel = getCurrentEmbedModel()
+  const cached = getCachedRoomKb(db, roomId)
+  const hasPendingReindex = cached.reindexTypes.some((t) => !excludeSet.has(t))
+  const rows = excludeSet.size > 0
+    ? cached.rows.filter((r) => !excludeSet.has(r.source_type))
+    : cached.rows
+
+  const hasModelMismatch = rows.some((r) => (r.embed_model || '') !== currentEmbedModel || r.vec.length === 0)
+  if (hasPendingReindex || hasModelMismatch) {
+    const out = []
+    Object.defineProperty(out, 'rebuilding', { value: true, enumerable: false })
+    return out
+  }
 
   if (rows.length === 0) return []
 
-  const queryVec = await embedText(query)
+  let queryVec
+  try {
+    queryVec = await embedText(query)
+  } catch (err) {
+    console.error('Query embedding failed in retrieveClassChunks:', err?.message || err)
+    const out = []
+    Object.defineProperty(out, 'rebuilding', { value: true, enumerable: false })
+    return out
+  }
+
   const rowById = new Map()
   const simById = new Map()
   const vecScored = []
 
   for (const r of rows) {
     rowById.set(r.chunk_id, r)
-    const vec = bufferToVector(r.embedding)
-    const sim = cosineSimilarity(queryVec, vec)
+    const sim = cosineSimilarity(queryVec, r.vec)
     simById.set(r.chunk_id, sim)
     vecScored.push({ chunkId: r.chunk_id, sim })
   }
@@ -715,11 +939,12 @@ export async function retrieveClassChunks(roomId, query, opts = {}) {
   const merged = []
 
   for (const chunkId of candidateIds) {
-    const similarity = simById.get(chunkId) ?? 0
-    if (similarity < minSimilarity) continue
-
     const vRank = vecRankMap.get(chunkId) || 0
     const fRank = ftsRankMap.get(chunkId) || 0
+    const similarity = simById.get(chunkId) ?? 0
+    // Keep FTS keyword hits even when vector similarity is low; drop weak vector-only hits
+    if (!fRank && similarity < minSimilarity) continue
+
     const rrfScore = (fRank ? 1 / (RRF_K + fRank) : 0) + (vRank ? 1 / (RRF_K + vRank) : 0)
     const row = rowById.get(chunkId)
     if (!row) continue

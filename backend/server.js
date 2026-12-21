@@ -45,7 +45,7 @@ import { extractTextFromFile, extractQuestionsFromText, summarizeNotesText } fro
 import {
   ensureSeedUsers, registerUser, authenticateUser, verifyAuthToken,
   signGuestToken, verifyGuestToken, revokeToken, revokeUserTokens, isRegisteredUsername,
-  getUserById, listAllUsers, updateUserAdmin, deleteUserById, validateProductionConfig,
+  getUserById, acceptUserAiPrivacy, listAllUsers, updateUserAdmin, deleteUserById, validateProductionConfig,
   countActiveAdmins
 } from './db/users.js'
 import { safeOn } from './socketValidation.js'
@@ -57,7 +57,7 @@ import {
   createStudyGroup, joinStudyGroupByCode, listUserStudyGroups, getStudyGroupById,
   getStudyGroupByRoomId, addGroupProblem, updateGroupProblem, deleteGroupProblem, isGroupMember
 } from './db/groups.js'
-import { askModel, isAiConfigured } from './ai/llm.js'
+import { askModel, isAiConfigured, getPublicProviderName } from './ai/llm.js'
 import {
   checkAiLimits, recordAiUsage, reserveAiUsage, finalizeAiUsage,
   recordAiQuestionLog, getTeacherAiQuestionDetail, deleteTeacherAiHistory, purgeOldAiHistory
@@ -66,7 +66,7 @@ import {
   ingestKbItem, deleteKbBySource, deleteKbItem, listKbItems,
   retrieveClassChunks, buildClassRagPrompts, ingestHostCodeSnapshots,
   savePendingVoiceChunk, updatePendingVoiceItem, publishPendingVoiceItem,
-  savePendingKbItem, publishPendingKbItem, sanitizePromptText
+  savePendingKbItem, publishPendingKbItem, sanitizePromptText, reembedStaleChunks
 } from './ai/kb.js'
 
 const upload = multer({
@@ -2821,6 +2821,15 @@ io.on('connection', (socket) => {
       socket.emit('ai:error', { message: 'AI is not enabled on this server.' })
       return
     }
+    const dbUser = identity.userId ? getUserById(identity.userId) : null
+    if (!dbUser || !dbUser.ai_privacy_accepted_at) {
+      socket.emit('ai:error', {
+        code: 'PRIVACY_CONSENT_REQUIRED',
+        message: 'Please accept the AI privacy notice before asking questions.',
+        providerName: getPublicProviderName(),
+      })
+      return
+    }
     if (activeAiStreams.has(identity.userId)) {
       socket.emit('ai:error', { message: 'Wait for the current AI response to finish or cancel it first.' })
       return
@@ -2863,6 +2872,27 @@ io.on('connection', (socket) => {
         })
         if (controller.signal.aborted) {
           throw Object.assign(new Error('AI request cancelled'), { code: 'AI_CANCELLED' })
+        }
+        if (chunks.rebuilding) {
+          const msg = 'Class Memory is rebuilding. Please try again shortly.'
+          finalizeAiUsage({
+            reservationId: reservation.reservationId,
+            status: 'completed',
+            tokensIn: 0,
+            tokensOut: 0,
+          })
+          if (socket.connected) {
+            socket.emit('ai:chunk', { requestId, delta: msg })
+            socket.emit('ai:done', {
+              requestId,
+              cancelled: false,
+              rebuilding: true,
+              notCovered: false,
+              sources: [],
+              usage: { tokensIn: 0, tokensOut: 0 },
+            })
+          }
+          return
         }
         if (chunks.length === 0) {
           const msg = 'This was not covered in class.'
@@ -3353,15 +3383,45 @@ const aiStatusQuerySchema = z.object({
   roomId: z.string().min(1).max(100).regex(/^[a-zA-Z0-9_-]+$/).optional(),
 })
 
+app.get('/api/ai/privacy-info', (req, res) => {
+  res.json({
+    enabled: isAiConfigured(),
+    providerName: getPublicProviderName(),
+    retentionDays: 90,
+    dataSent: [
+      'Your question text submitted in the AI Help panel',
+      'Your currently open editor file (only when "Include my code" is ticked in Coding help mode)',
+    ],
+    neverSent: [
+      'Your email address, password, or account credentials',
+      'Student exam answers, MCQ answer keys, or hidden grading tests',
+    ],
+  })
+})
+
+app.post('/api/ai/privacy-accept', requireAuth, aiStatusLimiter, (req, res) => {
+  if (!req.user?.id) return res.status(401).json({ error: 'Authentication required' })
+  const acceptedAt = acceptUserAiPrivacy(req.user.id)
+  if (!acceptedAt) return res.status(404).json({ error: 'User not found' })
+  res.json({
+    ok: true,
+    acceptedAt,
+    providerName: getPublicProviderName(),
+  })
+})
+
 app.get('/api/ai/status', requireAuth, aiStatusLimiter, (req, res) => {
   const parsed = aiStatusQuerySchema.safeParse(req.query || {})
   if (!parsed.success) {
     return res.status(400).json({ error: 'Invalid roomId parameter' })
   }
   const hasKey = isAiConfigured()
+  const providerName = getPublicProviderName()
+  const dbUser = req.user?.id ? getUserById(req.user.id) : null
+  const privacyAccepted = Boolean(dbUser?.ai_privacy_accepted_at)
   const { roomId } = parsed.data
   if (!roomId) {
-    return res.json({ enabled: hasKey })
+    return res.json({ enabled: hasKey, configured: hasKey, providerName, privacyAccepted })
   }
 
   const identity = resolveHttpIdentity(req)
@@ -3375,6 +3435,9 @@ app.get('/api/ai/status', requireAuth, aiStatusLimiter, (req, res) => {
   return res.json({
     enabled: hasKey && roomEnabled,
     configured: hasKey,
+    providerName,
+    privacyAccepted,
+    privacyAcceptedAt: dbUser?.ai_privacy_accepted_at || null,
     roomAiEnabled: roomEnabled,
     hintsOnly: !!dbRoom?.ai_hints_only,
     learnEnabled: !modeBlocked && dbRoom?.ai_learn_enabled !== 0,
@@ -3442,6 +3505,18 @@ app.delete('/api/rooms/:roomId/kb/:itemId', requireAuth, kbApiLimiter, (req, res
   const deleted = deleteKbItem(roomId, itemId)
   if (deleted) io.to(roomId).emit('kb:updated', { roomId })
   res.json({ deleted })
+})
+
+app.post('/api/admin/kb/reembed', requireAuth, kbApiLimiter, async (req, res) => {
+  if (req.user?.role !== 'admin') {
+    return res.status(403).json({ error: 'Admin access required' })
+  }
+  const rawRoomId = req.body?.roomId ? String(req.body.roomId).trim() : null
+  if (rawRoomId && !/^[a-zA-Z0-9_-]{1,100}$/.test(rawRoomId)) {
+    return res.status(400).json({ error: 'Invalid roomId' })
+  }
+  const result = await reembedStaleChunks({ roomId: rawRoomId })
+  res.json(result)
 })
 
 // Room creation (guest creation limited separately; logged-in users exempt from guest bucket)
@@ -4430,8 +4505,13 @@ httpServer.on('error', (err) => {
 })
 
 // ── Start ──
-httpServer.listen(PORT, () => {
+httpServer.listen(PORT, async () => {
   try { purgeOldAiHistory(90) } catch {}
+  try {
+    await reembedStaleChunks()
+  } catch (err) {
+    console.error('Startup Class Memory re-embed check failed:', err?.message || err)
+  }
   console.log(`🚀 CollabOS server running on port ${PORT}`)
   console.log(`📁 Database: ${process.env.DB_PATH || 'collabos.db'}`)
   console.log(`🌐 Allowed origins: ${ALLOWED_ORIGINS.join(', ')}`)

@@ -147,7 +147,7 @@ export default function AiOverviewPage() {
             </div>
             <ul className="space-y-3 list-none p-0 m-0 text-xs" style={{ color: 'var(--color-text-4)' }}>
               <li className="flex items-start gap-2.5"><FileText size={14} className="shrink-0 mt-0.5" style={{ color: 'var(--color-teal)' }} /> <span><strong>Teacher-shared notes</strong> — automatically re-indexed when edited and deleted if removed.</span></li>
-              <li className="flex items-start gap-2.5"><Database size={14} className="shrink-0 mt-0.5" style={{ color: 'var(--color-teal)' }} /> <span><strong>Uploaded &amp; extracted documents</strong> — PDF, DOCX, Markdown, and text materials shared by the host.</span></li>
+              <li className="flex items-start gap-2.5"><Database size={14} className="shrink-0 mt-0.5" style={{ color: 'var(--color-teal)' }} /> <span><strong>Shared reference notes</strong> — uploaded PDF, DOCX, Markdown, and text materials approved by the host (never exam extractor papers).</span></li>
               <li className="flex items-start gap-2.5"><MessageSquare size={14} className="shrink-0 mt-0.5" style={{ color: 'var(--color-teal)' }} /> <span><strong>Host explanations in chat</strong> — instructor clarifications sent in room chat.</span></li>
               <li className="flex items-start gap-2.5"><Code2 size={14} className="shrink-0 mt-0.5" style={{ color: 'var(--color-teal)' }} /> <span><strong>Assignment descriptions</strong> — task specifications (without submissions).</span></li>
             </ul>
