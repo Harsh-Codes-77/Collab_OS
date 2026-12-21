@@ -1,4 +1,7 @@
-import 'dotenv/config'
+import dotenv from 'dotenv'
+if (process.env.NODE_ENV !== 'test') {
+  dotenv.config()
+}
 import crypto from 'crypto'
 import express from 'express'
 import cookieParser from 'cookie-parser'
@@ -56,6 +59,10 @@ import {
 } from './db/groups.js'
 import { askModel, isAiConfigured } from './ai/llm.js'
 import { checkAiLimits, recordAiUsage } from './db/ai.js'
+import {
+  ingestKbItem, deleteKbBySource, deleteKbItem, listKbItems,
+  retrieveClassChunks, buildClassRagPrompts
+} from './ai/kb.js'
 
 const upload = multer({
   storage: multer.memoryStorage(),
@@ -595,7 +602,7 @@ export function canAccessRoom(identity, roomId, action, ctx = {}) {
   const memberState = getRoomMemberState(roomId, identity.userId)
   const passwordPassed = !dbRoom.password_hash || isOwner || memberState.isPasswordAuthorized
 
-  if (['yjs:connect', 'yjs:write', 'checkpoint:list', 'checkpoint:preview', 'checkpoint:save', 'checkpoint:restore', 'room:fork', 'document:extract', 'notes:upload', 'notes:list', 'notes:save', 'notes:delete', 'exam:import', 'exam:export', 'execute', 'chat:send', 'chat:read', 'host:manage', 'room:set-mode', 'room:set-embed', 'room:set-require-login', 'room:delete', 'exam:manage', 'exam:lifecycle', 'exam:manual-grade', 'assignments:manage', 'interview:manage', 'ai:status', 'ai:ask', 'ai:set-policy'].includes(action)) {
+  if (['yjs:connect', 'yjs:write', 'checkpoint:list', 'checkpoint:preview', 'checkpoint:save', 'checkpoint:restore', 'room:fork', 'document:extract', 'notes:upload', 'notes:list', 'notes:save', 'notes:delete', 'exam:import', 'exam:export', 'execute', 'chat:send', 'chat:read', 'host:manage', 'room:set-mode', 'room:set-embed', 'room:set-require-login', 'room:delete', 'exam:manage', 'exam:lifecycle', 'exam:manual-grade', 'assignments:manage', 'interview:manage', 'ai:status', 'ai:ask', 'ai:set-policy', 'kb:manage'].includes(action)) {
     if (!passwordPassed) {
       return { ok: false, status: 403, reason: 'Room password required' }
     }
@@ -700,10 +707,11 @@ export function canAccessRoom(identity, roomId, action, ctx = {}) {
       return { ok: true, isHost, hintsOnly: !!dbRoom.ai_hints_only }
 
     case 'ai:set-policy':
+    case 'kb:manage':
       if (['exam', 'interview'].includes(mode)) {
-        return { ok: false, status: 403, reason: `AI Help is permanently disabled in ${mode} sessions` }
+        return { ok: false, status: 403, reason: `Class Memory & AI are permanently disabled in ${mode} sessions` }
       }
-      return isHost ? { ok: true, isHost: true } : { ok: false, status: 403, reason: 'Only the room host can change AI policy' }
+      return isHost ? { ok: true, isHost: true } : { ok: false, status: 403, reason: 'Only the room host can manage AI & Class Memory settings' }
 
     default:
       return { ok: true, isHost }
@@ -1339,6 +1347,7 @@ io.on('connection', (socket) => {
       requireLogin: !!room.require_login,
       aiEnabled: ['exam', 'interview'].includes(room.mode) ? false : room.ai_enabled !== 0,
       aiHintsOnly: !!room.ai_hints_only,
+      aiLearnEnabled: ['exam', 'interview'].includes(room.mode) ? false : room.ai_learn_enabled !== 0,
       spotlightClientId: roomSpotlights.get(roomId) || null,
       users: usersList,
       callUsers: Array.from(callParticipants.get(roomId)?.values() || []),
@@ -1391,6 +1400,22 @@ io.on('connection', (socket) => {
       user_color: color,
       created_at: new Date().toISOString(),
     })
+
+    if (isSocketHost(socket) && socket.data.userRole !== 'student' && socket.data.userRole !== 'guest') {
+      ingestKbItem({
+        roomId,
+        sourceType: 'chat',
+        sourceId: `msg-${msgId}`,
+        title: `Host Chat (${username})`,
+        text: sanitized,
+        createdBy: username,
+        meta: { messageId: msgId },
+        isHost: true,
+        role: socket.data.userRole,
+      })
+        .then((res) => { if (res.ingested) io.to(roomId).emit('kb:updated', { roomId }) })
+        .catch(() => {})
+    }
   })
 
   safeOn(socket, 'chat:history', ({ roomId }) => {
@@ -1812,6 +1837,22 @@ io.on('connection', (socket) => {
 
     if (scope === 'shared') {
       io.to(roomId).emit('notes:updated', { scope, note: saved })
+      if (isHost && socket.data.userRole !== 'student') {
+        ingestKbItem({
+          roomId,
+          sourceType: 'note',
+          sourceId: saved.id,
+          title: saved.title,
+          text: saved.content,
+          createdBy: socket.data.username,
+          meta: { scope },
+          isHost: true,
+          role: socket.data.userRole,
+          scope: 'shared',
+        })
+          .then((res) => { if (res.ingested) io.to(roomId).emit('kb:updated', { roomId }) })
+          .catch(() => {})
+      }
     } else {
       socket.emit('notes:updated', { scope, note: saved })
     }
@@ -1830,6 +1871,9 @@ io.on('connection', (socket) => {
 
     deleteNoteById(id, roomId)
     if (existing.scope === 'shared') {
+      const removedNote = deleteKbBySource(roomId, 'note', id)
+      const removedDoc = deleteKbBySource(roomId, 'document', id)
+      if (removedNote || removedDoc) io.to(roomId).emit('kb:updated', { roomId })
       io.to(roomId).emit('notes:deleted', { id, scope: existing.scope })
     } else {
       socket.emit('notes:deleted', { id, scope: existing.scope })
@@ -2380,8 +2424,26 @@ io.on('connection', (socket) => {
     if (!roomId || !isSocketHost(socket)) return
     if (socket.data.userRole === 'student') return
     try {
-      upsertAssignment(roomId, { ...(payload || {}), createdBy: socket.data.username })
+      const savedAssignment = upsertAssignment(roomId, { ...(payload || {}), createdBy: socket.data.username })
       broadcastAssignments(roomId)
+      if (savedAssignment && socket.data.userRole !== 'student') {
+        const descParts = [savedAssignment.title, savedAssignment.description, savedAssignment.attachment_text]
+          .filter(Boolean)
+          .join('\n\n')
+        ingestKbItem({
+          roomId,
+          sourceType: 'assignment',
+          sourceId: savedAssignment.id,
+          title: `Assignment: ${savedAssignment.title}`,
+          text: descParts,
+          createdBy: socket.data.username,
+          meta: { dueAt: savedAssignment.due_at || null },
+          isHost: true,
+          role: socket.data.userRole,
+        })
+          .then((res) => { if (res.ingested) io.to(roomId).emit('kb:updated', { roomId }) })
+          .catch(() => {})
+      }
     } catch (err) {
       socket.emit('room-error', { message: err.message })
     }
@@ -2392,6 +2454,9 @@ io.on('connection', (socket) => {
     if (!roomId || !isSocketHost(socket) || !assignmentId) return
     if (socket.data.userRole === 'student') return
     deleteAssignment(roomId, assignmentId)
+    if (deleteKbBySource(roomId, 'assignment', assignmentId)) {
+      io.to(roomId).emit('kb:updated', { roomId })
+    }
     broadcastAssignments(roomId)
   })
 
@@ -2525,7 +2590,7 @@ io.on('connection', (socket) => {
     }
   })
 
-  safeOn(socket, 'ai:ask', async ({ question, includeCode, language, fileId }) => {
+  safeOn(socket, 'ai:ask', async ({ question, includeCode, language, fileId, mode = 'coding' }) => {
     const roomId = socket.data.roomId
     const identity = getIdentityFromSocket(socket)
     const access = canAccessRoom(identity, roomId, 'ai:ask', { socket })
@@ -2556,17 +2621,54 @@ io.on('connection', (socket) => {
     activeAiStreams.set(socket.id, { requestId, controller, userId: identity.userId })
 
     try {
-      const codeContext = includeCode ? getServerSideFileContext(roomId, fileId || null) : null
-      const system = buildAiTutorSystemPrompt({ hintsOnly: !!access.hintsOnly })
-      const content = buildAiUserMessage({
-        question,
-        language: language || codeContext?.language || '',
-        codeContext,
-      })
+      let system
+      let messages
+      let sources = []
+
+      if (mode === 'class') {
+        const chunks = await retrieveClassChunks(roomId, question)
+        if (controller.signal.aborted) {
+          throw Object.assign(new Error('AI request cancelled'), { code: 'AI_CANCELLED' })
+        }
+        if (chunks.length === 0) {
+          const msg = 'This was not covered in class.'
+          if (socket.connected) {
+            socket.emit('ai:chunk', { requestId, delta: msg })
+            socket.emit('ai:done', {
+              requestId,
+              cancelled: false,
+              notCovered: true,
+              sources: [],
+              usage: { tokensIn: 0, tokensOut: 0 },
+            })
+          }
+          return
+        }
+        const prompts = buildClassRagPrompts({ chunks, question, hintsOnly: !!access.hintsOnly })
+        system = prompts.system
+        messages = prompts.messages
+        sources = chunks.map((c, idx) => ({
+          index: idx + 1,
+          itemId: c.itemId,
+          title: c.title,
+          type: c.sourceType,
+          snippet: c.snippet,
+          time: c.createdAt,
+        }))
+      } else {
+        const codeContext = includeCode ? getServerSideFileContext(roomId, fileId || null) : null
+        system = buildAiTutorSystemPrompt({ hintsOnly: !!access.hintsOnly })
+        const content = buildAiUserMessage({
+          question,
+          language: language || codeContext?.language || '',
+          codeContext,
+        })
+        messages = [{ role: 'user', content }]
+      }
 
       const result = await askModel({
         system,
-        messages: [{ role: 'user', content }],
+        messages,
         maxTokens: 1024,
         signal: controller.signal,
         onChunk: (delta) => {
@@ -2585,6 +2687,7 @@ io.on('connection', (socket) => {
       socket.emit('ai:done', {
         requestId,
         cancelled: false,
+        sources,
         usage: result.usage,
       })
     } catch (err) {
@@ -2592,6 +2695,7 @@ io.on('connection', (socket) => {
         socket.emit('ai:done', {
           requestId,
           cancelled: true,
+          sources: [],
           usage: { tokensIn: 0, tokensOut: 0 },
         })
       } else {
@@ -2603,6 +2707,48 @@ io.on('connection', (socket) => {
         activeAiStreams.delete(socket.id)
       }
     }
+  })
+
+  safeOn(socket, 'kb:list', () => {
+    const roomId = socket.data.roomId
+    const access = canAccessRoom(getIdentityFromSocket(socket), roomId, 'kb:manage')
+    if (!access.ok) {
+      socket.emit('ai:error', { message: access.reason })
+      return
+    }
+    const dbRoom = getRoom(roomId)
+    socket.emit('kb:list', {
+      items: listKbItems(roomId),
+      learnEnabled: dbRoom?.ai_learn_enabled !== 0,
+    })
+  })
+
+  safeOn(socket, 'kb:delete', ({ itemId }) => {
+    const roomId = socket.data.roomId
+    const access = canAccessRoom(getIdentityFromSocket(socket), roomId, 'kb:manage')
+    if (!access.ok) {
+      socket.emit('ai:error', { message: access.reason })
+      return
+    }
+    deleteKbItem(roomId, itemId)
+    const dbRoom = getRoom(roomId)
+    io.to(roomId).emit('kb:updated', { roomId })
+    socket.emit('kb:list', {
+      items: listKbItems(roomId),
+      learnEnabled: dbRoom?.ai_learn_enabled !== 0,
+    })
+  })
+
+  safeOn(socket, 'kb:set-learn', ({ enabled }) => {
+    const roomId = socket.data.roomId
+    const access = canAccessRoom(getIdentityFromSocket(socket), roomId, 'kb:manage')
+    if (!access.ok) {
+      socket.emit('ai:error', { message: access.reason })
+      return
+    }
+    const nextEnabled = !!enabled
+    updateRoom(roomId, { ai_learn_enabled: nextEnabled })
+    io.to(roomId).emit('kb:learn-changed', { enabled: nextEnabled })
   })
 
   // ── Disconnect ──
@@ -2724,8 +2870,49 @@ app.get('/api/ai/status', requireAuth, aiStatusLimiter, (req, res) => {
     configured: hasKey,
     roomAiEnabled: roomEnabled,
     hintsOnly: !!dbRoom?.ai_hints_only,
+    learnEnabled: !modeBlocked && dbRoom?.ai_learn_enabled !== 0,
     ...(modeBlocked ? { reason: `AI Help is disabled in ${dbRoom.mode} sessions` } : {}),
   })
+})
+
+const kbApiLimiter = createJsonLimiter({
+  windowMs: 60 * 1000,
+  max: 60,
+  keyGenerator: (req) => `kb:${req.user?.id || clientIpKey(req)}`,
+  message: 'Too many Class Memory requests.',
+})
+
+const kbRoomParamSchema = z.object({
+  roomId: z.string().min(1).max(100).regex(/^[a-zA-Z0-9_-]+$/),
+})
+
+const kbDeleteParamSchema = z.object({
+  roomId: z.string().min(1).max(100).regex(/^[a-zA-Z0-9_-]+$/),
+  itemId: z.string().min(1).max(128),
+})
+
+app.get('/api/rooms/:roomId/kb', requireAuth, kbApiLimiter, (req, res) => {
+  const parsed = kbRoomParamSchema.safeParse(req.params || {})
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid roomId' })
+  const { roomId } = parsed.data
+  const access = canAccessRoom(resolveHttpIdentity(req), roomId, 'kb:manage')
+  if (!access.ok) return res.status(access.status).json({ error: access.reason })
+  const dbRoom = getRoom(roomId)
+  res.json({
+    items: listKbItems(roomId),
+    learnEnabled: dbRoom?.ai_learn_enabled !== 0,
+  })
+})
+
+app.delete('/api/rooms/:roomId/kb/:itemId', requireAuth, kbApiLimiter, (req, res) => {
+  const parsed = kbDeleteParamSchema.safeParse(req.params || {})
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid parameters' })
+  const { roomId, itemId } = parsed.data
+  const access = canAccessRoom(resolveHttpIdentity(req), roomId, 'kb:manage')
+  if (!access.ok) return res.status(access.status).json({ error: access.reason })
+  const deleted = deleteKbItem(roomId, itemId)
+  if (deleted) io.to(roomId).emit('kb:updated', { roomId })
+  res.json({ deleted })
 })
 
 // Room creation (guest creation limited separately; logged-in users exempt from guest bucket)
@@ -3033,6 +3220,20 @@ app.post('/api/rooms/:roomId/extract-document', requireAuth, upload.single('file
     }
 
     const extracted = extractQuestionsFromText(rawText, filename)
+    if (access.isHost && identity.role !== 'student') {
+      const extractHash = crypto.createHash('sha1').update(`${filename}:${rawText.slice(0, 500)}`).digest('hex').slice(0, 16)
+      await ingestKbItem({
+        roomId,
+        sourceType: 'document',
+        sourceId: `extract-${extractHash}`,
+        title: filename,
+        text: rawText.slice(0, 50000),
+        createdBy: identity.username,
+        meta: { filename },
+        isHost: true,
+        role: identity.role,
+      }).then((r) => { if (r.ingested) io.to(roomId).emit('kb:updated', { roomId }) }).catch(() => {})
+    }
     res.json({
       filename,
       rawText: rawText.slice(0, 50000),
@@ -3076,6 +3277,20 @@ app.post('/api/rooms/:roomId/notes/upload', requireAuth, upload.single('file'), 
 
     if (scope === 'shared') {
       io.to(roomId).emit('notes:updated', { scope, note })
+      if (access.isHost && identity.role !== 'student') {
+        await ingestKbItem({
+          roomId,
+          sourceType: 'document',
+          sourceId: note.id,
+          title: filename,
+          text: rawText.slice(0, 50000),
+          createdBy: identity.username,
+          meta: { filename, scope },
+          isHost: true,
+          role: identity.role,
+          scope: 'shared',
+        }).then((r) => { if (r.ingested) io.to(roomId).emit('kb:updated', { roomId }) }).catch(() => {})
+      }
     }
 
     res.json({ note, rawText: rawText.slice(0, 50000) })

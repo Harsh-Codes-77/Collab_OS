@@ -139,6 +139,7 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
   const [requireLogin, setRequireLoginState] = useState(false)
   const [aiEnabled, setAiEnabled] = useState(true)
   const [aiHintsOnly, setAiHintsOnly] = useState(false)
+  const [aiLearnEnabled, setAiLearnEnabled] = useState(true)
 
   useEffect(() => {
     let active = true
@@ -423,6 +424,7 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
       setRequireLoginState(!!data.requireLogin)
       setAiEnabled(data.aiEnabled !== false)
       setAiHintsOnly(!!data.aiHintsOnly)
+      setAiLearnEnabled(data.aiLearnEnabled !== false)
       if (data.users) setServerUsers(data.users)
       if (data.spotlightClientId && !data.isHost && newProvider.awareness.clientID !== data.spotlightClientId) {
         dispatch({ type: ACTIONS.SET_FOLLOWING, payload: data.spotlightClientId })
@@ -459,6 +461,10 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
     sock.on('ai:policy-changed', ({ enabled, hintsOnly }) => {
       setAiEnabled(!!enabled)
       setAiHintsOnly(!!hintsOnly)
+    })
+
+    sock.on('kb:learn-changed', ({ enabled }) => {
+      setAiLearnEnabled(!!enabled)
     })
 
     sock.on('users-updated', ({ users: srvUsers }) => {
@@ -925,6 +931,11 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
     mainSocket.emit('ai:set-policy', { enabled: !!enabled, hintsOnly: !!hintsOnly })
   }, [isHost, mainSocket])
 
+  const setKbLearnEnabled = useCallback((enabled) => {
+    if (!isHost || !mainSocket) return
+    mainSocket.emit('kb:set-learn', { enabled: !!enabled })
+  }, [isHost, mainSocket])
+
   const kickUser = useCallback((targetSocketId) => {
     if (!isHost || !mainSocket || !targetSocketId) return
     mainSocket.emit('host:kick', { targetSocketId })
@@ -971,6 +982,7 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
     requireLogin,
     aiEnabled,
     aiHintsOnly,
+    aiLearnEnabled,
     forkedFrom,
     awaySummary,
     unsyncedTabs,
@@ -988,6 +1000,7 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
     setPublicEmbedEnabled,
     setRequireLogin,
     setAiPolicy,
+    setKbLearnEnabled,
     kickUser,
     toggleUserReadOnly,
     grantWriteAccess,
@@ -1012,9 +1025,9 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
   }), [
     state, mergedUsers, provider, mainSocket, ydoc, yFiles, yFileTree, yMeta, yComments, yWhiteboard, comments,
     roomId, userName, sessionToken, isHost, userRole, isReadOnly, serverReadOnly, hasWriteAccess,
-    roomMode, modeConfig, publicEmbedEnabled, requireLogin, aiEnabled, aiHintsOnly, forkedFrom, awaySummary, unsyncedTabs, fontSize, setFontSize,
+    roomMode, modeConfig, publicEmbedEnabled, requireLogin, aiEnabled, aiHintsOnly, aiLearnEnabled, forkedFrom, awaySummary, unsyncedTabs, fontSize, setFontSize,
     passwordRequired, passwordError, submitPassword, roomError, kickedMessage, roomDeletedMessage, examStatus, executionAvailable,
-    setRoomMode, setPublicEmbedEnabled, setRequireLogin, setAiPolicy, kickUser, toggleUserReadOnly, grantWriteAccess, transferHost,
+    setRoomMode, setPublicEmbedEnabled, setRequireLogin, setAiPolicy, setKbLearnEnabled, kickUser, toggleUserReadOnly, grantWriteAccess, transferHost,
     createFile, createFolder, deleteFile, renameFile, setFileLanguage, getFileContent, markTabSyncing,
     openTab, closeTab, setActiveFile, toggleHand, addComment, replyComment, toggleResolveComment, deleteComment,
   ])

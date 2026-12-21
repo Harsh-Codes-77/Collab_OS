@@ -1,6 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from 'react'
 import { useRoom } from '../context/RoomContext'
-import { Sparkles, Send, Square, Copy, Check, AlertCircle, ShieldCheck, X } from 'lucide-react'
+import { Sparkles, Send, Square, Copy, Check, AlertCircle, ShieldCheck, X, BookOpen, Trash2, Code2 } from 'lucide-react'
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
@@ -80,9 +80,14 @@ export default function AIHelpPanel({ isOpen, onClose }) {
     activeFileId,
     aiEnabled,
     aiHintsOnly,
+    aiLearnEnabled,
     setAiPolicy,
+    setKbLearnEnabled,
   } = useRoom()
 
+  const [aiMode, setAiMode] = useState('class') // 'class' | 'coding'
+  const [hostTab, setHostTab] = useState('chat') // 'chat' | 'knowledge'
+  const [kbItems, setKbItems] = useState([])
   const [messages, setMessages] = useState([])
   const [question, setQuestion] = useState('')
   const [includeCode, setIncludeCode] = useState(true)
@@ -125,6 +130,25 @@ export default function AIHelpPanel({ isOpen, onClose }) {
   }, [isOpen, roomId, roomMode, aiEnabled, isGuest])
 
   useEffect(() => {
+    if (!mainSocket || !isOpen || !isHost || isModeBlocked) return
+    if (hostTab === 'knowledge') {
+      mainSocket.emit('kb:list', {})
+    }
+    const onKbList = (data) => {
+      if (Array.isArray(data?.items)) setKbItems(data.items)
+    }
+    const onKbUpdated = () => {
+      if (hostTab === 'knowledge') mainSocket.emit('kb:list', {})
+    }
+    mainSocket.on('kb:list', onKbList)
+    mainSocket.on('kb:updated', onKbUpdated)
+    return () => {
+      mainSocket.off('kb:list', onKbList)
+      mainSocket.off('kb:updated', onKbUpdated)
+    }
+  }, [mainSocket, isOpen, isHost, isModeBlocked, hostTab])
+
+  useEffect(() => {
     if (!mainSocket) return
 
     const onChunk = ({ requestId, delta }) => {
@@ -134,17 +158,21 @@ export default function AIHelpPanel({ isOpen, onClose }) {
       )
     }
 
-    const onDone = ({ requestId, cancelled }) => {
+    const onDone = ({ requestId, cancelled, sources, notCovered }) => {
       setLoading(false)
-      if (cancelled) {
-        setMessages((prev) =>
-          prev.map((m) =>
-            m.requestId === requestId && m.role === 'assistant'
-              ? { ...m, content: m.content || '(Cancelled)', cancelled: true }
-              : m
-          )
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.requestId === requestId && m.role === 'assistant'
+            ? {
+                ...m,
+                content: cancelled ? (m.content || '(Cancelled)') : m.content,
+                cancelled: !!cancelled,
+                sources: Array.isArray(sources) ? sources : [],
+                notCovered: !!notCovered,
+              }
+            : m
         )
-      }
+      )
     }
 
     const onError = ({ message }) => {
@@ -176,10 +204,11 @@ export default function AIHelpPanel({ isOpen, onClose }) {
       setErrorMsg('')
       setLoading(true)
       const localId = `ai-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
+      const effectiveIncludeCode = aiMode === 'coding' && !!includeCode
       setMessages((prev) => [
         ...prev,
-        { id: `${localId}-u`, role: 'user', content: clean, includeCode: !!includeCode },
-        { id: `${localId}-a`, role: 'assistant', requestId: null, content: '', pending: true },
+        { id: `${localId}-u`, role: 'user', content: clean, includeCode: effectiveIncludeCode, aiMode },
+        { id: `${localId}-a`, role: 'assistant', requestId: null, content: '', sources: [], notCovered: false, pending: true },
       ])
 
       const onFirstChunk = ({ requestId, delta }) => {
@@ -206,9 +235,13 @@ export default function AIHelpPanel({ isOpen, onClose }) {
         mainSocket.off('ai:chunk', handleChunkOnce)
       }
 
-      const handleDoneOnce = ({ requestId }) => {
+      const handleDoneOnce = ({ requestId, sources, notCovered }) => {
         setMessages((prev) =>
-          prev.map((m) => (m.role === 'assistant' && !m.requestId ? { ...m, requestId, pending: false } : m))
+          prev.map((m) =>
+            m.role === 'assistant' && !m.requestId
+              ? { ...m, requestId, sources: Array.isArray(sources) ? sources : [], notCovered: !!notCovered, pending: false }
+              : m
+          )
         )
         cleanupListeners()
       }
@@ -224,13 +257,14 @@ export default function AIHelpPanel({ isOpen, onClose }) {
 
       mainSocket.emit('ai:ask', {
         question: clean,
-        includeCode: !!includeCode,
+        mode: aiMode,
+        includeCode: effectiveIncludeCode,
         language: activeFile?.language || '',
         fileId: activeFile?.id || null,
       })
       setQuestion('')
     },
-    [question, mainSocket, loading, isGuest, isModeBlocked, aiEnabled, statusState.configured, includeCode, activeFile]
+    [question, mainSocket, loading, isGuest, isModeBlocked, aiEnabled, statusState.configured, includeCode, aiMode, activeFile]
   )
 
   const handleCancel = useCallback(() => {
@@ -280,8 +314,50 @@ export default function AIHelpPanel({ isOpen, onClose }) {
         </button>
       </div>
 
+      {/* Mode Switcher: Ask the class vs Coding help */}
+      {!isModeBlocked && (
+        <div className="px-2.5 py-1.5 flex items-center gap-1.5 shrink-0" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)' }}>
+          <button
+            type="button"
+            onClick={() => { setHostTab('chat'); setAiMode('class') }}
+            className="flex-1 py-1 px-2 rounded text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer border-none"
+            style={{
+              background: hostTab === 'chat' && aiMode === 'class' ? 'var(--color-accent-muted)' : 'transparent',
+              color: hostTab === 'chat' && aiMode === 'class' ? 'var(--color-accent)' : 'var(--color-text-3)',
+            }}
+          >
+            <BookOpen size={11} /> Ask the class
+          </button>
+          <button
+            type="button"
+            onClick={() => { setHostTab('chat'); setAiMode('coding') }}
+            className="flex-1 py-1 px-2 rounded text-[11px] font-medium flex items-center justify-center gap-1 cursor-pointer border-none"
+            style={{
+              background: hostTab === 'chat' && aiMode === 'coding' ? 'var(--color-accent-muted)' : 'transparent',
+              color: hostTab === 'chat' && aiMode === 'coding' ? 'var(--color-accent)' : 'var(--color-text-3)',
+            }}
+          >
+            <Code2 size={11} /> Coding help
+          </button>
+          {isHost && (
+            <button
+              type="button"
+              onClick={() => setHostTab(hostTab === 'knowledge' ? 'chat' : 'knowledge')}
+              className="py-1 px-2 rounded text-[11px] font-medium cursor-pointer border-none"
+              style={{
+                background: hostTab === 'knowledge' ? 'var(--color-teal-muted)' : 'transparent',
+                color: hostTab === 'knowledge' ? 'var(--color-teal)' : 'var(--color-text-3)',
+              }}
+              title="Manage Class knowledge"
+            >
+              Class knowledge
+            </button>
+          )}
+        </div>
+      )}
+
       {isHost && !isModeBlocked && (
-        <div className="px-3 py-2 flex items-center justify-between gap-2 shrink-0 text-[11px]" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)' }}>
+        <div className="px-3 py-2 flex flex-wrap items-center justify-between gap-2 shrink-0 text-[11px]" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)' }}>
           <label className="flex items-center gap-1.5 cursor-pointer" htmlFor="ai-host-enabled">
             <input
               id="ai-host-enabled"
@@ -301,122 +377,211 @@ export default function AIHelpPanel({ isOpen, onClose }) {
             />
             <span>Hints Only</span>
           </label>
-        </div>
-      )}
-
-      <div className="px-3 py-1.5 text-[10px] flex items-center gap-1.5 shrink-0" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-3)' }}>
-        <ShieldCheck size={11} style={{ color: 'var(--color-teal)', flexShrink: 0 }} />
-        <span>Questions (and optional current file code) are sent to the configured AI provider.</span>
-      </div>
-
-      {aiBlockedBanner && (
-        <div className="mx-2.5 mt-2 p-2.5 rounded-md text-xs flex items-start gap-2" style={{ background: 'rgba(240, 195, 90, 0.1)', border: '1px solid rgba(240, 195, 90, 0.3)', color: '#f0c35a' }}>
-          <AlertCircle size={14} className="shrink-0 mt-0.5" />
-          <span>{aiBlockedBanner}</span>
-        </div>
-      )}
-
-      {errorMsg && (
-        <div className="mx-2.5 mt-2 p-2.5 rounded-md text-xs flex items-start gap-2" style={{ background: 'var(--color-error-muted)', border: '1px solid var(--color-error-border)', color: 'var(--color-error)' }}>
-          <AlertCircle size={14} className="shrink-0 mt-0.5" />
-          <span>{errorMsg}</span>
-        </div>
-      )}
-
-      <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-2">
-        {messages.length === 0 && !aiBlockedBanner && (
-          <div className="text-center py-8" style={{ color: 'var(--color-text-3)', fontSize: '12px' }}>
-            <Sparkles size={26} className="mx-auto mb-2 opacity-25" />
-            <p>Ask a coding question</p>
-            <p className="mt-1" style={{ fontSize: '11px', color: 'var(--color-text-2)' }}>
-              {aiHintsOnly ? 'Hints-only mode: guides without full answers' : 'Server reads your current file when checked'}
-            </p>
-          </div>
-        )}
-
-        {messages.map((msg) => (
-          <div
-            key={msg.id}
-            className="rounded-md px-2.5 py-2"
-            style={{
-              background: msg.role === 'user' ? 'var(--color-surface-raised)' : 'var(--color-surface)',
-              border: '1px solid var(--color-border)',
-            }}
-          >
-            <div className="flex items-center justify-between mb-1" style={{ fontSize: '10px', color: msg.role === 'user' ? 'var(--color-accent)' : 'var(--color-teal)', fontWeight: 600 }}>
-              <span>{msg.role === 'user' ? 'You' : 'AI Tutor'}</span>
-              {msg.includeCode && msg.role === 'user' && (
-                <span style={{ color: 'var(--color-text-3)', fontWeight: 400 }}>+ file context</span>
-              )}
-            </div>
-            <div style={{ fontSize: '12px', color: 'var(--color-text-4)' }}>
-              {msg.role === 'assistant' ? (
-                msg.content ? renderAssistantContent(msg.content) : <span style={{ color: 'var(--color-text-3)' }}>Thinking...</span>
-              ) : (
-                <div className="whitespace-pre-wrap break-words" style={{ lineHeight: 1.5 }}>{msg.content}</div>
-              )}
-            </div>
-          </div>
-        ))}
-        <div ref={endRef} />
-      </div>
-
-      <form onSubmit={handleAsk} className="px-2.5 py-2 space-y-2 shrink-0" style={{ borderTop: '1px solid var(--color-border)' }}>
-        <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--color-text-3)' }}>
-          <label htmlFor="ai-include-code" className="flex items-center gap-1.5 cursor-pointer">
+          <label className="flex items-center gap-1.5 cursor-pointer w-full pt-1" style={{ borderTop: '1px solid var(--color-border)' }} htmlFor="ai-host-learn">
             <input
-              id="ai-include-code"
+              id="ai-host-learn"
               type="checkbox"
-              checked={includeCode}
-              onChange={(e) => setIncludeCode(e.target.checked)}
+              checked={aiLearnEnabled}
+              onChange={(e) => setKbLearnEnabled(e.target.checked)}
             />
-            <span>Include my code{activeFile ? ` (${activeFile.name})` : ''}</span>
+            <span>Learn from this room</span>
           </label>
-          <span className="font-mono text-[10px]">{question.length}/2000</span>
         </div>
+      )}
 
-        <div className="flex items-end gap-2 rounded-md px-2.5 py-1.5" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
-          <textarea
-            rows={2}
-            value={question}
-            maxLength={2000}
-            disabled={!!aiBlockedBanner || loading}
-            onChange={(e) => setQuestion(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && !e.shiftKey) {
-                e.preventDefault()
-                handleAsk()
-              }
-            }}
-            placeholder={aiBlockedBanner ? 'AI Help unavailable' : 'Ask about your code or a concept...'}
-            className="flex-1 bg-transparent outline-none resize-none"
-            style={{ fontSize: '12px', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}
-          />
-          {loading ? (
-            <button
-              type="button"
-              onClick={handleCancel}
-              className="p-1.5 rounded cursor-pointer border-none"
-              style={{ background: 'var(--color-error-muted)', color: 'var(--color-error)' }}
-              aria-label="Stop AI response"
-              title="Cancel request"
-            >
-              <Square size={13} />
-            </button>
+      {hostTab === 'knowledge' && isHost && !isModeBlocked ? (
+        <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-2">
+          <div className="flex items-center justify-between px-1">
+            <span className="text-[11px] font-semibold" style={{ color: 'var(--color-text)' }}>
+              Class knowledge ({kbItems.length})
+            </span>
+          </div>
+          {kbItems.length === 0 ? (
+            <div className="text-center py-8 text-xs" style={{ color: 'var(--color-text-3)' }}>
+              No teacher materials indexed yet. Shared notes, uploaded docs, assignment descriptions, and host chat appear here.
+            </div>
           ) : (
-            <button
-              type="submit"
-              disabled={!question.trim() || !!aiBlockedBanner}
-              className="p-1.5 rounded cursor-pointer border-none disabled:opacity-40"
-              style={{ background: 'var(--color-accent)', color: '#0a0a0a' }}
-              aria-label="Ask AI"
-              title="Ask AI"
-            >
-              <Send size={13} />
-            </button>
+            kbItems.map((item) => (
+              <div
+                key={item.id}
+                className="p-2.5 rounded-md flex items-start justify-between gap-2"
+                style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
+              >
+                <div className="min-w-0">
+                  <div className="text-xs font-medium truncate" style={{ color: 'var(--color-text)' }}>{item.title}</div>
+                  <div className="text-[10px] mt-0.5 flex items-center gap-1.5" style={{ color: 'var(--color-text-3)' }}>
+                    <span className="uppercase">{item.source_type}</span>
+                    <span>· {item.chunk_count} chunks</span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => mainSocket?.emit('kb:delete', { itemId: item.id })}
+                  className="p-1 rounded cursor-pointer bg-transparent border-none hover:bg-white/10 shrink-0"
+                  style={{ color: 'var(--color-error)' }}
+                  aria-label={`Delete ${item.title}`}
+                >
+                  <Trash2 size={13} />
+                </button>
+              </div>
+            ))
           )}
         </div>
-      </form>
+      ) : (
+        <>
+          <div className="px-3 py-1.5 text-[10px] flex items-center gap-1.5 shrink-0" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)', color: 'var(--color-text-3)' }}>
+            <ShieldCheck size={11} style={{ color: 'var(--color-teal)', flexShrink: 0 }} />
+            <span>Questions (and optional current file code) are sent to the configured AI provider.</span>
+          </div>
+
+          {aiBlockedBanner && (
+            <div className="mx-2.5 mt-2 p-2.5 rounded-md text-xs flex items-start gap-2" style={{ background: 'rgba(240, 195, 90, 0.1)', border: '1px solid rgba(240, 195, 90, 0.3)', color: '#f0c35a' }}>
+              <AlertCircle size={14} className="shrink-0 mt-0.5" />
+              <span>{aiBlockedBanner}</span>
+            </div>
+          )}
+
+          {errorMsg && (
+            <div className="mx-2.5 mt-2 p-2.5 rounded-md text-xs flex items-start gap-2" style={{ background: 'var(--color-error-muted)', border: '1px solid var(--color-error-border)', color: 'var(--color-error)' }}>
+              <AlertCircle size={14} className="shrink-0 mt-0.5" />
+              <span>{errorMsg}</span>
+            </div>
+          )}
+
+          <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-2">
+            {messages.length === 0 && !aiBlockedBanner && (
+              <div className="text-center py-8" style={{ color: 'var(--color-text-3)', fontSize: '12px' }}>
+                <Sparkles size={26} className="mx-auto mb-2 opacity-25" />
+                <p>{aiMode === 'class' ? 'Ask from class notes & lectures' : 'Ask a coding question'}</p>
+                <p className="mt-1" style={{ fontSize: '11px', color: 'var(--color-text-2)' }}>
+                  {aiMode === 'class'
+                    ? 'Answers cite teacher material stored in Class Memory'
+                    : (aiHintsOnly ? 'Hints-only mode: guides without full answers' : 'Server reads your current file when checked')}
+                </p>
+              </div>
+            )}
+
+            {messages.map((msg) => (
+              <div
+                key={msg.id}
+                className="rounded-md px-2.5 py-2"
+                style={{
+                  background: msg.role === 'user' ? 'var(--color-surface-raised)' : 'var(--color-surface)',
+                  border: '1px solid var(--color-border)',
+                }}
+              >
+                <div className="flex items-center justify-between mb-1" style={{ fontSize: '10px', color: msg.role === 'user' ? 'var(--color-accent)' : 'var(--color-teal)', fontWeight: 600 }}>
+                  <span>{msg.role === 'user' ? 'You' : (msg.sources?.length ? 'Class Memory' : 'AI Tutor')}</span>
+                  {msg.includeCode && msg.role === 'user' && (
+                    <span style={{ color: 'var(--color-text-3)', fontWeight: 400 }}>+ file context</span>
+                  )}
+                </div>
+                <div style={{ fontSize: '12px', color: 'var(--color-text-4)' }}>
+                  {msg.role === 'assistant' ? (
+                    msg.content ? renderAssistantContent(msg.content) : <span style={{ color: 'var(--color-text-3)' }}>Thinking...</span>
+                  ) : (
+                    <div className="whitespace-pre-wrap break-words" style={{ lineHeight: 1.5 }}>{msg.content}</div>
+                  )}
+                </div>
+
+                {msg.role === 'assistant' && msg.sources?.length > 0 && (
+                  <div className="mt-2 pt-2 space-y-1.5" style={{ borderTop: '1px solid var(--color-border)' }}>
+                    <div className="text-[10px] font-semibold uppercase tracking-wider" style={{ color: 'var(--color-text-3)' }}>
+                      Sources
+                    </div>
+                    {msg.sources.map((src) => (
+                      <div key={`${msg.id}-src-${src.index}`} className="p-2 rounded text-[11px]" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
+                        <div className="flex items-center justify-between gap-2 font-medium" style={{ color: 'var(--color-text)' }}>
+                          <span className="truncate">[{src.index}] {src.title}</span>
+                          <span className="text-[9px] uppercase shrink-0" style={{ color: 'var(--color-teal)' }}>{src.type}</span>
+                        </div>
+                        <div className="mt-1 line-clamp-2" style={{ color: 'var(--color-text-3)', fontSize: '10px' }}>{src.snippet}</div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {msg.role === 'assistant' && msg.notCovered && (
+                  <button
+                    type="button"
+                    onClick={() => setAiMode('coding')}
+                    className="mt-2 px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer"
+                    style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)', color: 'var(--color-accent)' }}
+                  >
+                    Try Coding help instead
+                  </button>
+                )}
+              </div>
+            ))}
+            <div ref={endRef} />
+          </div>
+
+          <form onSubmit={handleAsk} className="px-2.5 py-2 space-y-2 shrink-0" style={{ borderTop: '1px solid var(--color-border)' }}>
+            <div className="flex items-center justify-between text-[11px]" style={{ color: 'var(--color-text-3)' }}>
+              {aiMode === 'coding' ? (
+                <label htmlFor="ai-include-code" className="flex items-center gap-1.5 cursor-pointer">
+                  <input
+                    id="ai-include-code"
+                    type="checkbox"
+                    checked={includeCode}
+                    onChange={(e) => setIncludeCode(e.target.checked)}
+                  />
+                  <span>Include my code{activeFile ? ` (${activeFile.name})` : ''}</span>
+                </label>
+              ) : (
+                <span>Searching teacher materials only</span>
+              )}
+              <span className="font-mono text-[10px]">{question.length}/2000</span>
+            </div>
+
+            <div className="flex items-end gap-2 rounded-md px-2.5 py-1.5" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+              <textarea
+                rows={2}
+                value={question}
+                maxLength={2000}
+                disabled={!!aiBlockedBanner || loading}
+                onChange={(e) => setQuestion(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) {
+                    e.preventDefault()
+                    handleAsk()
+                  }
+                }}
+                placeholder={
+                  aiBlockedBanner
+                    ? 'AI Help unavailable'
+                    : (aiMode === 'class' ? 'Ask what was taught in class...' : 'Ask about your code or a concept...')
+                }
+                className="flex-1 bg-transparent outline-none resize-none"
+                style={{ fontSize: '12px', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}
+              />
+              {loading ? (
+                <button
+                  type="button"
+                  onClick={handleCancel}
+                  className="p-1.5 rounded cursor-pointer border-none"
+                  style={{ background: 'var(--color-error-muted)', color: 'var(--color-error)' }}
+                  aria-label="Stop AI response"
+                  title="Cancel request"
+                >
+                  <Square size={13} />
+                </button>
+              ) : (
+                <button
+                  type="submit"
+                  disabled={!question.trim() || !!aiBlockedBanner}
+                  className="p-1.5 rounded cursor-pointer border-none disabled:opacity-40"
+                  style={{ background: 'var(--color-accent)', color: '#0a0a0a' }}
+                  aria-label="Ask AI"
+                  title="Ask AI"
+                >
+                  <Send size={13} />
+                </button>
+              )}
+            </div>
+          </form>
+        </>
+      )}
     </div>
   )
 }

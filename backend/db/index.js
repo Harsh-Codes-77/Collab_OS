@@ -357,6 +357,35 @@ function runMigrations(db) {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS kb_items (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL,
+      source_type TEXT NOT NULL,
+      source_id TEXT,
+      title TEXT NOT NULL DEFAULT '',
+      created_by TEXT DEFAULT '',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      deleted_at DATETIME
+    );
+
+    CREATE TABLE IF NOT EXISTS kb_chunks (
+      id TEXT PRIMARY KEY,
+      item_id TEXT NOT NULL,
+      room_id TEXT NOT NULL,
+      text TEXT NOT NULL,
+      embedding BLOB,
+      token_count INTEGER DEFAULT 0,
+      meta_json TEXT DEFAULT '{}',
+      FOREIGN KEY (item_id) REFERENCES kb_items(id) ON DELETE CASCADE
+    );
+
+    CREATE VIRTUAL TABLE IF NOT EXISTS kb_chunks_fts USING fts5(
+      chunk_id UNINDEXED,
+      room_id UNINDEXED,
+      item_id UNINDEXED,
+      text
+    );
+
     CREATE INDEX IF NOT EXISTS idx_chat_room ON chat_messages(room_id);
     CREATE INDEX IF NOT EXISTS idx_comments_room ON comments(room_id);
     CREATE INDEX IF NOT EXISTS idx_checkpoints_room ON checkpoints(room_id);
@@ -373,6 +402,9 @@ function runMigrations(db) {
     CREATE INDEX IF NOT EXISTS idx_study_groups_code ON study_groups(invite_code);
     CREATE INDEX IF NOT EXISTS idx_ai_usage_user_time ON ai_usage(user_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_ai_usage_created ON ai_usage(created_at);
+    CREATE INDEX IF NOT EXISTS idx_kb_items_room ON kb_items(room_id, deleted_at);
+    CREATE INDEX IF NOT EXISTS idx_kb_items_source ON kb_items(room_id, source_type, source_id);
+    CREATE INDEX IF NOT EXISTS idx_kb_chunks_room ON kb_chunks(room_id, item_id);
   `)
 
   // Safe migrations for existing collabos.db files
@@ -381,6 +413,7 @@ function runMigrations(db) {
   addColumnIfMissing(db, 'rooms', 'require_login', 'INTEGER DEFAULT 0')
   addColumnIfMissing(db, 'rooms', 'ai_enabled', 'INTEGER DEFAULT 1')
   addColumnIfMissing(db, 'rooms', 'ai_hints_only', 'INTEGER DEFAULT 0')
+  addColumnIfMissing(db, 'rooms', 'ai_learn_enabled', 'INTEGER DEFAULT 1')
   addColumnIfMissing(db, 'rooms', 'owner_user_id', 'TEXT')
   addColumnIfMissing(db, 'rooms', 'deleted_at', 'DATETIME')
   addColumnIfMissing(db, 'room_participants', 'session_token', 'TEXT')

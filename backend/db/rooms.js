@@ -10,8 +10,8 @@ export function upsertRoom(id, data = {}) {
   }
 
   const stmt = db.prepare(`
-    INSERT INTO rooms (id, name, password_hash, max_participants, default_language, host_session_id, owner_user_id, mode, public_embed, require_login, ai_enabled, ai_hints_only, settings)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO rooms (id, name, password_hash, max_participants, default_language, host_session_id, owner_user_id, mode, public_embed, require_login, ai_enabled, ai_hints_only, ai_learn_enabled, settings)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `)
   stmt.run(
     id,
@@ -26,6 +26,7 @@ export function upsertRoom(id, data = {}) {
     data.require_login ? 1 : 0,
     data.ai_enabled === undefined ? 1 : (data.ai_enabled ? 1 : 0),
     data.ai_hints_only ? 1 : 0,
+    data.ai_learn_enabled === undefined ? 1 : (data.ai_learn_enabled ? 1 : 0),
     JSON.stringify(data.settings || {})
   )
   return getRoom(id)
@@ -62,6 +63,7 @@ export function updateRoom(id, data) {
   if (data.require_login !== undefined) { fields.push('require_login = ?'); values.push(data.require_login ? 1 : 0) }
   if (data.ai_enabled !== undefined) { fields.push('ai_enabled = ?'); values.push(data.ai_enabled ? 1 : 0) }
   if (data.ai_hints_only !== undefined) { fields.push('ai_hints_only = ?'); values.push(data.ai_hints_only ? 1 : 0) }
+  if (data.ai_learn_enabled !== undefined) { fields.push('ai_learn_enabled = ?'); values.push(data.ai_learn_enabled ? 1 : 0) }
   if (data.settings !== undefined) { fields.push('settings = ?'); values.push(JSON.stringify(data.settings)) }
 
   if (fields.length === 0) return

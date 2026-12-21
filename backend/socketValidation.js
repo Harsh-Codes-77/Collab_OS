@@ -320,6 +320,7 @@ export const SOCKET_SCHEMAS = {
     includeCode: z.boolean().default(false),
     language: z.string().trim().max(32).optional().default(''),
     fileId: optIdStr,
+    mode: z.enum(['coding', 'class']).optional().default('coding'),
   }),
 
   'ai:cancel': emptyOrObj,
@@ -327,6 +328,16 @@ export const SOCKET_SCHEMAS = {
   'ai:set-policy': z.object({
     enabled: z.boolean(),
     hintsOnly: z.boolean(),
+  }),
+
+  'kb:list': emptyOrObj,
+
+  'kb:delete': z.object({
+    itemId: idStr,
+  }),
+
+  'kb:set-learn': z.object({
+    enabled: z.boolean(),
   }),
 }
 
