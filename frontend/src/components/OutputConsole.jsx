@@ -50,6 +50,7 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
       if (!isOpen) onToggle()
       return
     }
+    const needsStdinHint = !stdin.trim() && /\b(prompt|confirm|input|scanf|cin\s*>>|readline)\b/.test(code)
 
     setRunning(true)
     if (!isOpen) onToggle()
@@ -73,7 +74,7 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
       if (hasResponded) return
       hasResponded = true
       clearTimeout(timeoutId)
-      setOutput(result)
+      setOutput(result ? { ...result, needsStdinHint } : result)
       setRunning(false)
     })
   }, [activeFileId, canRun, running, getFileContent, mainSocket, language, stdin, isOpen, onToggle])
@@ -289,7 +290,7 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
           )}
           {!running && !output && (
             <span style={{ color: 'var(--color-text-3)' }}>
-              Run JS, TS, Python, C, C++, or Bash code to see output here.
+              Run JS, TS, Python, C, or C++ code to see output here.
             </span>
           )}
           {output && (
@@ -297,6 +298,19 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
               <div style={{ color: 'var(--color-accent)' }}>
                 $ {language === 'python' ? 'python3' : language === 'cpp' ? 'g++ && ./main.out' : language === 'c' ? 'gcc && ./main.out' : 'node'} {activeFile?.name || 'script'}
               </div>
+              {output.needsStdinHint && (
+                <div className="my-1 px-2 py-1 rounded text-[11px] flex flex-wrap items-center justify-between gap-2" style={{ background: 'rgba(240, 195, 90, 0.1)', border: '1px solid rgba(240, 195, 90, 0.3)', color: '#f0c35a' }}>
+                  <span>Tip: Your code calls interactive input (`prompt` / `input` / `scanf`). Add lines in Stdin above to supply values.</span>
+                  <button
+                    type="button"
+                    onClick={() => setShowStdin(true)}
+                    className="px-1.5 py-0.5 rounded text-[10px] font-medium cursor-pointer bg-transparent"
+                    style={{ border: '1px solid rgba(240, 195, 90, 0.4)', color: '#f0c35a' }}
+                  >
+                    Open Stdin
+                  </button>
+                </div>
+              )}
               {output.stdout && (
                 <pre style={{ color: 'var(--color-teal)', whiteSpace: 'pre-wrap', wordBreak: 'break-word' }}>
                   {output.stdout}

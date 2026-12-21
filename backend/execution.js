@@ -6,6 +6,57 @@ const MAX_STDIN_BYTES = 128_000
 const MAX_OUTPUT_BYTES = 64_000
 const DEFAULT_TIMEOUT_MS = 8000
 
+const NODE_GLOBALS_SHIM = `
+const fs = require('fs');
+const Module = require('module');
+let _stdinLoaded = false;
+let _stdinLines = [];
+let _stdinIdx = 0;
+function _nextLine() {
+  if (!_stdinLoaded) {
+    _stdinLoaded = true;
+    try {
+      const raw = fs.readFileSync(0, 'utf8');
+      if (raw.length > 0) {
+        _stdinLines = raw.replace(/\\r\\n/g, '\\n').split('\\n');
+        if (_stdinLines.length > 0 && _stdinLines[_stdinLines.length - 1] === '') {
+          _stdinLines.pop();
+        }
+      }
+    } catch {}
+  }
+  return _stdinIdx < _stdinLines.length ? _stdinLines[_stdinIdx++] : null;
+}
+if (typeof globalThis.prompt !== 'function') {
+  globalThis.prompt = function prompt(_msg, defaultValue) {
+    const line = _nextLine();
+    if (line !== null) return line;
+    return defaultValue !== undefined ? String(defaultValue) : '';
+  };
+}
+if (typeof globalThis.alert !== 'function') {
+  globalThis.alert = function alert(...args) {
+    console.log(...args);
+  };
+}
+if (typeof globalThis.confirm !== 'function') {
+  globalThis.confirm = function confirm(_msg, defaultValue = true) {
+    const line = _nextLine();
+    if (line === null) return Boolean(defaultValue);
+    return !/^(n|no|false|0)$/i.test(line.trim());
+  };
+}
+const _origLoad = Module._load;
+Module._load = function (request, parent, isMain) {
+  if (request === 'prompt-sync') {
+    return () => (msg, defVal) => globalThis.prompt(msg, defVal);
+  }
+  return _origLoad.apply(this, arguments);
+};
+`.trim()
+
+const NODE_GLOBALS_SHIM_B64 = Buffer.from(NODE_GLOBALS_SHIM, 'utf8').toString('base64')
+
 export const SUPPORTED_EXEC_LANGUAGES = ['javascript', 'typescript', 'python', 'c', 'cpp']
 
 function getDockerBin() {
@@ -119,7 +170,7 @@ function runDockerContainer(image, shellCmd, inputStreamBuffer, { timeout = DEFA
       '--memory-swap', memoryLimit,
       '--cpus', cpuLimit,
       '--pids-limit', pidsLimit,
-      '--tmpfs', '/work:rw,nosuid,nodev,size=64m,uid=65534,gid=65534,mode=0700',
+      '--tmpfs', '/work:rw,exec,nosuid,nodev,size=64m,uid=65534,gid=65534,mode=0700',
       '--tmpfs', '/tmp:rw,noexec,nosuid,nodev,size=32m,uid=65534,gid=65534,mode=0700',
       '-w', '/work',
       image,
@@ -291,15 +342,15 @@ export async function executeCode({ code, language, stdin = '' }) {
   const image = getImageForLanguage(language)
   let shellCmd = ''
   if (language === 'javascript') {
-    shellCmd = `IFS= read -r b64 && printf '%s' "$b64" | base64 -d > /work/main.js && exec node /work/main.js`
+    shellCmd = `IFS= read -r b64 && printf '%s' "$b64" | base64 -d > /work/main.js && printf '%s' '${NODE_GLOBALS_SHIM_B64}' | base64 -d > /tmp/collabos-globals.cjs && exec node --require /tmp/collabos-globals.cjs /work/main.js`
   } else if (language === 'typescript') {
-    shellCmd = `IFS= read -r b64 && printf '%s' "$b64" | base64 -d > /work/main.ts && exec node /work/main.ts`
+    shellCmd = `IFS= read -r b64 && printf '%s' "$b64" | base64 -d > /work/main.ts && printf '%s' '${NODE_GLOBALS_SHIM_B64}' | base64 -d > /tmp/collabos-globals.cjs && exec node --require /tmp/collabos-globals.cjs /work/main.ts`
   } else if (language === 'python') {
-    shellCmd = `IFS= read -r b64 && printf '%s' "$b64" | base64 -d > /work/main.py && exec python3 /work/main.py`
+    shellCmd = `IFS= read -r b64 && printf '%s' "$b64" | base64 -d > /work/main.py && exec python3 -u /work/main.py`
   } else if (language === 'c') {
-    shellCmd = `IFS= read -r b64 && printf '%s' "$b64" | base64 -d > /work/main.c && gcc /work/main.c -O2 -o /work/main.out && exec /work/main.out`
+    shellCmd = `IFS= read -r b64 && printf '%s' "$b64" | base64 -d > /work/main.c && gcc /work/main.c -O2 -lm -o /work/main.out && exec /work/main.out`
   } else if (language === 'cpp') {
-    shellCmd = `IFS= read -r b64 && printf '%s' "$b64" | base64 -d > /work/main.cpp && g++ /work/main.cpp -O2 -o /work/main.out && exec /work/main.out`
+    shellCmd = `IFS= read -r b64 && printf '%s' "$b64" | base64 -d > /work/main.cpp && g++ -std=c++17 /work/main.cpp -O2 -o /work/main.out && exec /work/main.out`
   }
 
   const codeB64 = Buffer.from(safeCode, 'utf8').toString('base64')
@@ -338,10 +389,12 @@ const cleanEnv = { PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbi
 const extMap = { javascript: 'js', typescript: 'ts', c: 'c', cpp: 'cpp' };
 const srcPath = '/work/main.' + extMap[req.language];
 fs.writeFileSync(srcPath, req.code);
-let cmd = 'node', args = [srcPath];
+fs.writeFileSync('/tmp/collabos-globals.cjs', Buffer.from('${NODE_GLOBALS_SHIM_B64}', 'base64'));
+let cmd = 'node', args = ['--require', '/tmp/collabos-globals.cjs', srcPath];
 if (req.language === 'c' || req.language === 'cpp') {
   const compiler = req.language === 'c' ? 'gcc' : 'g++';
-  const comp = spawnSync(compiler, [srcPath, '-O2', '-o', '/work/main.out'], { cwd: '/work', env: cleanEnv, timeout: 10000, maxBuffer: 65536, encoding: 'utf8' });
+  const compFlags = req.language === 'c' ? [srcPath, '-O2', '-lm', '-o', '/work/main.out'] : [srcPath, '-std=c++17', '-O2', '-o', '/work/main.out'];
+  const comp = spawnSync(compiler, compFlags, { cwd: '/work', env: cleanEnv, timeout: 10000, maxBuffer: 65536, encoding: 'utf8' });
   if (comp.status !== 0) {
     process.stdout.write(JSON.stringify({ compileError: (comp.stderr || comp.stdout || 'Compilation failed').slice(0, 8192) }));
     process.exit(0);
