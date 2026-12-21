@@ -9,7 +9,7 @@ const CHUNK_OVERLAP_TOKENS = 80
 const RRF_K = 60
 export const MAX_KB_CODE_BYTES = 50 * 1024
 
-const ALLOWED_SOURCE_TYPES = new Set(['note', 'document', 'assignment', 'chat', 'code'])
+const ALLOWED_SOURCE_TYPES = new Set(['note', 'document', 'assignment', 'chat', 'code', 'voice'])
 
 /**
  * Explicit allow-list gate for Class Memory ingestion.
@@ -115,13 +115,13 @@ export async function ingestKbItem({
       db.prepare('DELETE FROM kb_chunks_fts WHERE item_id = ?').run(itemId)
       db.prepare(`
         UPDATE kb_items
-        SET title = ?, created_by = ?, created_at = CURRENT_TIMESTAMP, deleted_at = NULL
+        SET title = ?, created_by = ?, status = 'published', created_at = CURRENT_TIMESTAMP, deleted_at = NULL
         WHERE id = ?
       `).run(cleanTitle, String(createdBy || ''), itemId)
     } else {
       db.prepare(`
-        INSERT INTO kb_items (id, room_id, source_type, source_id, title, created_by)
-        VALUES (?, ?, ?, ?, ?, ?)
+        INSERT INTO kb_items (id, room_id, source_type, source_id, title, created_by, status)
+        VALUES (?, ?, ?, ?, ?, ?, 'published')
       `).run(itemId, roomId, sourceType, cleanSourceId, cleanTitle, String(createdBy || ''))
     }
 
@@ -183,21 +183,210 @@ export function listKbItems(roomId) {
   const db = getDb()
   const rows = db.prepare(`
     SELECT i.id, i.room_id, i.source_type, i.source_id, i.title, i.created_by,
+           COALESCE(i.status, 'published') as status,
+           i.draft_text, i.draft_lines_json,
            strftime('%Y-%m-%dT%H:%M:%SZ', i.created_at) as created_at,
            (SELECT COUNT(*) FROM kb_chunks c WHERE c.item_id = i.id) as chunk_count,
            (SELECT c.meta_json FROM kb_chunks c WHERE c.item_id = i.id LIMIT 1) as sample_meta_json
     FROM kb_items i
     WHERE i.room_id = ? AND i.deleted_at IS NULL
-    ORDER BY i.created_at DESC
+    ORDER BY CASE WHEN COALESCE(i.status, 'published') = 'pending' THEN 0 ELSE 1 END, i.created_at DESC
   `).all(roomId)
 
-  return rows.map(({ sample_meta_json, ...row }) => {
+  return rows.map(({ sample_meta_json, draft_text, draft_lines_json, ...row }) => {
     let meta = null
     if (sample_meta_json) {
       try { meta = JSON.parse(sample_meta_json) } catch {}
     }
-    return meta ? { ...row, meta } : row
+    let draftLines = null
+    if (draft_lines_json) {
+      try { draftLines = JSON.parse(draft_lines_json) } catch {}
+    }
+    const out = { ...row }
+    if (meta) out.meta = meta
+    if (draft_text != null) out.draftText = draft_text
+    if (Array.isArray(draftLines)) out.draftLines = draftLines
+    return out
   })
+}
+
+function formatUtcClock(ms) {
+  try {
+    return new Date(Number(ms) || Date.now()).toISOString().slice(11, 19)
+  } catch {
+    return new Date().toISOString().slice(11, 19)
+  }
+}
+
+function normalizeVoiceLines(lines) {
+  if (!Array.isArray(lines)) return []
+  return lines
+    .map((l) => ({
+      id: l?.id ? String(l.id).slice(0, 128) : uuidv4(),
+      text: String(l?.text || '').trim().slice(0, 1000),
+      timestamp: l?.timestamp ?? Date.now(),
+    }))
+    .filter((l) => l.text.length > 0)
+}
+
+/**
+ * Store buffered host speech lines as a pending 'voice' kb_item.
+ * Pending items are NOT embedded or searchable until published by the host.
+ */
+export function savePendingVoiceChunk({
+  roomId,
+  lines = [],
+  startedAt = Date.now(),
+  endedAt = Date.now(),
+  createdBy = '',
+  role = 'teacher',
+} = {}) {
+  const gate = isAllowedKbSource('voice', { isHost: true, role })
+  if (!gate.allowed) return { saved: false, reason: gate.reason }
+
+  const dbRoom = getRoom(roomId)
+  if (!dbRoom || dbRoom.deleted_at) return { saved: false, reason: 'Room not found' }
+  if (['exam', 'interview'].includes(dbRoom.mode)) {
+    return { saved: false, reason: `Class Memory disabled in ${dbRoom.mode} mode` }
+  }
+  if (dbRoom.ai_learn_enabled === 0) {
+    return { saved: false, reason: 'Learn from this room is disabled' }
+  }
+
+  const cleanLines = normalizeVoiceLines(lines)
+  if (cleanLines.length === 0) return { saved: false, reason: 'Empty voice chunk' }
+
+  const startClock = formatUtcClock(startedAt)
+  const endClock = formatUtcClock(endedAt)
+  const title = `Voice notes (${startClock}–${endClock})`
+  const draftText = cleanLines.map((l) => l.text).join('\n')
+  const itemId = uuidv4()
+
+  const db = getDb()
+  db.prepare(`
+    INSERT INTO kb_items (id, room_id, source_type, source_id, title, created_by, status, draft_text, draft_lines_json)
+    VALUES (?, ?, 'voice', ?, ?, ?, 'pending', ?, ?)
+  `).run(itemId, roomId, itemId, title, String(createdBy || ''), draftText, JSON.stringify(cleanLines))
+
+  return { saved: true, itemId, title, status: 'pending', draftText, lineCount: cleanLines.length }
+}
+
+/**
+ * Edit pending (or published) voice transcript lines/text before publishing.
+ * Deletes the item automatically if all lines/text are removed.
+ */
+export async function updatePendingVoiceItem({
+  roomId,
+  itemId,
+  lines,
+  text,
+  title,
+  createdBy = '',
+  role = 'teacher',
+} = {}) {
+  if (!roomId || !itemId) return { updated: false, reason: 'Missing roomId or itemId' }
+  const db = getDb()
+  const row = db.prepare(`
+    SELECT id, source_id, title, created_by, status, draft_text, draft_lines_json
+    FROM kb_items
+    WHERE id = ? AND room_id = ? AND source_type = 'voice' AND deleted_at IS NULL
+  `).get(itemId, roomId)
+  if (!row) return { updated: false, reason: 'Voice item not found' }
+
+  let nextLines = null
+  let nextText = ''
+  if (Array.isArray(lines)) {
+    nextLines = normalizeVoiceLines(lines)
+    nextText = nextLines.map((l) => l.text).join('\n')
+  } else if (typeof text === 'string') {
+    nextText = text.trim().slice(0, 50_000)
+    nextLines = nextText
+      .split(/\r?\n/)
+      .map((t) => t.trim())
+      .filter(Boolean)
+      .map((t) => ({ id: uuidv4(), text: t.slice(0, 1000), timestamp: Date.now() }))
+  } else {
+    try { nextLines = JSON.parse(row.draft_lines_json || '[]') } catch { nextLines = [] }
+    nextText = String(row.draft_text || '').trim()
+  }
+
+  if (!nextText.trim() || (Array.isArray(nextLines) && nextLines.length === 0)) {
+    deleteKbItem(roomId, itemId)
+    return { updated: true, deleted: true, itemId }
+  }
+
+  const nextTitle = (title && String(title).trim()) ? String(title).trim().slice(0, 200) : row.title
+  db.prepare(`
+    UPDATE kb_items
+    SET title = ?, draft_text = ?, draft_lines_json = ?
+    WHERE id = ? AND room_id = ?
+  `).run(nextTitle, nextText, JSON.stringify(nextLines), itemId, roomId)
+
+  if (row.status === 'published') {
+    await ingestKbItem({
+      roomId,
+      sourceType: 'voice',
+      sourceId: row.source_id || row.id,
+      title: nextTitle,
+      text: nextText,
+      createdBy: createdBy || row.created_by,
+      meta: { voiceItemId: row.id, lineCount: nextLines.length },
+      isHost: true,
+      role,
+    })
+  }
+
+  return { updated: true, deleted: false, itemId, title: nextTitle, draftText: nextText, draftLines: nextLines }
+}
+
+/**
+ * Finalize edits (if provided) and publish a voice note chunk into searchable Class Memory.
+ */
+export async function publishPendingVoiceItem({
+  roomId,
+  itemId,
+  lines,
+  text,
+  title,
+  createdBy = '',
+  role = 'teacher',
+} = {}) {
+  if (!roomId || !itemId) return { published: false, reason: 'Missing roomId or itemId' }
+  if (lines !== undefined || text !== undefined || title !== undefined) {
+    const upd = await updatePendingVoiceItem({ roomId, itemId, lines, text, title, createdBy, role })
+    if (!upd.updated) return { published: false, reason: upd.reason }
+    if (upd.deleted) return { published: false, deleted: true, reason: 'Voice item removed because transcript was empty' }
+  }
+
+  const db = getDb()
+  const row = db.prepare(`
+    SELECT id, source_id, title, created_by, draft_text, draft_lines_json
+    FROM kb_items
+    WHERE id = ? AND room_id = ? AND source_type = 'voice' AND deleted_at IS NULL
+  `).get(itemId, roomId)
+  if (!row) return { published: false, reason: 'Voice item not found' }
+
+  const finalText = String(row.draft_text || '').trim()
+  if (!finalText) return { published: false, reason: 'Empty transcript cannot be published' }
+
+  let lineCount = 0
+  try {
+    const parsed = JSON.parse(row.draft_lines_json || '[]')
+    if (Array.isArray(parsed)) lineCount = parsed.length
+  } catch {}
+
+  const res = await ingestKbItem({
+    roomId,
+    sourceType: 'voice',
+    sourceId: row.source_id || row.id,
+    title: row.title || 'Voice notes',
+    text: finalText,
+    createdBy: createdBy || row.created_by,
+    meta: { voiceItemId: row.id, lineCount },
+    isHost: true,
+    role,
+  })
+  return { published: !!res.ingested, itemId: row.id, ...res }
 }
 
 export function computeShortDiffSummary(prevText, nextText) {
@@ -371,7 +560,7 @@ export async function retrieveClassChunks(roomId, query, opts = {}) {
            strftime('%Y-%m-%dT%H:%M:%SZ', i.created_at) as created_at
     FROM kb_chunks c
     JOIN kb_items i ON i.id = c.item_id
-    WHERE c.room_id = ? AND i.room_id = ? AND i.deleted_at IS NULL
+    WHERE c.room_id = ? AND i.room_id = ? AND i.deleted_at IS NULL AND COALESCE(i.status, 'published') = 'published'
   `).all(roomId, roomId)
 
   if (rows.length === 0) return []
@@ -401,7 +590,7 @@ export async function retrieveClassChunks(roomId, query, opts = {}) {
         SELECT f.chunk_id, bm25(kb_chunks_fts) as rank
         FROM kb_chunks_fts f
         JOIN kb_items i ON i.id = f.item_id
-        WHERE f.room_id = ? AND i.room_id = ? AND i.deleted_at IS NULL AND kb_chunks_fts MATCH ?
+        WHERE f.room_id = ? AND i.room_id = ? AND i.deleted_at IS NULL AND COALESCE(i.status, 'published') = 'published' AND kb_chunks_fts MATCH ?
         ORDER BY rank ASC
         LIMIT 8
       `).all(roomId, roomId, ftsExpr)

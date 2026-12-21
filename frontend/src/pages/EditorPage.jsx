@@ -4,7 +4,7 @@ import gsap from 'gsap'
 import {
   Code2, Copy, Check, Download, Trash2, MessageSquare, History, Search,
   Share2, Hand, Bell, Settings, FileText, GitFork, StickyNote, GraduationCap,
-  Video, PenTool, MessageSquarePlus, Lock, UserX, Crown, ShieldOff, ClipboardList, Upload, Users, X, MoreHorizontal, Sparkles
+  Video, PenTool, MessageSquarePlus, Lock, UserX, Crown, ShieldOff, ClipboardList, Upload, Users, X, MoreHorizontal, Sparkles, Mic, Pause, Play, Square
 } from 'lucide-react'
 import { RoomProvider, useRoom, ROOM_MODES } from '../context/RoomContext'
 import { useAuth } from '../context/AuthContext'
@@ -101,15 +101,123 @@ function EditorLayout() {
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [importDocOpen, setImportDocOpen] = useState(false)
+  const [aiDefaultTab, setAiDefaultTab] = useState('chat')
   const [openUserMenuId, setOpenUserMenuId] = useState(null)
   const [pwInput, setPwInput] = useState('')
   const [pwChecking, setPwChecking] = useState(false)
+  const [voiceStatus, setVoiceStatus] = useState('idle') // 'idle' | 'recording' | 'paused'
+  const [voiceSentCount, setVoiceSentCount] = useState(0)
+  const [voiceError, setVoiceError] = useState('')
   const sidebarRef = useRef(null)
   const autoOpenedModeRef = useRef(false)
+  const recognitionRef = useRef(null)
+  const voiceStatusRef = useRef('idle')
+
+  const speechSupported = typeof window !== 'undefined' && !!(window.SpeechRecognition || window.webkitSpeechRecognition)
 
   const togglePanel = useCallback((panel) => {
+    if (panel === 'ai') setAiDefaultTab('chat')
     setActivePanel(prev => prev === panel ? null : panel)
     if (window.innerWidth < 1024) setSidebarOpen(false)
+  }, [])
+
+  const startVoiceRecording = useCallback(() => {
+    setVoiceError('')
+    const SpeechRec = typeof window !== 'undefined' && (window.SpeechRecognition || window.webkitSpeechRecognition)
+    if (!SpeechRec) {
+      setVoiceError('Speech recognition is not supported in this browser.')
+      return
+    }
+    if (recognitionRef.current) {
+      try { recognitionRef.current.stop() } catch { /* already stopped */ }
+      recognitionRef.current = null
+    }
+    const rec = new SpeechRec()
+    rec.continuous = true
+    rec.interimResults = false
+    rec.lang = 'en-US'
+
+    rec.onresult = (event) => {
+      if (!room.mainSocket || voiceStatusRef.current !== 'recording') return
+      const linesToSend = []
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const res = event.results[i]
+        if (!res?.isFinal) continue
+        const transcript = String(res[0]?.transcript || '').trim()
+        if (!transcript) continue
+        // Split very long utterances into <= 950-char sentences cleanly
+        for (let offset = 0; offset < transcript.length; offset += 950) {
+          linesToSend.push({
+            text: transcript.slice(offset, offset + 950),
+            timestamp: Date.now(),
+          })
+        }
+      }
+      if (linesToSend.length > 0) {
+        room.mainSocket.emit('kb:voice-lines', { lines: linesToSend })
+        setVoiceSentCount((c) => c + linesToSend.length)
+      }
+    }
+
+    rec.onerror = (event) => {
+      const code = event?.error
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        setVoiceError('Microphone permission denied.')
+        voiceStatusRef.current = 'idle'
+        setVoiceStatus('idle')
+      } else if (code !== 'no-speech' && code !== 'aborted') {
+        setVoiceError(`Voice capture error: ${code || 'unknown'}`)
+      }
+    }
+
+    rec.onend = () => {
+      if (voiceStatusRef.current === 'recording' && recognitionRef.current === rec) {
+        try { rec.start() } catch { /* ignore restart race */ }
+      }
+    }
+
+    recognitionRef.current = rec
+    voiceStatusRef.current = 'recording'
+    setVoiceStatus('recording')
+    try {
+      rec.start()
+    } catch {
+      voiceStatusRef.current = 'idle'
+      setVoiceStatus('idle')
+      setVoiceError('Unable to start browser speech recognition.')
+    }
+  }, [room.mainSocket])
+
+  const pauseVoiceRecording = useCallback(() => {
+    voiceStatusRef.current = 'paused'
+    setVoiceStatus('paused')
+    if (recognitionRef.current) {
+      try { recognitionRef.current.stop() } catch { /* already stopped */ }
+      recognitionRef.current = null
+    }
+    room.mainSocket?.emit('kb:voice-flush', {})
+  }, [room.mainSocket])
+
+  const stopVoiceRecording = useCallback(() => {
+    voiceStatusRef.current = 'idle'
+    setVoiceStatus('idle')
+    if (recognitionRef.current) {
+      try { recognitionRef.current.stop() } catch { /* already stopped */ }
+      recognitionRef.current = null
+    }
+    room.mainSocket?.emit('kb:voice-flush', {})
+    setAiDefaultTab('knowledge')
+    setActivePanel('ai')
+  }, [room.mainSocket])
+
+  useEffect(() => {
+    return () => {
+      voiceStatusRef.current = 'idle'
+      if (recognitionRef.current) {
+        try { recognitionRef.current.stop() } catch { /* ignore unmount cleanup */ }
+        recognitionRef.current = null
+      }
+    }
   }, [])
 
   // Auto-open mode-specific panel or ?panel=ai once on entering
@@ -494,6 +602,79 @@ function EditorLayout() {
                 >
                   <Share2 size={11} /> Broadcast to Class
                 </button>
+              )}
+              {isHost && roomMode === 'teaching' && userRole !== 'student' && (
+                <div className="p-2 rounded-md space-y-1.5" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+                  <div className="flex items-center justify-between gap-1.5">
+                    <span className="text-[10px] font-medium flex items-center gap-1.5" style={{ color: 'var(--color-text)' }}>
+                      {voiceStatus === 'recording' ? (
+                        <span className="inline-block w-2 h-2 rounded-full bg-red-500 animate-pulse" aria-hidden="true" />
+                      ) : voiceStatus === 'paused' ? (
+                        <span className="inline-block w-2 h-2 rounded-full bg-amber-400" aria-hidden="true" />
+                      ) : (
+                        <Mic size={10} style={{ color: 'var(--color-teal)' }} />
+                      )}
+                      {voiceStatus === 'recording'
+                        ? `Recording (${voiceSentCount} lines)`
+                        : voiceStatus === 'paused'
+                        ? 'Paused voice notes'
+                        : 'Class Voice Notes'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => { setAiDefaultTab('knowledge'); setActivePanel('ai') }}
+                      className="text-[10px] px-1.5 py-0.5 rounded cursor-pointer bg-transparent"
+                      style={{ color: 'var(--color-teal)', border: '1px solid var(--color-border)' }}
+                      title="Review captured voice transcripts"
+                    >
+                      Review
+                    </button>
+                  </div>
+
+                  {!speechSupported ? (
+                    <div className="text-[10px] leading-snug" style={{ color: 'var(--color-text-3)' }}>
+                      Speech recognition is not supported in this browser (use Chrome or Edge).
+                    </div>
+                  ) : voiceStatus === 'idle' ? (
+                    <button
+                      type="button"
+                      onClick={startVoiceRecording}
+                      className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-md cursor-pointer transition-colors hover:bg-white/5"
+                      style={{ background: 'var(--color-teal-muted)', border: '1px solid var(--color-border)', color: 'var(--color-teal)', fontSize: '11px', fontWeight: 500 }}
+                    >
+                      <Mic size={11} /> Record class notes
+                    </button>
+                  ) : (
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={voiceStatus === 'recording' ? pauseVoiceRecording : startVoiceRecording}
+                        className="flex-1 flex items-center justify-center gap-1 py-1 rounded text-[11px] font-medium cursor-pointer bg-transparent"
+                        style={{ color: 'var(--color-text)', border: '1px solid var(--color-border)' }}
+                      >
+                        {voiceStatus === 'recording' ? <><Pause size={10} /> Pause</> : <><Play size={10} /> Resume</>}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={stopVoiceRecording}
+                        className="flex items-center justify-center gap-1 px-2 py-1 rounded text-[11px] font-medium cursor-pointer bg-transparent"
+                        style={{ color: 'var(--color-error)', border: '1px solid var(--color-border)' }}
+                        title="Stop & Review voice notes"
+                      >
+                        <Square size={10} /> Stop
+                      </button>
+                    </div>
+                  )}
+
+                  {voiceError && (
+                    <div className="text-[10px]" style={{ color: 'var(--color-error)' }}>
+                      {voiceError}
+                    </div>
+                  )}
+                  <div className="text-[9px] leading-snug" style={{ color: 'var(--color-text-3)' }}>
+                    Spoken audio is converted to text in your browser and used by the AI assistant once published.
+                  </div>
+                </div>
               )}
               {isReadOnly && roomMode === 'teaching' && !isHost && (
                 <div className="px-2.5 py-1.5 rounded-md text-[10px] font-medium flex items-center gap-1.5" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)', color: 'var(--color-accent)' }}>
@@ -884,7 +1065,7 @@ function EditorLayout() {
           {activePanel === 'comments' && <CommentsPanel isOpen onClose={() => setActivePanel(null)} initialTarget={commentTarget} />}
           {activePanel === 'assignments' && <AssignmentsPanel isOpen onClose={() => setActivePanel(null)} />}
           {activePanel === 'squad' && <SquadPanel isOpen onClose={() => setActivePanel(null)} />}
-          {activePanel === 'ai' && canShowAiHelp && <AIHelpPanel isOpen onClose={() => setActivePanel(null)} />}
+          {activePanel === 'ai' && canShowAiHelp && <AIHelpPanel isOpen initialHostTab={aiDefaultTab} onClose={() => setActivePanel(null)} />}
           {awaySummary && <AwaySummaryPanel summary={awaySummary} onClose={() => setAwaySummary(null)} />}
         </Suspense>
       </main>

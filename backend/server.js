@@ -61,7 +61,8 @@ import { askModel, isAiConfigured } from './ai/llm.js'
 import { checkAiLimits, recordAiUsage } from './db/ai.js'
 import {
   ingestKbItem, deleteKbBySource, deleteKbItem, listKbItems,
-  retrieveClassChunks, buildClassRagPrompts, ingestHostCodeSnapshots
+  retrieveClassChunks, buildClassRagPrompts, ingestHostCodeSnapshots,
+  savePendingVoiceChunk, updatePendingVoiceItem, publishPendingVoiceItem
 } from './ai/kb.js'
 
 const upload = multer({
@@ -348,6 +349,11 @@ const userRunBuckets = new Map()   // userIdKey -> { count, resetTime }
 const userConcurrentRuns = new Map() // userIdKey -> number
 const interviewTestLastRun = new Map() // userId -> timestampMs
 const proctorEventBuckets = new Map() // userId -> { count, resetTime }
+const voiceRateBuckets = new Map() // userId -> { count, resetTime }
+const voiceLineBuffers = new Map() // roomId -> { startedAt, lastLineAt, createdBy, role, lines, minTimer, maxTimer }
+const VOICE_RATE_LIMIT_MAX = Math.max(1, Number(process.env.AI_VOICE_RATE_LIMIT_MAX) || 30)
+const VOICE_MIN_WINDOW_MS = Math.max(80, Number(process.env.AI_VOICE_CHUNK_WINDOW_MS) || 30_000)
+const VOICE_MAX_WINDOW_MS = Math.max(VOICE_MIN_WINDOW_MS, Number(process.env.AI_VOICE_CHUNK_MAX_WINDOW_MS) || 60_000)
 let globalConcurrentRuns = 0
 let globalRunBucket = { count: 0, resetTime: Date.now() + 60000 }
 
@@ -362,6 +368,49 @@ function checkProctorRateLimit(userId) {
   if (bucket.count >= 30) return false
   bucket.count++
   return true
+}
+
+function checkVoiceRateLimit(userId) {
+  if (!userId) return false
+  const now = Date.now()
+  let bucket = voiceRateBuckets.get(userId)
+  if (!bucket || now > bucket.resetTime) {
+    bucket = { count: 0, resetTime: now + 60_000 }
+    voiceRateBuckets.set(userId, bucket)
+  }
+  if (bucket.count >= VOICE_RATE_LIMIT_MAX) return false
+  bucket.count++
+  return true
+}
+
+function clearVoiceBuffer(roomId) {
+  const buf = voiceLineBuffers.get(roomId)
+  if (!buf) return
+  if (buf.minTimer) clearTimeout(buf.minTimer)
+  if (buf.maxTimer) clearTimeout(buf.maxTimer)
+  voiceLineBuffers.delete(roomId)
+}
+
+function flushVoiceBuffer(roomId) {
+  const buf = voiceLineBuffers.get(roomId)
+  if (!buf) return { saved: false }
+  if (buf.minTimer) clearTimeout(buf.minTimer)
+  if (buf.maxTimer) clearTimeout(buf.maxTimer)
+  voiceLineBuffers.delete(roomId)
+  if (!buf.lines || buf.lines.length === 0) return { saved: false }
+
+  const res = savePendingVoiceChunk({
+    roomId,
+    lines: buf.lines,
+    startedAt: buf.startedAt,
+    endedAt: buf.lastLineAt || Date.now(),
+    createdBy: buf.createdBy,
+    role: buf.role,
+  })
+  if (res.saved) {
+    io.to(roomId).emit('kb:updated', { roomId })
+  }
+  return res
 }
 
 function sanitizeControlText(raw, maxLen = 200) {
@@ -602,7 +651,7 @@ export function canAccessRoom(identity, roomId, action, ctx = {}) {
   const memberState = getRoomMemberState(roomId, identity.userId)
   const passwordPassed = !dbRoom.password_hash || isOwner || memberState.isPasswordAuthorized
 
-  if (['yjs:connect', 'yjs:write', 'checkpoint:list', 'checkpoint:preview', 'checkpoint:save', 'checkpoint:restore', 'room:fork', 'document:extract', 'notes:upload', 'notes:list', 'notes:save', 'notes:delete', 'exam:import', 'exam:export', 'execute', 'chat:send', 'chat:read', 'host:manage', 'room:set-mode', 'room:set-embed', 'room:set-require-login', 'room:delete', 'exam:manage', 'exam:lifecycle', 'exam:manual-grade', 'assignments:manage', 'interview:manage', 'ai:status', 'ai:ask', 'ai:set-policy', 'kb:manage'].includes(action)) {
+  if (['yjs:connect', 'yjs:write', 'checkpoint:list', 'checkpoint:preview', 'checkpoint:save', 'checkpoint:restore', 'room:fork', 'document:extract', 'notes:upload', 'notes:list', 'notes:save', 'notes:delete', 'exam:import', 'exam:export', 'execute', 'chat:send', 'chat:read', 'host:manage', 'room:set-mode', 'room:set-embed', 'room:set-require-login', 'room:delete', 'exam:manage', 'exam:lifecycle', 'exam:manual-grade', 'assignments:manage', 'interview:manage', 'ai:status', 'ai:ask', 'ai:set-policy', 'kb:manage', 'kb:voice'].includes(action)) {
     if (!passwordPassed) {
       return { ok: false, status: 403, reason: 'Room password required' }
     }
@@ -712,6 +761,15 @@ export function canAccessRoom(identity, roomId, action, ctx = {}) {
         return { ok: false, status: 403, reason: `Class Memory & AI are permanently disabled in ${mode} sessions` }
       }
       return isHost ? { ok: true, isHost: true } : { ok: false, status: 403, reason: 'Only the room host can manage AI & Class Memory settings' }
+
+    case 'kb:voice':
+      if (identity.kind !== 'user' || identity.role === 'student') {
+        return { ok: false, status: 403, reason: 'Only a teacher or admin room host can record and review class voice notes' }
+      }
+      if (['exam', 'interview'].includes(mode)) {
+        return { ok: false, status: 403, reason: `Voice class notes are permanently disabled in ${mode} sessions` }
+      }
+      return isHost ? { ok: true, isHost: true } : { ok: false, status: 403, reason: 'Only the room host can record class voice notes' }
 
     default:
       return { ok: true, isHost }
@@ -1719,6 +1777,7 @@ io.on('connection', (socket) => {
     hostTouchedCodeFiles.delete(roomId)
     hostIndexedCodeState.delete(roomId)
     hostOwnerMeta.delete(roomId)
+    clearVoiceBuffer(roomId)
     deleteRoom(roomId)
   })
 
@@ -2862,6 +2921,140 @@ io.on('connection', (socket) => {
     io.to(roomId).emit('kb:learn-changed', { enabled: nextEnabled })
   })
 
+  safeOn(socket, 'kb:voice-lines', ({ lines, flush }) => {
+    const roomId = socket.data.roomId
+    const identity = getIdentityFromSocket(socket)
+    const access = canAccessRoom(identity, roomId, 'kb:voice')
+    if (!access.ok) {
+      socket.emit('ai:error', { message: access.reason })
+      return
+    }
+    const dbRoom = getRoom(roomId)
+    if (dbRoom?.ai_learn_enabled === 0) {
+      socket.emit('ai:error', { message: 'Enable "Learn from this room" to record class voice notes.' })
+      return
+    }
+    if (!checkVoiceRateLimit(identity.userId)) {
+      socket.emit('ai:error', { message: 'Voice transcript rate limit exceeded. Please wait a moment.' })
+      return
+    }
+
+    const now = Date.now()
+    let buf = voiceLineBuffers.get(roomId)
+    if (!buf) {
+      buf = {
+        startedAt: now,
+        lastLineAt: now,
+        createdBy: socket.data.username || 'Host',
+        role: identity.role,
+        lines: [],
+        minTimer: null,
+        maxTimer: null,
+      }
+      buf.maxTimer = setTimeout(() => {
+        flushVoiceBuffer(roomId)
+      }, VOICE_MAX_WINDOW_MS)
+      buf.maxTimer.unref?.()
+      voiceLineBuffers.set(roomId, buf)
+    }
+
+    for (const item of lines) {
+      const clean = String(item?.text || '').trim().slice(0, 1000)
+      if (!clean) continue
+      const ts = item?.timestamp ?? now
+      buf.lines.push({
+        id: uuidv4(),
+        text: clean,
+        timestamp: ts,
+      })
+    }
+    buf.lastLineAt = now
+
+    if (flush || (now - buf.startedAt >= VOICE_MAX_WINDOW_MS) || buf.lines.length >= 60) {
+      flushVoiceBuffer(roomId)
+      return
+    }
+
+    if (buf.minTimer) clearTimeout(buf.minTimer)
+    buf.minTimer = setTimeout(() => {
+      flushVoiceBuffer(roomId)
+    }, VOICE_MIN_WINDOW_MS)
+    buf.minTimer.unref?.()
+  })
+
+  safeOn(socket, 'kb:voice-flush', () => {
+    const roomId = socket.data.roomId
+    const access = canAccessRoom(getIdentityFromSocket(socket), roomId, 'kb:voice')
+    if (!access.ok) {
+      socket.emit('ai:error', { message: access.reason })
+      return
+    }
+    flushVoiceBuffer(roomId)
+    const dbRoom = getRoom(roomId)
+    socket.emit('kb:list', {
+      items: listKbItems(roomId),
+      learnEnabled: dbRoom?.ai_learn_enabled !== 0,
+    })
+  })
+
+  safeOn(socket, 'kb:voice-update', async ({ itemId, title, text, lines }) => {
+    const roomId = socket.data.roomId
+    const identity = getIdentityFromSocket(socket)
+    const access = canAccessRoom(identity, roomId, 'kb:voice')
+    if (!access.ok) {
+      socket.emit('ai:error', { message: access.reason })
+      return
+    }
+    const upd = await updatePendingVoiceItem({
+      roomId,
+      itemId,
+      title,
+      text,
+      lines,
+      createdBy: socket.data.username,
+      role: identity.role,
+    })
+    if (!upd.updated) {
+      socket.emit('ai:error', { message: upd.reason || 'Unable to update voice note' })
+      return
+    }
+    const dbRoom = getRoom(roomId)
+    io.to(roomId).emit('kb:updated', { roomId })
+    socket.emit('kb:list', {
+      items: listKbItems(roomId),
+      learnEnabled: dbRoom?.ai_learn_enabled !== 0,
+    })
+  })
+
+  safeOn(socket, 'kb:voice-publish', async ({ itemId, title, text, lines }) => {
+    const roomId = socket.data.roomId
+    const identity = getIdentityFromSocket(socket)
+    const access = canAccessRoom(identity, roomId, 'kb:voice')
+    if (!access.ok) {
+      socket.emit('ai:error', { message: access.reason })
+      return
+    }
+    const pub = await publishPendingVoiceItem({
+      roomId,
+      itemId,
+      title,
+      text,
+      lines,
+      createdBy: socket.data.username,
+      role: identity.role,
+    })
+    if (!pub.published) {
+      socket.emit('ai:error', { message: pub.reason || 'Unable to publish voice note' })
+      return
+    }
+    const dbRoom = getRoom(roomId)
+    io.to(roomId).emit('kb:updated', { roomId })
+    socket.emit('kb:list', {
+      items: listKbItems(roomId),
+      learnEnabled: dbRoom?.ai_learn_enabled !== 0,
+    })
+  })
+
   // ── Disconnect ──
   socket.on('disconnect', () => {
     try {
@@ -2886,6 +3079,7 @@ io.on('connection', (socket) => {
     })
 
     if (roomHosts.get(roomId) === socket.id) {
+      flushVoiceBuffer(roomId)
       roomSpotlights.delete(roomId)
       const remaining = roomUsers.get(roomId)
       const dbRoom = getRoom(roomId)
@@ -3695,6 +3889,7 @@ app.delete('/api/admin/rooms/:roomId', requireRole('admin'), (req, res) => {
   hostTouchedCodeFiles.delete(roomId)
   hostIndexedCodeState.delete(roomId)
   hostOwnerMeta.delete(roomId)
+  clearVoiceBuffer(roomId)
   deleteRoom(roomId)
   res.json({ success: true })
 })
@@ -3874,6 +4069,11 @@ function cleanupTransientBuckets(now = Date.now()) {
       passwordAttemptBuckets.delete(key)
     }
   }
+  for (const [key, bucket] of voiceRateBuckets) {
+    if (!bucket || now > bucket.resetTime) {
+      voiceRateBuckets.delete(key)
+    }
+  }
 }
 const transientCleanupInterval = setInterval(() => cleanupTransientBuckets(), 5 * 60 * 1000)
 transientCleanupInterval.unref?.()
@@ -3915,8 +4115,11 @@ async function gracefulShutdown(reason = 'SIGTERM', exitCode = 0) {
   clearInterval(examExpiryInterval)
   clearInterval(transientCleanupInterval)
 
-  // Flush all Yjs room documents synchronously before closing DB
+  // Flush all Yjs room documents and any buffered voice notes synchronously before closing DB
   flushAllYjsSnapshots()
+  for (const rid of Array.from(voiceLineBuffers.keys())) {
+    try { flushVoiceBuffer(rid) } catch {}
+  }
 
   // Notify connected clients and wait briefly for message flush before disconnecting
   try {

@@ -339,6 +339,38 @@ export const SOCKET_SCHEMAS = {
   'kb:set-learn': z.object({
     enabled: z.boolean(),
   }),
+
+  'kb:voice-lines': z.object({
+    lines: z.array(z.object({
+      text: z.string().trim().min(1).max(1000),
+      timestamp: z.union([z.number(), z.string().max(64)]).optional(),
+    })).min(1).max(20),
+    flush: z.boolean().optional(),
+  }),
+
+  'kb:voice-flush': emptyOrObj,
+
+  'kb:voice-update': z.object({
+    itemId: idStr,
+    title: z.string().trim().max(200).optional(),
+    text: z.string().max(50_000).optional(),
+    lines: z.array(z.object({
+      id: optIdStr,
+      text: z.string().trim().min(1).max(1000),
+      timestamp: z.union([z.number(), z.string().max(64)]).optional(),
+    })).max(200).optional(),
+  }),
+
+  'kb:voice-publish': z.object({
+    itemId: idStr,
+    title: z.string().trim().max(200).optional(),
+    text: z.string().max(50_000).optional(),
+    lines: z.array(z.object({
+      id: optIdStr,
+      text: z.string().trim().min(1).max(1000),
+      timestamp: z.union([z.number(), z.string().max(64)]).optional(),
+    })).max(200).optional(),
+  }),
 }
 
 function approxOversized(val, maxLen = 200_000) {

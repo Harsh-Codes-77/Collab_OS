@@ -364,6 +364,9 @@ function runMigrations(db) {
       source_id TEXT,
       title TEXT NOT NULL DEFAULT '',
       created_by TEXT DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'published',
+      draft_text TEXT,
+      draft_lines_json TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
       deleted_at DATETIME
     );
@@ -428,6 +431,9 @@ function runMigrations(db) {
   addColumnIfMissing(db, 'assignments', 'allow_late', 'INTEGER DEFAULT 0')
   addColumnIfMissing(db, 'exam_proctor_events', 'user_id', 'TEXT')
   addColumnIfMissing(db, 'room_bans', 'ip_ua_hash', 'TEXT')
+  addColumnIfMissing(db, 'kb_items', 'status', "TEXT NOT NULL DEFAULT 'published'")
+  addColumnIfMissing(db, 'kb_items', 'draft_text', 'TEXT')
+  addColumnIfMissing(db, 'kb_items', 'draft_lines_json', 'TEXT')
   addColumnIfMissing(db, 'study_group_members', 'user_id', 'TEXT')
 
   // Rebuild legacy exam_submissions table if it still enforces UNIQUE(room_id, question_id, username)
