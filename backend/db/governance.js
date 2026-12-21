@@ -1,6 +1,7 @@
 import { v4 as uuidv4 } from 'uuid'
 import { getDb } from './index.js'
 import { clampDecimalScore, formatStudentExamSubmission } from './exam.js'
+import { getTeacherAiInsights } from './ai.js'
 
 export function createGradeChangeRequest({ roomId, targetType, submissionId, requestedScore, reason, requestedBy }) {
   const db = getDb()
@@ -216,7 +217,9 @@ export function getTeacherDashboardOverview(userId, username) {
     LIMIT 50
   `).all(username)
 
-  return { rooms, examMarks, assignmentMarks, gradeRequests }
+  const aiInsights = getTeacherAiInsights(userId)
+
+  return { rooms, examMarks, assignmentMarks, gradeRequests, aiInsights }
 }
 
 export function getStudentDashboardOverview(userId) {

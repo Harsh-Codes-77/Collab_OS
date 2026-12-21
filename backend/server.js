@@ -58,7 +58,10 @@ import {
   getStudyGroupByRoomId, addGroupProblem, updateGroupProblem, deleteGroupProblem, isGroupMember
 } from './db/groups.js'
 import { askModel, isAiConfigured } from './ai/llm.js'
-import { checkAiLimits, recordAiUsage } from './db/ai.js'
+import {
+  checkAiLimits, recordAiUsage, recordAiQuestionLog,
+  getTeacherAiQuestionDetail, deleteTeacherAiHistory, purgeOldAiHistory
+} from './db/ai.js'
 import {
   ingestKbItem, deleteKbBySource, deleteKbItem, listKbItems,
   retrieveClassChunks, buildClassRagPrompts, ingestHostCodeSnapshots,
@@ -2802,6 +2805,18 @@ io.on('connection', (socket) => {
         }
         if (chunks.length === 0) {
           const msg = 'This was not covered in class.'
+          recordAiQuestionLog({
+            userId: identity.userId,
+            roomId,
+            username: socket.data.username || '',
+            mode: 'class',
+            question,
+            answerPreview: msg,
+            notCovered: true,
+            sourceIds: [],
+            tokensIn: 0,
+            tokensOut: 0,
+          })
           if (socket.connected) {
             socket.emit('ai:chunk', { requestId, delta: msg })
             socket.emit('ai:done', {
@@ -2848,15 +2863,31 @@ io.on('connection', (socket) => {
         },
       })
 
+      const tokensIn = result.usage?.tokensIn || 0
+      const tokensOut = result.usage?.tokensOut || 0
       recordAiUsage({
         userId: identity.userId,
         roomId,
-        tokensIn: result.usage?.tokensIn || 0,
-        tokensOut: result.usage?.tokensOut || 0,
+        tokensIn,
+        tokensOut,
+      })
+      const modelNotCovered = mode === 'class' && /not covered in class/i.test(result.text || '')
+      recordAiQuestionLog({
+        userId: identity.userId,
+        roomId,
+        username: socket.data.username || '',
+        mode,
+        question,
+        answerPreview: String(result.text || '').slice(0, 400),
+        notCovered: modelNotCovered,
+        sourceIds: sources.map((s) => s.itemId),
+        tokensIn,
+        tokensOut,
       })
       socket.emit('ai:done', {
         requestId,
         cancelled: false,
+        notCovered: modelNotCovered,
         sources,
         usage: result.usage,
       })
@@ -3782,6 +3813,46 @@ app.get('/api/teacher/overview', requireRole('teacher', 'admin'), (req, res) => 
   }
 })
 
+const teacherInsightDetailQuerySchema = z.object({
+  question: z.string().trim().min(1).max(2000),
+  roomId: z.string().min(1).max(100).regex(/^[a-zA-Z0-9_-]+$/).optional(),
+})
+
+const teacherDeleteHistorySchema = z.object({
+  roomId: z.string().min(1).max(100).regex(/^[a-zA-Z0-9_-]+$/).optional(),
+})
+
+app.get('/api/teacher/ai-insights/detail', requireRole('teacher', 'admin'), kbApiLimiter, (req, res) => {
+  const parsed = teacherInsightDetailQuerySchema.safeParse({
+    question: typeof req.query?.question === 'string' ? req.query.question : '',
+    roomId: typeof req.query?.roomId === 'string' && req.query.roomId ? req.query.roomId : undefined,
+  })
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid query parameters' })
+  const out = getTeacherAiQuestionDetail({
+    ownerUserId: req.user.id,
+    isAdmin: req.user.role === 'admin',
+    roomId: parsed.data.roomId || null,
+    question: parsed.data.question,
+  })
+  if (out.forbidden) return res.status(403).json({ error: 'Access denied for this room' })
+  res.json({ question: parsed.data.question, entries: out.entries })
+})
+
+app.delete('/api/teacher/ai-history', requireRole('teacher', 'admin'), kbApiLimiter, (req, res) => {
+  const rawRoomId = (req.query?.roomId || req.body?.roomId || undefined)
+  const parsed = teacherDeleteHistorySchema.safeParse({
+    roomId: typeof rawRoomId === 'string' && rawRoomId ? rawRoomId : undefined,
+  })
+  if (!parsed.success) return res.status(400).json({ error: 'Invalid roomId' })
+  const out = deleteTeacherAiHistory({
+    ownerUserId: req.user.id,
+    isAdmin: req.user.role === 'admin',
+    roomId: parsed.data.roomId || null,
+  })
+  if (out.forbidden) return res.status(403).json({ error: 'Access denied for this room' })
+  res.json({ deleted: out.deleted })
+})
+
 app.post('/api/teacher/grade-requests', requireRole('teacher', 'admin'), (req, res) => {
   try {
     const { roomId, targetType, submissionId, requestedScore, reason } = req.body || {}
@@ -4008,6 +4079,7 @@ const roomCleanupInterval = setInterval(() => {
   try {
     const cleaned = cleanupExpiredRooms(30)
     if (cleaned > 0) console.log(`🧹 Cleaned up ${cleaned} expired rooms`)
+    purgeOldAiHistory(90)
   } catch (err) {
     console.error('Room cleanup failed:', err.message)
   }
@@ -4179,6 +4251,7 @@ httpServer.on('error', (err) => {
 
 // ── Start ──
 httpServer.listen(PORT, () => {
+  try { purgeOldAiHistory(90) } catch {}
   console.log(`🚀 CollabOS server running on port ${PORT}`)
   console.log(`📁 Database: ${process.env.DB_PATH || 'collabos.db'}`)
   console.log(`🌐 Allowed origins: ${ALLOWED_ORIGINS.join(', ')}`)

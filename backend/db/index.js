@@ -357,6 +357,21 @@ function runMigrations(db) {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS ai_question_logs (
+      id TEXT PRIMARY KEY,
+      room_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      username TEXT DEFAULT '',
+      mode TEXT DEFAULT 'coding',
+      question TEXT NOT NULL,
+      answer_preview TEXT DEFAULT '',
+      not_covered INTEGER DEFAULT 0,
+      source_ids_json TEXT DEFAULT '[]',
+      tokens_in INTEGER DEFAULT 0,
+      tokens_out INTEGER DEFAULT 0,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE TABLE IF NOT EXISTS kb_items (
       id TEXT PRIMARY KEY,
       room_id TEXT NOT NULL,
@@ -405,6 +420,8 @@ function runMigrations(db) {
     CREATE INDEX IF NOT EXISTS idx_study_groups_code ON study_groups(invite_code);
     CREATE INDEX IF NOT EXISTS idx_ai_usage_user_time ON ai_usage(user_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_ai_usage_created ON ai_usage(created_at);
+    CREATE INDEX IF NOT EXISTS idx_ai_qlogs_room_time ON ai_question_logs(room_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_ai_qlogs_created ON ai_question_logs(created_at);
     CREATE INDEX IF NOT EXISTS idx_kb_items_room ON kb_items(room_id, deleted_at);
     CREATE INDEX IF NOT EXISTS idx_kb_items_source ON kb_items(room_id, source_type, source_id);
     CREATE INDEX IF NOT EXISTS idx_kb_chunks_room ON kb_chunks(room_id, item_id);

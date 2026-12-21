@@ -5,7 +5,8 @@ import { useToast } from '../components/Toast'
 import { getSessionToken } from '../utils/helpers'
 import {
   GraduationCap, LogOut, Plus, Lock, ArrowRight, ShieldAlert,
-  Users, Send, CheckCircle2, Clock, Video, BookOpen, Copy
+  Users, Send, CheckCircle2, Clock, Video, BookOpen, Copy,
+  Sparkles, Trash2, AlertTriangle, Eye, X
 } from 'lucide-react'
 
 export default function TeacherPanel() {
@@ -13,12 +14,20 @@ export default function TeacherPanel() {
   const { user, loading, logout, authFetch } = useAuth()
   const { addToast } = useToast()
 
-  const [data, setData] = useState({ rooms: [], examMarks: [], assignmentMarks: [], gradeRequests: [] })
+  const [data, setData] = useState({
+    rooms: [],
+    examMarks: [],
+    assignmentMarks: [],
+    gradeRequests: [],
+    aiInsights: { topQuestions: [], topicGaps: [], studentUsage: [], retentionDays: 90 },
+  })
   const [fetching, setFetching] = useState(true)
   const [roomName, setRoomName] = useState('')
   const [roomMode, setRoomMode] = useState('exam')
   const [roomPassword, setRoomPassword] = useState('')
   const [creating, setCreating] = useState(false)
+  const [deletingHistory, setDeletingHistory] = useState(false)
+  const [insightDetail, setInsightDetail] = useState(null) // { question, roomName, loading, entries }
 
   // Grade change request modal state
   const [reqTarget, setReqTarget] = useState(null) // { targetType, submissionId, student_username, item_title, currentScore, max_score, room_id }
@@ -90,6 +99,33 @@ export default function TeacherPanel() {
       loadOverview()
     } catch (err) {
       addToast(err.message, 'error')
+    }
+  }
+
+  const handleDeleteAiHistory = async () => {
+    if (!window.confirm('Delete all AI question logs for your hosted rooms? This cannot be undone.')) return
+    setDeletingHistory(true)
+    try {
+      await authFetch('/api/teacher/ai-history', { method: 'DELETE' })
+      addToast('AI question history deleted', 'success')
+      setInsightDetail(null)
+      loadOverview()
+    } catch (err) {
+      addToast(err.message, 'error')
+    } finally {
+      setDeletingHistory(false)
+    }
+  }
+
+  const openInsightDetail = async (item) => {
+    setInsightDetail({ question: item.question, roomName: item.roomName, loading: true, entries: [] })
+    try {
+      const url = `/api/teacher/ai-insights/detail?roomId=${encodeURIComponent(item.roomId)}&question=${encodeURIComponent(item.question)}`
+      const res = await authFetch(url)
+      setInsightDetail({ question: item.question, roomName: item.roomName, loading: false, entries: res.entries || [] })
+    } catch (err) {
+      addToast(err.message, 'error')
+      setInsightDetail(null)
     }
   }
 
@@ -243,6 +279,118 @@ export default function TeacherPanel() {
               )}
             </section>
 
+            {/* AI Insights: Top Questions, Topic Gaps & Per-Student Usage */}
+            <section className="lg:col-span-2 p-4 rounded-lg space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <span className="text-sm font-semibold flex items-center gap-2">
+                    <Sparkles size={15} style={{ color: 'var(--color-accent)' }} /> AI Insights (This Week)
+                  </span>
+                  <span className="text-[11px]" style={{ color: 'var(--color-text-3)' }}>
+                    Student names hidden until detail opened · History auto-deleted after {data.aiInsights?.retentionDays || 90} days
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDeleteAiHistory}
+                  disabled={deletingHistory}
+                  className="px-2.5 py-1 rounded text-[11px] font-medium cursor-pointer flex items-center gap-1.5 bg-transparent"
+                  style={{ border: '1px solid var(--color-error-border)', color: 'var(--color-error)' }}
+                >
+                  <Trash2 size={12} /> {deletingHistory ? 'Deleting...' : 'Delete AI History'}
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                {/* Top Questions */}
+                <div className="p-3 rounded-md space-y-2" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold">Top Questions</span>
+                    <span className="pill">{data.aiInsights?.topQuestions?.length || 0}</span>
+                  </div>
+                  {!data.aiInsights?.topQuestions?.length ? (
+                    <p className="text-[11px] py-2" style={{ color: 'var(--color-text-3)' }}>No AI questions recorded this week.</p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                      {data.aiInsights.topQuestions.map((q, idx) => (
+                        <div key={`${q.roomId}-${idx}`} className="p-2 rounded text-[11px] space-y-1" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+                          <div className="font-medium line-clamp-2" style={{ color: 'var(--color-text)' }}>{q.question}</div>
+                          <div className="flex items-center justify-between gap-2" style={{ color: 'var(--color-text-3)' }}>
+                            <span>{q.roomName} · {q.count}×</span>
+                            <button
+                              type="button"
+                              onClick={() => openInsightDetail(q)}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] cursor-pointer bg-transparent"
+                              style={{ border: '1px solid var(--color-border)', color: 'var(--color-accent)' }}
+                            >
+                              <Eye size={10} /> Details
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Topic Gaps */}
+                <div className="p-3 rounded-md space-y-2" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold flex items-center gap-1.5">
+                      <AlertTriangle size={12} style={{ color: '#f0c35a' }} /> Topic Gaps
+                    </span>
+                    <span className="pill">{data.aiInsights?.topicGaps?.length || 0}</span>
+                  </div>
+                  {!data.aiInsights?.topicGaps?.length ? (
+                    <p className="text-[11px] py-2" style={{ color: 'var(--color-text-3)' }}>No "not covered in class" topic gaps flagged.</p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                      {data.aiInsights.topicGaps.map((g, idx) => (
+                        <div key={`${g.roomId}-gap-${idx}`} className="p-2 rounded text-[11px] space-y-1" style={{ background: 'var(--color-surface)', border: '1px solid rgba(240,195,90,0.3)' }}>
+                          <div className="font-medium line-clamp-2" style={{ color: 'var(--color-text)' }}>{g.question}</div>
+                          <div className="flex items-center justify-between gap-2" style={{ color: 'var(--color-text-3)' }}>
+                            <span>Not covered · {g.count}×</span>
+                            <button
+                              type="button"
+                              onClick={() => openInsightDetail(g)}
+                              className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] cursor-pointer bg-transparent"
+                              style={{ border: '1px solid var(--color-border)', color: '#f0c35a' }}
+                            >
+                              <Eye size={10} /> Details
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* Per-student usage counts */}
+                <div className="p-3 rounded-md space-y-2" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold">Student Usage Counts</span>
+                    <span className="pill">{data.aiInsights?.studentUsage?.length || 0}</span>
+                  </div>
+                  {!data.aiInsights?.studentUsage?.length ? (
+                    <p className="text-[11px] py-2" style={{ color: 'var(--color-text-3)' }}>No student AI usage recorded yet.</p>
+                  ) : (
+                    <div className="space-y-1.5 max-h-56 overflow-y-auto">
+                      {data.aiInsights.studentUsage.map((s) => (
+                        <div key={s.userId} className="p-2 rounded text-[11px] flex items-center justify-between gap-2" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+                          <div className="min-w-0">
+                            <div className="font-medium truncate">{s.username}</div>
+                            <div className="text-[10px]" style={{ color: 'var(--color-text-3)' }}>
+                              Class: {s.classQuestions} · Coding: {s.codingQuestions}
+                            </div>
+                          </div>
+                          <span className="pill font-mono shrink-0">{s.questionCount} asks</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </section>
+
             {/* Grade Change Requests Sent to Admin */}
             <section className="lg:col-span-2 p-4 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
               <span className="text-sm font-semibold">My Grade Change Requests to Admin ({data.gradeRequests.length})</span>
@@ -269,6 +417,43 @@ export default function TeacherPanel() {
           </div>
         )}
       </main>
+
+      {insightDetail && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.65)' }} onClick={() => setInsightDetail(null)}>
+          <div className="w-full max-w-lg p-5 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }} onClick={e => e.stopPropagation()}>
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold">Question Breakdown</h3>
+                <p className="text-xs mt-1" style={{ color: 'var(--color-text-2)' }}>{insightDetail.question}</p>
+              </div>
+              <button type="button" onClick={() => setInsightDetail(null)} className="p-1 rounded cursor-pointer bg-transparent border-none" style={{ color: 'var(--color-text-3)' }} aria-label="Close detail">
+                <X size={15} />
+              </button>
+            </div>
+            {insightDetail.loading ? (
+              <div className="text-xs py-4" style={{ color: 'var(--color-text-3)' }}>Loading student details...</div>
+            ) : !insightDetail.entries?.length ? (
+              <div className="text-xs py-4" style={{ color: 'var(--color-text-3)' }}>No entries found.</div>
+            ) : (
+              <div className="space-y-2 max-h-72 overflow-y-auto">
+                {insightDetail.entries.map((entry) => (
+                  <div key={entry.id} className="p-2.5 rounded text-xs space-y-1" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold">{entry.username}</span>
+                      <span className="text-[10px]" style={{ color: 'var(--color-text-3)' }}>
+                        {entry.roomName} · {entry.mode} · {entry.createdAt}
+                      </span>
+                    </div>
+                    {entry.answerPreview && (
+                      <p className="text-[11px] line-clamp-2" style={{ color: 'var(--color-text-3)' }}>{entry.answerPreview}</p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {reqTarget && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.65)' }} onClick={() => setReqTarget(null)}>
