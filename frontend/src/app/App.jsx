@@ -15,6 +15,9 @@ const StudentPanel = lazy(() => import('../pages/StudentPanel'))
 const TeacherPanel = lazy(() => import('../pages/TeacherPanel'))
 const FriendsPanel = lazy(() => import('../pages/FriendsPanel'))
 const AdminPanel = lazy(() => import('../pages/AdminPanel'))
+const WorkspaceModesPage = lazy(() => import('../pages/WorkspaceModesPage'))
+const AiOverviewPage = lazy(() => import('../pages/AiOverviewPage'))
+const ArchitecturePage = lazy(() => import('../pages/ArchitecturePage'))
 
 function RouteFallback() {
   return (
@@ -36,6 +39,9 @@ function App() {
             <Suspense fallback={<RouteFallback />}>
               <Routes>
                 <Route path="/" element={<LandingPage />} />
+                <Route path="/modes" element={<WorkspaceModesPage />} />
+                <Route path="/ai-assistant" element={<AiOverviewPage />} />
+                <Route path="/security" element={<ArchitecturePage />} />
                 <Route path="/login" element={<AuthPage />} />
                 <Route path="/register" element={<AuthPage />} />
                 <Route path="/student" element={<StudentPanel />} />

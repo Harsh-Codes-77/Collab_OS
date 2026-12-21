@@ -1,37 +1,55 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, Link } from 'react-router-dom'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
 import Lenis from 'lenis'
 import {
-  ArrowRight, Code2, Users, MessageSquare, Play, History,
+  ArrowRight, Users, MessageSquare, Play, History,
   FolderTree, Shield, Terminal, File, Folder, GraduationCap,
-  Video, FileText, ChevronDown, ChevronUp, Lock, Menu, X
+  Video, FileText, ChevronDown, ChevronUp, Lock, Sparkles, Radio
 } from 'lucide-react'
 import { parseRoomInput } from '../utils/helpers'
 import { useAuth } from '../context/AuthContext'
+import PublicShell, { GithubIcon } from '../components/PublicShell'
 
 const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
-
-const Github = ({ size = 24, className = '', style = {} }) => (
-  <svg xmlns="http://www.w3.org/2000/svg" width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className={className} style={style}>
-    <path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.403 5.403 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/>
-    <path d="M9 18c-4.51 2-5-2-7-2"/>
-  </svg>
-)
 
 gsap.registerPlugin(ScrollTrigger)
 
 const FEATURES = [
   { icon: FolderTree, title: 'Multi-File Workspace', desc: 'Create nested files and folders with live Yjs CRDT syncing, inline comments, and language overrides.' },
-  { icon: GraduationCap, title: 'Exam & Activity Signals', desc: 'Timed coding & MCQ assessments with automated server-side test grading, hidden test cases, and tab/paste activity signals.' },
+  { icon: GraduationCap, title: 'Exam & Activity Signals', desc: 'Timed coding & MCQ assessments with isolated per-student editors, hidden test cases, and tab/paste signals.' },
+  { icon: Sparkles, title: 'AI Help & Class Memory', desc: 'Two-mode AI assistant combining cited RAG over teacher-shared notes/docs with hints-only code tutoring.' },
   { icon: Video, title: 'Live Interview Suite', desc: 'Peer-to-peer WebRTC audio/video & screen sharing, coding prompt bank, synced timer, and private host rubric.' },
-  { icon: FileText, title: 'Shared & Private Notes', desc: 'Room-wide collaborative notes, personal SQLite-backed notes, and strictly host-only interview notes.' },
-  { icon: Play, title: 'Multi-Language Execution', desc: 'Run JavaScript, TypeScript, Python, C, C++, and Bash directly with custom Stdin input and timing.' },
-  { icon: Shield, title: 'Passwords & Room Controls', desc: 'Password-protected rooms, server-enforced read-only mode, host transfer, kick controls, and 30-day persistence.' },
-  { icon: Users, title: 'Cursors, Blame & Whiteboard', desc: 'Real-time cursors, line authorship blame heatmap, follow-me spotlight, and collaborative drawing canvas.' },
-  { icon: MessageSquare, title: 'Chat & Inline Comments', desc: 'Persistent room chat plus line-anchored threaded code comments that export straight into PR markdown.' },
-  { icon: History, title: 'Checkpoints & Live Forking', desc: '5-minute auto-checkpoints, manual save points, away-diff viewer, and instant live room forking.' },
+  { icon: FileText, title: 'Shared & Private Notes', desc: 'Room-wide collaborative notes, PDF/DOCX extraction, personal SQLite notes, and host-only rubrics.' },
+  { icon: Play, title: 'Sandboxed Execution', desc: 'Run JavaScript, TypeScript, Python, C, and C++ inside isolated containers with custom Stdin input.' },
+  { icon: Shield, title: 'Passwords & RBAC Controls', desc: 'Require Login room locks, httpOnly CSRF auth, server read-only mode, kick controls, and ban persistence.' },
+  { icon: Users, title: 'Cursors, Blame & Whiteboard', desc: 'Real-time cursors, author blame heatmap, follow-me spotlight, and collaborative drawing canvas.' },
+  { icon: History, title: 'Checkpoints & Live Forking', desc: 'Auto-checkpoints with diff preview, manual save points, away-summary, and instant live room forking.' },
+]
+
+const DEEP_DIVE_PAGES = [
+  {
+    to: '/modes',
+    icon: Radio,
+    title: 'Explore Workspace Modes',
+    subtitle: 'Pairing · Teaching · Squad · Interview · Exam',
+    desc: 'Compare access locks, Yjs document isolation, AI policies, and live room controls across all 5 room modes.',
+  },
+  {
+    to: '/ai-assistant',
+    icon: Sparkles,
+    title: 'AI Help & Class Memory (RAG)',
+    subtitle: 'Hybrid FTS5 + Vector Retrieval',
+    desc: 'See how teacher notes, PDFs, and host chat become searchable with [1] citations and strict exam locks.',
+  },
+  {
+    to: '/security',
+    icon: Shield,
+    title: 'Security, Sandbox & Shortcuts',
+    subtitle: 'Isolated Docker · Yjs Guards · Keybindings',
+    desc: 'Inspect containerized execution limits, httpOnly cookie + CSRF guards, supported runtimes, and keyboard workflows.',
+  },
 ]
 
 export default function LandingPage() {
@@ -41,7 +59,6 @@ export default function LandingPage() {
   const [roomInputVal, setRoomInputVal] = useState(() => new URLSearchParams(window.location.search).get('room') || '')
   const [savedUsername] = useState(() => localStorage.getItem('collabos-username') || '')
   const [showAdvanced, setShowAdvanced] = useState(false)
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
   const [creating, setCreating] = useState(false)
   const [formError, setFormError] = useState('')
 
@@ -159,110 +176,8 @@ export default function LandingPage() {
   }
 
   return (
-    <div ref={containerRef} className="min-h-screen overflow-hidden relative" style={{ background: 'var(--color-bg)', color: 'var(--color-text)' }}>
-      <div className="absolute top-[-10%] left-[-10%] w-[50%] h-[50%] rounded-full pointer-events-none opacity-[0.15]" style={{ background: 'radial-gradient(circle, var(--color-accent) 0%, transparent 70%)', filter: 'blur(100px)' }}></div>
-      <div className="absolute bottom-[20%] right-[-10%] w-[40%] h-[60%] rounded-full pointer-events-none opacity-[0.1]" style={{ background: 'radial-gradient(circle, #82aaff 0%, transparent 70%)', filter: 'blur(120px)' }}></div>
-
-      <nav className="fixed top-0 left-0 right-0 z-50 px-4 sm:px-6 md:px-8 py-3" style={{ background: 'rgba(10,10,10,0.82)', backdropFilter: 'blur(24px)', borderBottom: '1px solid var(--color-border)' }}>
-        <div className="max-w-7xl mx-auto flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5 shrink-0">
-            <div className="flex items-center justify-center w-7 h-7 rounded-md" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)' }}>
-              <Code2 size={14} style={{ color: 'var(--color-accent)' }} />
-            </div>
-            <span style={{ fontFamily: 'var(--font-display)', fontWeight: 600, fontSize: '15px', color: 'var(--color-text-6)' }}>CollabOS</span>
-          </div>
-
-          <div className="hidden md:flex items-center gap-2.5">
-            {[
-              { id: 'student', label: 'Student' },
-              { id: 'teacher', label: 'Teacher' },
-              { id: 'friends', label: 'Friends Squad' },
-            ].map(p => (
-              <button
-                key={p.id}
-                onClick={() => {
-                  if (user && (user.role === p.id || (p.id === 'friends' && user.role === 'student'))) {
-                    navigate(`/${p.id}`)
-                  } else {
-                    navigate(`/login?portal=${p.id}`)
-                  }
-                }}
-                className="px-2.5 py-1.5 rounded-md cursor-pointer text-[12px] font-medium transition-colors hover:bg-white/[0.06]"
-                style={{
-                  background: 'var(--color-surface)',
-                  border: '1px solid var(--color-border)',
-                  color: 'var(--color-text-4)',
-                  fontFamily: 'var(--font-ui)',
-                }}
-              >
-                {p.label}
-              </button>
-            ))}
-            {savedUsername && (
-              <button onClick={() => navigate('/dashboard')} className="px-2 py-1.5 cursor-pointer bg-transparent border-none flex items-center gap-1.5" style={{ fontSize: '13px', color: 'var(--color-accent)', fontFamily: 'var(--font-ui)', fontWeight: 500 }}>
-                <History size={13} />
-                My Sessions
-              </button>
-            )}
-            <a href="https://github.com/Harsh-Codes-77/Collab_OS" target="_blank" rel="noopener noreferrer" className="flex items-center justify-center w-8 h-8 rounded-md" style={{ border: '1px solid var(--color-border)', color: 'var(--color-text-4)' }} aria-label="GitHub repository">
-              <Github size={15} />
-            </a>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setMobileMenuOpen(o => !o)}
-            className="md:hidden p-2 rounded-md cursor-pointer"
-            style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text-4)' }}
-            aria-label="Toggle navigation menu"
-          >
-            {mobileMenuOpen ? <X size={16} /> : <Menu size={16} />}
-          </button>
-        </div>
-
-        {mobileMenuOpen && (
-          <div className="md:hidden mt-3 pt-3 flex flex-col gap-2" style={{ borderTop: '1px solid var(--color-border)' }}>
-            <div className="grid grid-cols-3 gap-1.5">
-              {[
-                { id: 'student', label: 'Student' },
-                { id: 'teacher', label: 'Teacher' },
-                { id: 'friends', label: 'Squad' },
-              ].map(p => (
-                <button
-                  key={p.id}
-                  onClick={() => {
-                    setMobileMenuOpen(false)
-                    if (user && (user.role === p.id || (p.id === 'friends' && user.role === 'student'))) {
-                      navigate(`/${p.id}`)
-                    } else {
-                      navigate(`/login?portal=${p.id}`)
-                    }
-                  }}
-                  className="py-2 px-2 rounded-md cursor-pointer text-xs font-medium text-center"
-                  style={{
-                    background: 'var(--color-surface)',
-                    border: '1px solid var(--color-border)',
-                    color: 'var(--color-text-4)',
-                  }}
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
-            <div className="flex items-center justify-between pt-1">
-              {savedUsername ? (
-                <button onClick={() => { setMobileMenuOpen(false); navigate('/dashboard') }} className="py-1.5 cursor-pointer bg-transparent border-none flex items-center gap-1.5 text-xs font-medium" style={{ color: 'var(--color-accent)' }}>
-                  <History size={13} /> My Sessions
-                </button>
-              ) : <span />}
-              <a href="https://github.com/Harsh-Codes-77/Collab_OS" target="_blank" rel="noopener noreferrer" className="flex items-center gap-1.5 text-xs py-1" style={{ color: 'var(--color-text-4)', textDecoration: 'none' }}>
-                <Github size={14} /> GitHub
-              </a>
-            </div>
-          </div>
-        )}
-      </nav>
-
+    <PublicShell>
+      <main ref={containerRef} className="relative">
       <section className="pt-22 sm:pt-28 pb-12 md:pb-24 px-4 sm:px-5 md:px-8">
         <div className="max-w-6xl mx-auto grid grid-cols-1 lg:grid-cols-2 gap-12 lg:gap-8 items-center">
           <div>
@@ -291,13 +206,16 @@ export default function LandingPage() {
               <button onClick={() => document.getElementById('username-input')?.focus()} className="flex items-center gap-2 px-5 py-2.5 rounded-md cursor-pointer" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px', fontWeight: 600, fontFamily: 'var(--font-ui)', border: 'none' }}>
                 Get Started <ArrowRight size={14} />
               </button>
+              <Link to="/modes" className="flex items-center gap-2 px-4 py-2.5 rounded-md no-underline" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '13px', fontWeight: 500, fontFamily: 'var(--font-ui)' }}>
+                Explore Modes
+              </Link>
               {savedUsername && (
                 <button onClick={() => navigate('/dashboard')} className="flex items-center gap-2 px-5 py-2.5 rounded-md cursor-pointer" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '13px', fontWeight: 500, fontFamily: 'var(--font-ui)' }}>
                   <History size={14} style={{ color: 'var(--color-text-3)' }} /> My Sessions
                 </button>
               )}
               <a href="https://github.com/Harsh-Codes-77/Collab_OS" target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 px-5 py-2.5 rounded-md cursor-pointer" style={{ border: '1px solid var(--color-border-hover)', color: 'var(--color-text-4)', fontSize: '13px', fontWeight: 500, fontFamily: 'var(--font-ui)', background: 'transparent', textDecoration: 'none' }}>
-                <Github size={14} /> View on GitHub
+                <GithubIcon size={14} /> View on GitHub
               </a>
             </div>
           </div>
@@ -548,25 +466,50 @@ export default function LandingPage() {
         </div>
       </section>
 
-      <footer className="px-5 md:px-8 py-8" style={{ borderTop: '1px solid var(--color-border)' }}>
-        <div className="max-w-5xl mx-auto flex flex-col md:flex-row items-center justify-between gap-4">
-          <div className="flex items-center gap-5">
-            <div className="flex items-center gap-2">
-              <Code2 size={14} style={{ color: 'var(--color-accent)' }} />
-              <span style={{ fontSize: '13px', fontWeight: 600, fontFamily: 'var(--font-display)', color: 'var(--color-text-6)' }}>CollabOS</span>
-            </div>
-            <div className="h-3 w-px" style={{ background: 'var(--color-border)' }} />
-            <span style={{ fontSize: '12px', color: 'var(--color-text-3)' }}>Runs on your machine.</span>
+      {/* Deep-Dive Informational Pages */}
+      <section className="px-5 md:px-8 pb-16 md:pb-24">
+        <div className="max-w-5xl mx-auto">
+          <div className="section-heading mb-8">
+            <h2 style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 'clamp(1.5rem, 3vw + 0.5rem, 2.25rem)', color: 'var(--color-text-6)', letterSpacing: '-0.02em' }}>
+              Dive deeper into <span style={{ fontFamily: 'var(--font-serif-accent)', fontStyle: 'italic', color: 'var(--color-accent)', fontWeight: 400 }}>how CollabOS works</span>.
+            </h2>
+            <p className="mt-2 text-sm" style={{ color: 'var(--color-text-3)', maxWidth: '58ch' }}>
+              Detailed guides covering room access rules, Class Memory retrieval, sandbox isolation, and editor workflows.
+            </p>
           </div>
-          <div className="flex items-center gap-4" style={{ fontSize: '12px', color: 'var(--color-text-3)' }}>
-            <a href="https://github.com/Harsh-Codes-77/Collab_OS" target="_blank" rel="noopener noreferrer" className="flex items-center gap-1.5 hover:text-white transition-colors" style={{ color: 'var(--color-text-4)', textDecoration: 'none' }}>
-              <Github size={13} /> GitHub
-            </a>
-            <span style={{ color: 'var(--color-text-2)' }}>·</span>
-            <span>MIT Licensed</span>
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            {DEEP_DIVE_PAGES.map((page) => {
+              const PIcon = page.icon
+              return (
+                <Link
+                  key={page.to}
+                  to={page.to}
+                  className="p-5 rounded-xl flex flex-col justify-between gap-4 no-underline transition-colors hover:bg-white/[0.03]"
+                  style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-center justify-between">
+                      <div className="w-8 h-8 rounded-md flex items-center justify-center" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)' }}>
+                        <PIcon size={15} style={{ color: 'var(--color-accent)' }} />
+                      </div>
+                      <ArrowRight size={14} style={{ color: 'var(--color-text-3)' }} />
+                    </div>
+                    <div>
+                      <h3 className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>{page.title}</h3>
+                      <div className="text-[11px] mt-0.5" style={{ color: 'var(--color-accent)' }}>{page.subtitle}</div>
+                    </div>
+                    <p className="text-xs leading-relaxed" style={{ color: 'var(--color-text-3)' }}>{page.desc}</p>
+                  </div>
+                  <span className="text-xs font-medium flex items-center gap-1" style={{ color: 'var(--color-text-4)' }}>
+                    Read page <ArrowRight size={12} />
+                  </span>
+                </Link>
+              )
+            })}
           </div>
         </div>
-      </footer>
-    </div>
+      </section>
+      </main>
+    </PublicShell>
   )
 }
