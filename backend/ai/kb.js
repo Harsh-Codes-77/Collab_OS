@@ -7,8 +7,9 @@ import { embedText, embedTexts, vectorToBuffer, bufferToVector, cosineSimilarity
 const CHUNK_TARGET_TOKENS = 500
 const CHUNK_OVERLAP_TOKENS = 80
 const RRF_K = 60
+export const MAX_KB_CODE_BYTES = 50 * 1024
 
-const ALLOWED_SOURCE_TYPES = new Set(['note', 'document', 'assignment', 'chat'])
+const ALLOWED_SOURCE_TYPES = new Set(['note', 'document', 'assignment', 'chat', 'code'])
 
 /**
  * Explicit allow-list gate for Class Memory ingestion.
@@ -180,14 +181,167 @@ export function deleteKbItem(roomId, itemId) {
 
 export function listKbItems(roomId) {
   const db = getDb()
-  return db.prepare(`
+  const rows = db.prepare(`
     SELECT i.id, i.room_id, i.source_type, i.source_id, i.title, i.created_by,
            strftime('%Y-%m-%dT%H:%M:%SZ', i.created_at) as created_at,
-           (SELECT COUNT(*) FROM kb_chunks c WHERE c.item_id = i.id) as chunk_count
+           (SELECT COUNT(*) FROM kb_chunks c WHERE c.item_id = i.id) as chunk_count,
+           (SELECT c.meta_json FROM kb_chunks c WHERE c.item_id = i.id LIMIT 1) as sample_meta_json
     FROM kb_items i
     WHERE i.room_id = ? AND i.deleted_at IS NULL
     ORDER BY i.created_at DESC
   `).all(roomId)
+
+  return rows.map(({ sample_meta_json, ...row }) => {
+    let meta = null
+    if (sample_meta_json) {
+      try { meta = JSON.parse(sample_meta_json) } catch {}
+    }
+    return meta ? { ...row, meta } : row
+  })
+}
+
+export function computeShortDiffSummary(prevText, nextText) {
+  const nextStr = String(nextText ?? '')
+  const nextLines = nextStr.split('\n')
+  const bytes = Buffer.byteLength(nextStr, 'utf8')
+  if (prevText == null) {
+    return `New file (${nextLines.length} lines, ${bytes} B)`
+  }
+  const prevLines = String(prevText).split('\n')
+  let start = 0
+  while (start < prevLines.length && start < nextLines.length && prevLines[start] === nextLines[start]) {
+    start++
+  }
+  let prevEnd = prevLines.length - 1
+  let nextEnd = nextLines.length - 1
+  while (prevEnd >= start && nextEnd >= start && prevLines[prevEnd] === nextLines[nextEnd]) {
+    prevEnd--
+    nextEnd--
+  }
+  const removed = Math.max(0, prevEnd - start + 1)
+  const added = Math.max(0, nextEnd - start + 1)
+  if (added === 0 && removed === 0) {
+    return `Updated metadata (${nextLines.length} lines)`
+  }
+  return `+${added} / -${removed} lines (${nextLines.length} total)`
+}
+
+/**
+ * Ingest host-authored Yjs code files (<= 50 KB) into Class Memory as source_type='code'.
+ * Skips exam/interview rooms, unchanged files, and any file not touched by the host.
+ */
+export async function ingestHostCodeSnapshots({
+  roomId,
+  ydoc,
+  touchedFileIds,
+  ownerUsername,
+  ownerRole,
+  previousSnapshots,
+} = {}) {
+  if (!roomId || !ydoc) return { ingestedCount: 0, skipped: [] }
+  const dbRoom = getRoom(roomId)
+  if (!dbRoom || dbRoom.deleted_at) return { ingestedCount: 0, skipped: [] }
+  if (dbRoom.mode === 'exam' || dbRoom.mode === 'interview') {
+    return { ingestedCount: 0, reason: 'Blocked in exam/interview rooms', skipped: [] }
+  }
+  if (dbRoom.ai_learn_enabled === 0) {
+    return { ingestedCount: 0, reason: 'Class Memory disabled', skipped: [] }
+  }
+
+  const touchedSet = touchedFileIds instanceof Set
+    ? touchedFileIds
+    : (Array.isArray(touchedFileIds) ? new Set(touchedFileIds) : null)
+
+  if (touchedSet && touchedSet.size === 0) {
+    return { ingestedCount: 0, skipped: [] }
+  }
+
+  const yFileTree = ydoc.getArray('fileTree')
+  const yFiles = ydoc.getMap('files')
+  const entries = yFileTree.toArray().filter((item) => item && item.type === 'file' && item.id)
+
+  const db = getDb()
+  let ingestedCount = 0
+  const skipped = []
+
+  for (const entry of entries) {
+    const fileId = String(entry.id)
+    if (touchedSet && !touchedSet.has(fileId)) continue
+
+    const yText = yFiles.get(fileId)
+    if (!yText || typeof yText.toString !== 'function') continue
+
+    const content = yText.toString()
+    if (!content.trim()) {
+      skipped.push({ fileId, reason: 'empty' })
+      continue
+    }
+
+    const byteLength = Buffer.byteLength(content, 'utf8')
+    if (byteLength > MAX_KB_CODE_BYTES) {
+      skipped.push({ fileId, fileName: entry.name, reason: 'exceeds_50kb', byteLength })
+      continue
+    }
+
+    const fileName = String(entry.name || fileId).slice(0, 120)
+    const language = String(entry.language || 'plaintext').slice(0, 32)
+    const contentHash = crypto.createHash('sha1').update(`${fileName}\0${language}\0${content}`).digest('hex')
+
+    const prevMem = previousSnapshots?.get(fileId)
+    let prevHash = prevMem?.hash || null
+    const prevText = prevMem?.content ?? null
+
+    if (!prevHash) {
+      const dbChunk = db.prepare(`
+        SELECT c.meta_json
+        FROM kb_items i
+        JOIN kb_chunks c ON c.item_id = i.id
+        WHERE i.room_id = ? AND i.source_type = 'code' AND i.source_id = ? AND i.deleted_at IS NULL
+        LIMIT 1
+      `).get(roomId, fileId)
+      if (dbChunk?.meta_json) {
+        try {
+          prevHash = JSON.parse(dbChunk.meta_json)?.contentHash || null
+        } catch {}
+      }
+    }
+
+    if (prevHash === contentHash) {
+      skipped.push({ fileId, fileName, reason: 'unchanged' })
+      continue
+    }
+
+    const diffSummary = computeShortDiffSummary(prevText, content)
+    const text = `File: ${fileName} (${language})\nChange: ${diffSummary}\n\n${content}`
+
+    const res = await ingestKbItem({
+      roomId,
+      sourceType: 'code',
+      sourceId: fileId,
+      title: `Code: ${fileName} (${language})`,
+      text,
+      createdBy: ownerUsername || dbRoom.owner || 'Host',
+      meta: {
+        fileId,
+        fileName,
+        language,
+        diffSummary,
+        contentHash,
+        byteLength,
+      },
+      isHost: true,
+      role: ownerRole || 'teacher',
+    })
+
+    if (res.ingested) {
+      ingestedCount++
+      if (previousSnapshots instanceof Map) {
+        previousSnapshots.set(fileId, { hash: contentHash, content })
+      }
+    }
+  }
+
+  return { ingestedCount, skipped }
 }
 
 function buildSafeFtsMatchQuery(query) {

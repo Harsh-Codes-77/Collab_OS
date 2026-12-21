@@ -412,6 +412,7 @@ export default function AIHelpPanel({ isOpen, onClose }) {
                   <div className="text-[10px] mt-0.5 flex items-center gap-1.5" style={{ color: 'var(--color-text-3)' }}>
                     <span className="uppercase">{item.source_type}</span>
                     <span>· {item.chunk_count} chunks</span>
+                    {item.meta?.diffSummary && <span className="truncate">· {item.meta.diffSummary}</span>}
                   </div>
                 </div>
                 <button

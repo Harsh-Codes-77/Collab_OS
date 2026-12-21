@@ -61,7 +61,7 @@ import { askModel, isAiConfigured } from './ai/llm.js'
 import { checkAiLimits, recordAiUsage } from './db/ai.js'
 import {
   ingestKbItem, deleteKbBySource, deleteKbItem, listKbItems,
-  retrieveClassChunks, buildClassRagPrompts
+  retrieveClassChunks, buildClassRagPrompts, ingestHostCodeSnapshots
 } from './ai/kb.js'
 
 const upload = multer({
@@ -873,6 +873,110 @@ function checkYjsSocketWriteAccess(socket) {
 
 const ySocketIO = new YSocketIO(io)
 
+const hostTouchedCodeFiles = new Map() // roomId -> Set<fileId>
+const hostIndexedCodeState = new Map() // roomId -> Map<fileId, { hash, content }>
+const hostOwnerMeta = new Map() // roomId -> { username, role }
+const hostCodeSyncQueues = new Map() // roomId -> Promise
+
+function queueHostCodeSync(roomId, task) {
+  const prev = hostCodeSyncQueues.get(roomId) || Promise.resolve()
+  const next = prev.then(task).catch(() => {})
+  hostCodeSyncQueues.set(roomId, next)
+  return next
+}
+
+async function syncHostCodeSnapshotsToKb(roomId, ownerUsername, ownerRole) {
+  const touched = hostTouchedCodeFiles.get(roomId)
+  if (!touched || touched.size === 0) return { ingestedCount: 0 }
+  const room = activeRooms.get(roomId)
+  if (!room?.ydoc) return { ingestedCount: 0 }
+
+  return queueHostCodeSync(roomId, async () => {
+    const currentTouched = hostTouchedCodeFiles.get(roomId)
+    if (!currentTouched || currentTouched.size === 0) return { ingestedCount: 0 }
+    const batch = new Set(currentTouched)
+    currentTouched.clear()
+
+    let previousSnapshots = hostIndexedCodeState.get(roomId)
+    if (!previousSnapshots) {
+      previousSnapshots = new Map()
+      hostIndexedCodeState.set(roomId, previousSnapshots)
+    }
+
+    const meta = hostOwnerMeta.get(roomId)
+    const res = await ingestHostCodeSnapshots({
+      roomId,
+      ydoc: room.ydoc,
+      touchedFileIds: batch,
+      ownerUsername: ownerUsername || meta?.username,
+      ownerRole: ownerRole || meta?.role,
+      previousSnapshots,
+    })
+
+    if (res.ingestedCount > 0) {
+      io.to(roomId).emit('kb:updated', { roomId })
+    }
+    return res
+  })
+}
+
+function applyYjsUpdateWithHostTracking(socket, doc, bytes) {
+  const roomId = socket.data.roomId || doc.name || doc.guid
+  const dbRoom = roomId ? getRoom(roomId) : null
+  const isTrackableHostEdit = !!(
+    dbRoom &&
+    !dbRoom.deleted_at &&
+    dbRoom.owner_user_id &&
+    socket.data.userId === dbRoom.owner_user_id &&
+    socket.data.userRole !== 'student' &&
+    socket.data.userRole !== 'guest' &&
+    dbRoom.mode !== 'exam' &&
+    dbRoom.mode !== 'interview'
+  )
+
+  if (!isTrackableHostEdit) {
+    Y.applyUpdate(doc, bytes, null)
+    const active = roomId ? activeRooms.get(roomId) : null
+    if (active) active.lastActivity = Date.now()
+    return
+  }
+
+  const yFiles = doc.getMap('files')
+  const touchedThisTx = new Set()
+  const onAfterTx = (tr) => {
+    const changedFileKeys = tr.changed.get(yFiles)
+    if (changedFileKeys) {
+      for (const k of changedFileKeys) {
+        if (k) touchedThisTx.add(String(k))
+      }
+    }
+    for (const [fid, yTxt] of yFiles.entries()) {
+      if (yTxt && tr.changed.has(yTxt)) {
+        touchedThisTx.add(String(fid))
+      }
+    }
+  }
+
+  doc.on('afterTransaction', onAfterTx)
+  try {
+    Y.applyUpdate(doc, bytes, null)
+  } finally {
+    doc.off('afterTransaction', onAfterTx)
+  }
+
+  if (touchedThisTx.size > 0) {
+    let set = hostTouchedCodeFiles.get(roomId)
+    if (!set) {
+      set = new Set()
+      hostTouchedCodeFiles.set(roomId, set)
+    }
+    for (const fid of touchedThisTx) set.add(fid)
+    hostOwnerMeta.set(roomId, { username: socket.data.username, role: socket.data.userRole })
+  }
+  const active = activeRooms.get(roomId)
+  if (active) active.lastActivity = Date.now()
+}
+
 // Replace y-socket.io handlers BEFORE initialize() so malformed Yjs frames can never throw uncaught errors
 ySocketIO.initSyncListeners = (socket, doc) => {
   socket.on('sync-step-1', (sv, ack) => {
@@ -899,7 +1003,7 @@ ySocketIO.initSyncListeners = (socket, doc) => {
       return
     }
     try {
-      Y.applyUpdate(doc, bytes, null)
+      applyYjsUpdateWithHostTracking(socket, doc, bytes)
     } catch (err) {
       console.warn(`⚠️ Corrupt Yjs sync-update [room=${socket.data.roomId || 'unknown'}]:`, err?.message || err)
       recordYjsStrike(socket, 'Corrupt Yjs sync-update frame')
@@ -915,7 +1019,7 @@ ySocketIO.initSyncListeners = (socket, doc) => {
       return
     }
     try {
-      Y.applyUpdate(doc, bytes, null)
+      applyYjsUpdateWithHostTracking(socket, doc, bytes)
     } catch (err) {
       console.warn(`⚠️ Corrupt Yjs sync-step-2 [room=${socket.data.roomId || 'unknown'}]:`, err?.message || err)
       recordYjsStrike(socket, 'Corrupt Yjs sync-step-2 frame')
@@ -1612,6 +1716,9 @@ io.on('connection', (socket) => {
     roomSpotlights.delete(roomId)
     clearRoomMemberState(roomId)
     callParticipants.delete(roomId)
+    hostTouchedCodeFiles.delete(roomId)
+    hostIndexedCodeState.delete(roomId)
+    hostOwnerMeta.delete(roomId)
     deleteRoom(roomId)
   })
 
@@ -1719,6 +1826,10 @@ io.on('connection', (socket) => {
         author: authorName,
         created_at: new Date().toISOString(),
       })
+
+      if (access.isHost && socket.data.userRole !== 'student' && socket.data.userRole !== 'guest') {
+        void syncHostCodeSnapshotsToKb(roomId, authorName, socket.data.userRole)
+      }
     } catch (err) {
       console.error('Failed to save checkpoint:', err)
       socket.emit('checkpoint:error', { message: 'Failed to create save point snapshot' })
@@ -3581,6 +3692,9 @@ app.delete('/api/admin/rooms/:roomId', requireRole('admin'), (req, res) => {
   roomSpotlights.delete(roomId)
   clearRoomMemberState(roomId)
   callParticipants.delete(roomId)
+  hostTouchedCodeFiles.delete(roomId)
+  hostIndexedCodeState.delete(roomId)
+  hostOwnerMeta.delete(roomId)
   deleteRoom(roomId)
   res.json({ success: true })
 })
@@ -3706,6 +3820,7 @@ const roomCleanupInterval = setInterval(() => {
 roomCleanupInterval.unref?.()
 
 // ── Auto-checkpoint (every 5 min for active rooms) ──
+const autoCheckpointIntervalMs = Math.max(200, Number(process.env.AI_CODE_SNAPSHOT_INTERVAL_MS) || (5 * 60 * 1000))
 const autoCheckpointInterval = setInterval(() => {
   for (const [roomId, room] of activeRooms) {
     if (Date.now() - room.lastActivity < 5 * 60 * 1000) {
@@ -3714,12 +3829,15 @@ const autoCheckpointInterval = setInterval(() => {
         const id = uuidv4()
         const snapshot = Y.encodeStateAsUpdate(room.ydoc)
         saveAutoCheckpointIfChanged(id, roomId, Buffer.from(snapshot), 50)
+        if (hostTouchedCodeFiles.get(roomId)?.size > 0) {
+          void syncHostCodeSnapshotsToKb(roomId)
+        }
       } catch (err) {
         console.error(`Auto-checkpoint failed for ${roomId}:`, err.message)
       }
     }
   }
-}, 5 * 60 * 1000)
+}, autoCheckpointIntervalMs)
 autoCheckpointInterval.unref?.()
 
 // ── Exam auto-expiry checker (every 2s) ──
