@@ -59,8 +59,8 @@ import {
 } from './db/groups.js'
 import { askModel, isAiConfigured } from './ai/llm.js'
 import {
-  checkAiLimits, recordAiUsage, recordAiQuestionLog,
-  getTeacherAiQuestionDetail, deleteTeacherAiHistory, purgeOldAiHistory
+  checkAiLimits, recordAiUsage, reserveAiUsage, finalizeAiUsage,
+  recordAiQuestionLog, getTeacherAiQuestionDetail, deleteTeacherAiHistory, purgeOldAiHistory
 } from './db/ai.js'
 import {
   ingestKbItem, deleteKbBySource, deleteKbItem, listKbItems,
@@ -421,7 +421,7 @@ function sanitizeControlText(raw, maxLen = 200) {
     .replace(/[\u0000-\u001F\u007F-\u009F]/g, '')
     .slice(0, maxLen)
 }
-const activeAiStreams = new Map() // socketId -> { requestId, controller, userId }
+const activeAiStreams = new Map() // userId -> { requestId, controller, socketId, userId }
 
 function getServerSideFileContext(roomId, requestedFileId = null) {
   let ydoc = activeRooms.get(roomId)?.ydoc
@@ -1433,15 +1433,33 @@ io.on('connection', (socket) => {
       }
     }
 
-    // Max participants check (allow same userId reconnect)
-    if (room.max_participants) {
-      const currentUsers = roomUsers.get(roomId)
-      if (currentUsers) {
-        const isExisting = Array.from(currentUsers.values()).some(u => u.userId === userKey)
-        if (!isExisting && currentUsers.size >= room.max_participants) {
-          socket.emit('room-error', { message: `Room is full (max ${room.max_participants} participants)` })
-          return
+    // Max participants check: count UNIQUE users, and limit to 3 sockets per user per room
+    const currentUsers = roomUsers.get(roomId)
+    if (currentUsers) {
+      const uniqueUserIds = new Set(Array.from(currentUsers.values()).map((u) => u.userId))
+      if (room.max_participants && !uniqueUserIds.has(userKey) && uniqueUserIds.size >= room.max_participants) {
+        socket.emit('room-error', { message: `Room is full (max ${room.max_participants} participants)` })
+        return
+      }
+      const userSockets = Array.from(currentUsers.entries()).filter(
+        ([sid, u]) => u.userId === userKey && sid !== socket.id
+      )
+      while (userSockets.length >= 3) {
+        const [oldSid] = userSockets.shift()
+        currentUsers.delete(oldSid)
+        callParticipants.get(roomId)?.delete(oldSid)
+        const oldSock = io.sockets.sockets.get(oldSid)
+        if (oldSock) {
+          oldSock.data.roomId = null
+          oldSock.leave(roomId)
+          oldSock.emit('room-error', { message: 'Disconnected: maximum 3 active connections per room reached.' })
+          try { oldSock.disconnect(true) } catch {}
         }
+        if (roomHosts.get(roomId) === oldSid) {
+          roomHosts.set(roomId, socket.id)
+        }
+        socket.to(roomId).emit('webrtc:user-left', { socketId: oldSid })
+        socket.to(roomId).emit('user-left', { socketId: oldSid, username: cleanUsername })
       }
     }
 
@@ -2758,7 +2776,8 @@ io.on('connection', (socket) => {
   })
 
   safeOn(socket, 'ai:cancel', () => {
-    const active = activeAiStreams.get(socket.id)
+    const uid = socket.data.userId
+    const active = uid ? activeAiStreams.get(uid) : null
     if (active) {
       try { active.controller.abort() } catch {}
     }
@@ -2776,24 +2795,37 @@ io.on('connection', (socket) => {
       socket.emit('ai:error', { message: 'AI is not enabled on this server.' })
       return
     }
-    if (activeAiStreams.has(socket.id)) {
+    if (activeAiStreams.has(identity.userId)) {
       socket.emit('ai:error', { message: 'Wait for the current AI response to finish or cancel it first.' })
       return
     }
 
-    const limitCheck = checkAiLimits(identity.userId)
-    if (!limitCheck.allowed) {
+    const codeContext = (mode !== 'class' && includeCode) ? getServerSideFileContext(roomId, fileId || null) : null
+    const estimatedTokensIn = Math.max(
+      1,
+      Math.ceil((String(question || '').length + String(codeContext?.code || '').length) / 4)
+    )
+    const maxTokens = 1024
+
+    const reservation = reserveAiUsage({
+      userId: identity.userId,
+      roomId,
+      estimatedTokensIn,
+      reservedTokensOut: maxTokens,
+    })
+    if (!reservation.allowed) {
       socket.emit('ai:error', {
-        message: limitCheck.reason,
-        retryAfterSeconds: limitCheck.retryAfterSeconds,
+        message: reservation.reason,
+        retryAfterSeconds: reservation.retryAfterSeconds,
       })
       return
     }
 
     const requestId = uuidv4()
     const controller = new AbortController()
-    activeAiStreams.set(socket.id, { requestId, controller, userId: identity.userId })
+    activeAiStreams.set(identity.userId, { requestId, controller, socketId: socket.id, userId: identity.userId })
 
+    let streamedChars = 0
     try {
       let system
       let messages
@@ -2806,6 +2838,12 @@ io.on('connection', (socket) => {
         }
         if (chunks.length === 0) {
           const msg = 'This was not covered in class.'
+          finalizeAiUsage({
+            reservationId: reservation.reservationId,
+            status: 'completed',
+            tokensIn: 0,
+            tokensOut: 0,
+          })
           recordAiQuestionLog({
             userId: identity.userId,
             roomId,
@@ -2842,7 +2880,6 @@ io.on('connection', (socket) => {
           time: c.createdAt,
         }))
       } else {
-        const codeContext = includeCode ? getServerSideFileContext(roomId, fileId || null) : null
         system = buildAiTutorSystemPrompt({ hintsOnly: !!access.hintsOnly })
         const content = buildAiUserMessage({
           question,
@@ -2855,20 +2892,21 @@ io.on('connection', (socket) => {
       const result = await askModel({
         system,
         messages,
-        maxTokens: 1024,
+        maxTokens,
         signal: controller.signal,
         onChunk: (delta) => {
+          if (typeof delta === 'string') streamedChars += delta.length
           if (!controller.signal.aborted && socket.connected) {
             socket.emit('ai:chunk', { requestId, delta })
           }
         },
       })
 
-      const tokensIn = result.usage?.tokensIn || 0
-      const tokensOut = result.usage?.tokensOut || 0
-      recordAiUsage({
-        userId: identity.userId,
-        roomId,
+      const tokensIn = Number(result.usage?.tokensIn || 0)
+      const tokensOut = Number(result.usage?.tokensOut || 0) || Math.ceil(streamedChars / 4)
+      finalizeAiUsage({
+        reservationId: reservation.reservationId,
+        status: 'completed',
         tokensIn,
         tokensOut,
       })
@@ -2885,28 +2923,48 @@ io.on('connection', (socket) => {
         tokensIn,
         tokensOut,
       })
-      socket.emit('ai:done', {
-        requestId,
-        cancelled: false,
-        notCovered: modelNotCovered,
-        sources,
-        usage: result.usage,
-      })
-    } catch (err) {
-      if (err?.code === 'AI_CANCELLED' || controller.signal.aborted) {
+      if (socket.connected) {
         socket.emit('ai:done', {
           requestId,
-          cancelled: true,
-          sources: [],
-          usage: { tokensIn: 0, tokensOut: 0 },
+          cancelled: false,
+          notCovered: modelNotCovered,
+          sources,
+          usage: { tokensIn, tokensOut },
         })
+      }
+    } catch (err) {
+      const partialOutTokens = Math.ceil(streamedChars / 4)
+      if (err?.code === 'AI_CANCELLED' || controller.signal.aborted) {
+        finalizeAiUsage({
+          reservationId: reservation.reservationId,
+          status: 'cancelled',
+          tokensIn: estimatedTokensIn,
+          tokensOut: partialOutTokens,
+        })
+        if (socket.connected) {
+          socket.emit('ai:done', {
+            requestId,
+            cancelled: true,
+            sources: [],
+            usage: { tokensIn: estimatedTokensIn, tokensOut: partialOutTokens },
+          })
+        }
       } else {
-        socket.emit('ai:error', { message: err?.message || 'AI Help request failed.' })
+        finalizeAiUsage({
+          reservationId: reservation.reservationId,
+          status: 'error',
+          tokensIn: estimatedTokensIn,
+          tokensOut: partialOutTokens,
+        })
+        console.error(`[AI Error] user=${identity.userId} room=${roomId}:`, err?.message || err)
+        if (socket.connected) {
+          socket.emit('ai:error', { message: 'The AI service had a problem. Please try again.' })
+        }
       }
     } finally {
-      const current = activeAiStreams.get(socket.id)
+      const current = activeAiStreams.get(identity.userId)
       if (current?.requestId === requestId) {
-        activeAiStreams.delete(socket.id)
+        activeAiStreams.delete(identity.userId)
       }
     }
   })
@@ -3090,10 +3148,10 @@ io.on('connection', (socket) => {
   // ── Disconnect ──
   socket.on('disconnect', () => {
     try {
-    const activeStream = activeAiStreams.get(socket.id)
-    if (activeStream) {
+    const activeStream = socket.data.userId ? activeAiStreams.get(socket.data.userId) : null
+    if (activeStream && activeStream.socketId === socket.id) {
       try { activeStream.controller.abort() } catch {}
-      activeAiStreams.delete(socket.id)
+      activeAiStreams.delete(socket.data.userId)
     }
     const roomId = socket.data.roomId
     if (!roomId) return

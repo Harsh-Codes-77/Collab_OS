@@ -4,18 +4,20 @@ import { getDb } from './index.js'
 const DEFAULT_HOURLY_LIMIT = 20
 const DEFAULT_DAILY_LIMIT = 100
 const DEFAULT_DAILY_TOKEN_CAP = 500_000
+const DEFAULT_USER_DAILY_TOKENS = 200_000
+const DEFAULT_ROOM_DAILY_TOKENS = 500_000
 
-/**
- * Check per-user hourly/daily question limits and global daily token budget.
- */
-export function checkAiLimits(userId) {
-  const db = getDb()
-  const hourlyMax = Math.max(1, Number(process.env.AI_HOURLY_LIMIT) || DEFAULT_HOURLY_LIMIT)
-  const dailyMax = Math.max(1, Number(process.env.AI_DAILY_LIMIT) || DEFAULT_DAILY_LIMIT)
-  const rawTokenCap = Number(process.env.AI_DAILY_TOKEN_CAP)
-  const dailyTokenCap = Number.isFinite(rawTokenCap) && rawTokenCap > 0
-    ? Math.floor(rawTokenCap)
-    : DEFAULT_DAILY_TOKEN_CAP
+function parsePositiveIntEnv(name, fallback) {
+  const raw = Number(process.env[name])
+  return Number.isFinite(raw) && raw > 0 ? Math.floor(raw) : fallback
+}
+
+function evaluateLimitsTx(db, userId, roomId = null) {
+  const hourlyMax = parsePositiveIntEnv('AI_HOURLY_LIMIT', DEFAULT_HOURLY_LIMIT)
+  const dailyMax = parsePositiveIntEnv('AI_DAILY_LIMIT', DEFAULT_DAILY_LIMIT)
+  const dailyTokenCap = parsePositiveIntEnv('AI_DAILY_TOKEN_CAP', DEFAULT_DAILY_TOKEN_CAP)
+  const userDailyTokenCap = parsePositiveIntEnv('AI_USER_DAILY_TOKENS', DEFAULT_USER_DAILY_TOKENS)
+  const roomDailyTokenCap = parsePositiveIntEnv('AI_ROOM_DAILY_TOKENS', DEFAULT_ROOM_DAILY_TOKENS)
 
   const hourly = db.prepare(`
     SELECT COUNT(*) as cnt,
@@ -53,6 +55,44 @@ export function checkAiLimits(userId) {
     }
   }
 
+  const userTokens = db.prepare(`
+    SELECT COALESCE(SUM(tokens_in + tokens_out), 0) as total_tokens,
+           MIN(strftime('%s', created_at)) as oldest_epoch
+    FROM ai_usage
+    WHERE user_id = ? AND created_at >= datetime('now', '-24 hours')
+  `).get(userId)
+
+  if ((userTokens?.total_tokens || 0) >= userDailyTokenCap) {
+    const nowEpoch = Math.floor(Date.now() / 1000)
+    const oldest = userTokens?.oldest_epoch ? Number(userTokens.oldest_epoch) : nowEpoch
+    const retryAfterSeconds = Math.max(60, (oldest + 86400) - nowEpoch)
+    return {
+      allowed: false,
+      retryAfterSeconds,
+      reason: `Your daily AI token limit (${userDailyTokenCap}) was reached. Try again in ${retryAfterSeconds}s.`,
+    }
+  }
+
+  if (roomId) {
+    const roomTokens = db.prepare(`
+      SELECT COALESCE(SUM(tokens_in + tokens_out), 0) as total_tokens,
+             MIN(strftime('%s', created_at)) as oldest_epoch
+      FROM ai_usage
+      WHERE room_id = ? AND created_at >= datetime('now', '-24 hours')
+    `).get(roomId)
+
+    if ((roomTokens?.total_tokens || 0) >= roomDailyTokenCap) {
+      const nowEpoch = Math.floor(Date.now() / 1000)
+      const oldest = roomTokens?.oldest_epoch ? Number(roomTokens.oldest_epoch) : nowEpoch
+      const retryAfterSeconds = Math.max(60, (oldest + 86400) - nowEpoch)
+      return {
+        allowed: false,
+        retryAfterSeconds,
+        reason: `This room's daily AI token limit (${roomDailyTokenCap}) was reached. Try again in ${retryAfterSeconds}s.`,
+      }
+    }
+  }
+
   const globalTokens = db.prepare(`
     SELECT COALESCE(SUM(tokens_in + tokens_out), 0) as total_tokens,
            MIN(strftime('%s', created_at)) as oldest_epoch
@@ -75,20 +115,66 @@ export function checkAiLimits(userId) {
 }
 
 /**
- * Record AI token usage for a completed (or cancelled partial) request.
+ * Check per-user hourly/daily question limits and user/room/global daily token budgets.
  */
-export function recordAiUsage({ userId, roomId, tokensIn = 0, tokensOut = 0 }) {
+export function checkAiLimits(userId, roomId = null) {
+  return evaluateLimitsTx(getDb(), userId, roomId)
+}
+
+/**
+ * Atomically check AI limits (including in-flight reserved rows) and reserve a slot in one transaction.
+ */
+export function reserveAiUsage({ userId, roomId, estimatedTokensIn = 0, reservedTokensOut = 1024 }) {
+  const db = getDb()
+  const runReserve = db.transaction(() => {
+    const check = evaluateLimitsTx(db, userId, roomId)
+    if (!check.allowed) return check
+    const reservationId = uuidv4()
+    db.prepare(`
+      INSERT INTO ai_usage (id, user_id, room_id, tokens_in, tokens_out, status)
+      VALUES (?, ?, ?, ?, ?, 'reserved')
+    `).run(
+      reservationId,
+      String(userId),
+      String(roomId),
+      Math.max(0, Math.floor(estimatedTokensIn)),
+      Math.max(0, Math.floor(reservedTokensOut))
+    )
+    return { allowed: true, reservationId }
+  })
+  return runReserve.immediate()
+}
+
+/**
+ * Finalize a reserved ai_usage row with actual tokens and terminal status (never delete it).
+ */
+export function finalizeAiUsage({ reservationId, status = 'completed', tokensIn = 0, tokensOut = 0 }) {
+  if (!reservationId) return false
+  const safeStatus = ['completed', 'cancelled', 'error'].includes(status) ? status : 'completed'
+  const db = getDb()
+  const info = db.prepare(`
+    UPDATE ai_usage
+    SET status = ?, tokens_in = ?, tokens_out = ?
+    WHERE id = ?
+  `).run(safeStatus, Math.max(0, Math.floor(tokensIn)), Math.max(0, Math.floor(tokensOut)), String(reservationId))
+  return info.changes > 0
+}
+
+/**
+ * Record AI token usage directly when no prior reservation exists.
+ */
+export function recordAiUsage({ userId, roomId, tokensIn = 0, tokensOut = 0, status = 'completed' }) {
   const db = getDb()
   const id = uuidv4()
   db.prepare(`
-    INSERT INTO ai_usage (id, user_id, room_id, tokens_in, tokens_out)
-    VALUES (?, ?, ?, ?, ?)
-  `).run(id, String(userId), String(roomId), Math.max(0, Math.floor(tokensIn)), Math.max(0, Math.floor(tokensOut)))
+    INSERT INTO ai_usage (id, user_id, room_id, tokens_in, tokens_out, status)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(id, String(userId), String(roomId), Math.max(0, Math.floor(tokensIn)), Math.max(0, Math.floor(tokensOut)), status)
   return id
 }
 
 /**
- * Record an AI question + topic gap classification for Teacher Insights (auto-purged after 90 days).
+ * Record an AI question + topic gap classification for Teacher Insights (deduped 1/user/room/min, auto-purged after 90 days).
  */
 export function recordAiQuestionLog({
   userId,
@@ -105,6 +191,14 @@ export function recordAiQuestionLog({
   const cleanQuestion = String(question || '').trim().slice(0, 2000)
   if (!cleanQuestion || !userId || !roomId) return null
   const db = getDb()
+  const recentDup = db.prepare(`
+    SELECT 1 FROM ai_question_logs
+    WHERE user_id = ? AND room_id = ? AND LOWER(TRIM(question)) = LOWER(TRIM(?))
+      AND created_at >= datetime('now', '-1 minute')
+    LIMIT 1
+  `).get(String(userId), String(roomId), cleanQuestion)
+  if (recentDup) return null
+
   const id = uuidv4()
   db.prepare(`
     INSERT INTO ai_question_logs (

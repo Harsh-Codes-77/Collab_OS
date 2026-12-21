@@ -166,35 +166,52 @@ async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, o
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
   let buffer = ''
+  const onAbort = () => {
+    try { reader.cancel().catch(() => {}) } catch {}
+  }
+  if (signal) {
+    if (signal.aborted) {
+      onAbort()
+      throw signal.reason || new DOMException('Aborted', 'AbortError')
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+  }
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buffer += decoder.decode(value, { stream: true })
-    const lines = buffer.split(/\r?\n/)
-    buffer = lines.pop() || ''
+  try {
+    while (true) {
+      if (signal?.aborted) {
+        throw signal.reason || new DOMException('Aborted', 'AbortError')
+      }
+      const { done, value } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const lines = buffer.split(/\r?\n/)
+      buffer = lines.pop() || ''
 
-    for (const rawLine of lines) {
-      const line = rawLine.trim()
-      if (!line.startsWith('data:')) continue
-      const payload = line.slice(5).trim()
-      if (!payload || payload === '[DONE]') continue
-      let parsed
-      try {
-        parsed = JSON.parse(payload)
-      } catch {
-        continue
-      }
-      const delta = parsed?.choices?.[0]?.delta?.content
-      if (typeof delta === 'string' && delta.length > 0) {
-        fullText += delta
-        if (typeof onChunk === 'function') onChunk(delta)
-      }
-      if (parsed?.usage) {
-        if (parsed.usage.prompt_tokens != null) tokensIn = Number(parsed.usage.prompt_tokens) || 0
-        if (parsed.usage.completion_tokens != null) tokensOut = Number(parsed.usage.completion_tokens) || 0
+      for (const rawLine of lines) {
+        const line = rawLine.trim()
+        if (!line.startsWith('data:')) continue
+        const payload = line.slice(5).trim()
+        if (!payload || payload === '[DONE]') continue
+        let parsed
+        try {
+          parsed = JSON.parse(payload)
+        } catch {
+          continue
+        }
+        const delta = parsed?.choices?.[0]?.delta?.content
+        if (typeof delta === 'string' && delta.length > 0) {
+          fullText += delta
+          if (typeof onChunk === 'function') onChunk(delta)
+        }
+        if (parsed?.usage) {
+          if (parsed.usage.prompt_tokens != null) tokensIn = Number(parsed.usage.prompt_tokens) || 0
+          if (parsed.usage.completion_tokens != null) tokensOut = Number(parsed.usage.completion_tokens) || 0
+        }
       }
     }
+  } finally {
+    if (signal) signal.removeEventListener('abort', onAbort)
   }
 
   return {
@@ -206,6 +223,7 @@ async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, o
 /**
  * Ask the configured AI provider (OpenRouter, OpenAI-compatible, or Anthropic).
  * Reads provider keys, base URLs, and model names strictly from environment variables.
+ * Enforces a 60-second provider timeout on every call including stream reads.
  */
 export async function askModel({ system, messages, maxTokens = 1024, signal, onChunk }) {
   const cfg = resolveAiConfig()
@@ -215,17 +233,27 @@ export async function askModel({ system, messages, maxTokens = 1024, signal, onC
     throw err
   }
 
+  const timeoutMs = Math.max(100, Number(process.env.AI_PROVIDER_TIMEOUT_MS) || 60_000)
+  const timeoutSignal = AbortSignal.timeout(timeoutMs)
+  const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
+
   try {
     if (cfg.provider === 'anthropic') {
-      return await askAnthropic(cfg, { system, messages, maxTokens, signal, onChunk })
+      return await askAnthropic(cfg, { system, messages, maxTokens, signal: combinedSignal, onChunk })
     }
-    return await askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, onChunk })
+    return await askOpenAiCompatible(cfg, { system, messages, maxTokens, signal: combinedSignal, onChunk })
   } catch (err) {
-    if (err?.name === 'AbortError' || err?.name === 'APIUserAbortError' || signal?.aborted) {
+    if (signal?.aborted) {
       const abortErr = new Error('AI request cancelled')
       abortErr.name = 'AbortError'
       abortErr.code = 'AI_CANCELLED'
       throw abortErr
+    }
+    if (timeoutSignal.aborted || err?.name === 'TimeoutError') {
+      const toErr = new Error(`AI provider timed out after ${timeoutMs}ms`)
+      toErr.code = 'AI_TIMEOUT'
+      toErr.status = 504
+      throw toErr
     }
     const clean = new Error(sanitizeProviderError(err))
     clean.status = err?.status || 502

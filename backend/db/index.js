@@ -354,6 +354,7 @@ function runMigrations(db) {
       room_id TEXT NOT NULL,
       tokens_in INTEGER DEFAULT 0,
       tokens_out INTEGER DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'completed',
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
@@ -419,6 +420,7 @@ function runMigrations(db) {
     CREATE INDEX IF NOT EXISTS idx_grade_req_status ON grade_change_requests(status);
     CREATE INDEX IF NOT EXISTS idx_study_groups_code ON study_groups(invite_code);
     CREATE INDEX IF NOT EXISTS idx_ai_usage_user_time ON ai_usage(user_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_ai_usage_room_time ON ai_usage(room_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_ai_usage_created ON ai_usage(created_at);
     CREATE INDEX IF NOT EXISTS idx_ai_qlogs_room_time ON ai_question_logs(room_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_ai_qlogs_created ON ai_question_logs(created_at);
@@ -451,6 +453,7 @@ function runMigrations(db) {
   addColumnIfMissing(db, 'kb_items', 'status', "TEXT NOT NULL DEFAULT 'published'")
   addColumnIfMissing(db, 'kb_items', 'draft_text', 'TEXT')
   addColumnIfMissing(db, 'kb_items', 'draft_lines_json', 'TEXT')
+  addColumnIfMissing(db, 'ai_usage', 'status', "TEXT NOT NULL DEFAULT 'completed'")
   addColumnIfMissing(db, 'study_group_members', 'user_id', 'TEXT')
 
   // Rebuild legacy exam_submissions table if it still enforces UNIQUE(room_id, question_id, username)
