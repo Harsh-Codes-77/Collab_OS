@@ -1,0 +1,14 @@
+.git
+**/node_modules
+**/dist
+**/*.db
+**/*.db-wal
+**/*.db-shm
+.env
+.env.*
+backend/.env
+backend/.env.*
+frontend/.env
+frontend/.env.*
+.transformers-cache
+backend/tests

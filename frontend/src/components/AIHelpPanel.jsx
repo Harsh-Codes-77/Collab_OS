@@ -107,6 +107,7 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
     providerName: '',
     privacyAccepted: true,
     acceptingPrivacy: false,
+    aiEmbeddingsReady: true,
   })
   const endRef = useRef(null)
   const activeFile = files?.find((f) => f.id === activeFileId) || null
@@ -140,6 +141,7 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
           reason: body.reason || '',
           providerName: body.providerName || '',
           privacyAccepted: body.privacyAccepted !== false,
+          aiEmbeddingsReady: body.aiEmbeddingsReady !== false,
         }))
       })
       .catch(() => {
@@ -505,6 +507,12 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
 
             return (
               <>
+                {statusState.checked && !statusState.aiEmbeddingsReady && (
+                  <div className="p-2.5 rounded-md text-xs flex items-start gap-2" style={{ background: 'rgba(240, 195, 90, 0.1)', border: '1px solid rgba(240, 195, 90, 0.3)', color: '#f0c35a' }}>
+                    <AlertCircle size={14} className="shrink-0 mt-0.5" />
+                    <span>Class Memory is not ready: embedding model weights are not loaded on the server.</span>
+                  </div>
+                )}
                 {pendingVoice.length > 0 && (
                   <div className="space-y-2">
                     <div className="flex items-center justify-between px-1">

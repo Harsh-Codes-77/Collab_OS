@@ -22,7 +22,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY backend/package*.json ./
-RUN npm ci --omit=dev
+RUN npm ci --omit=dev --maxsockets=2 --fetch-retries=10 --fetch-retry-mintimeout=5000 --fetch-retry-maxtimeout=60000 --fetch-timeout=600000
 
 COPY backend/ ./
 COPY --from=frontend-builder /app/frontend/dist /app/frontend/dist
@@ -32,7 +32,8 @@ ENV PORT=5000
 ENV DB_PATH=/data/collabos.db
 ENV TRANSFORMERS_CACHE=/app/.transformers-cache
 
-RUN mkdir -p /data /app/.transformers-cache && node scripts/download-model.js && chown -R node:node /data /app /app/.transformers-cache
+ARG PRELOAD_MODEL=1
+RUN mkdir -p /data /app/.transformers-cache && if [ "$PRELOAD_MODEL" = "1" ]; then node scripts/download-model.js; fi && chown -R node:node /data /app /app/.transformers-cache
 USER node
 
 EXPOSE 5000

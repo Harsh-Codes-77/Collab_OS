@@ -2,12 +2,62 @@ const DEFAULT_EMBED_MODEL = 'Xenova/all-MiniLM-L6-v2'
 const LOCAL_HASH_DIM = 384
 
 let cachedExtractorPromise = null
+let embeddingStatus = {
+  ready: false,
+  checked: false,
+  model: '',
+  reason: '',
+}
 
 export function getCurrentEmbedModel() {
   const configured = (process.env.AI_EMBED_MODEL || '').trim()
   if (configured) return configured
   if (process.env.AI_EMBED_PROVIDER === 'local-hash') return 'local-hash'
   return DEFAULT_EMBED_MODEL
+}
+
+export function getEmbeddingStatus() {
+  return {
+    ...embeddingStatus,
+    model: embeddingStatus.model || getCurrentEmbedModel(),
+  }
+}
+
+export async function checkEmbeddingStartup({ isAiConfigured = false } = {}) {
+  const modelName = getCurrentEmbedModel()
+  if ((process.env.AI_EMBED_MOCK_URL || '').trim() || process.env.AI_EMBED_PROVIDER === 'local-hash') {
+    embeddingStatus = { ready: true, checked: true, model: modelName, reason: '' }
+    console.log(`Embedding model: ${modelName} (ready)`)
+    return getEmbeddingStatus()
+  }
+
+  try {
+    const mod = await import('@huggingface/transformers')
+    if (process.env.TRANSFORMERS_CACHE && mod.env) {
+      mod.env.cacheDir = process.env.TRANSFORMERS_CACHE
+    }
+    const prevAllowRemote = mod.env?.allowRemoteModels
+    if (mod.env) mod.env.allowRemoteModels = false
+    try {
+      const extractor = await mod.pipeline('feature-extraction', modelName, { local_files_only: true })
+      cachedExtractorPromise = Promise.resolve(extractor)
+      embeddingStatus = { ready: true, checked: true, model: modelName, reason: '' }
+      console.log(`Embedding model: ${modelName} (ready)`)
+      return getEmbeddingStatus()
+    } finally {
+      if (mod.env && prevAllowRemote !== undefined) {
+        mod.env.allowRemoteModels = prevAllowRemote
+      }
+    }
+  } catch (err) {
+    const reason = err?.message || 'Embedding model unavailable'
+    embeddingStatus = { ready: false, checked: true, model: modelName, reason }
+    console.log(`Embedding model: ${modelName} (not downloaded)`)
+    if (isAiConfigured) {
+      console.error(`ERROR: AI is configured, but embedding model "${modelName}" failed to load (${reason}). Class Memory is not ready.`)
+    }
+    return getEmbeddingStatus()
+  }
 }
 
 function fnv1aHash(str, seed = 2166136261) {

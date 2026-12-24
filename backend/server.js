@@ -58,6 +58,7 @@ import {
   getStudyGroupByRoomId, addGroupProblem, updateGroupProblem, deleteGroupProblem, isGroupMember
 } from './db/groups.js'
 import { askModel, isAiConfigured, getPublicProviderName } from './ai/llm.js'
+import { checkEmbeddingStartup, getEmbeddingStatus } from './ai/embed.js'
 import {
   checkAiLimits, recordAiUsage, reserveAiUsage, finalizeAiUsage,
   recordAiQuestionLog, getTeacherAiQuestionDetail, deleteTeacherAiHistory, purgeOldAiHistory
@@ -3350,8 +3351,14 @@ app.get('/', (req, res) => {
   res.status(200).json({ message: 'CollabOS server is running', success: true })
 })
 
-app.get('/health', (req, res) => {
-  res.status(200).json({ message: 'OK', success: true })
+app.get(['/health', '/api/health'], (req, res) => {
+  const emb = getEmbeddingStatus()
+  res.status(200).json({
+    message: 'OK',
+    success: true,
+    aiEmbeddingsReady: !!emb.ready,
+    embeddingModel: emb.model,
+  })
 })
 
 const CAPABILITIES_CACHE_TTL_MS = 30_000
@@ -3419,9 +3426,16 @@ app.get('/api/ai/status', requireAuth, aiStatusLimiter, (req, res) => {
   const providerName = getPublicProviderName()
   const dbUser = req.user?.id ? getUserById(req.user.id) : null
   const privacyAccepted = Boolean(dbUser?.ai_privacy_accepted_at)
+  const emb = getEmbeddingStatus()
   const { roomId } = parsed.data
   if (!roomId) {
-    return res.json({ enabled: hasKey, configured: hasKey, providerName, privacyAccepted })
+    return res.json({
+      enabled: hasKey,
+      configured: hasKey,
+      providerName,
+      privacyAccepted,
+      aiEmbeddingsReady: !!emb.ready,
+    })
   }
 
   const identity = resolveHttpIdentity(req)
@@ -3438,6 +3452,7 @@ app.get('/api/ai/status', requireAuth, aiStatusLimiter, (req, res) => {
     providerName,
     privacyAccepted,
     privacyAcceptedAt: dbUser?.ai_privacy_accepted_at || null,
+    aiEmbeddingsReady: !!emb.ready,
     roomAiEnabled: roomEnabled,
     hintsOnly: !!dbRoom?.ai_hints_only,
     learnEnabled: !modeBlocked && dbRoom?.ai_learn_enabled !== 0,
@@ -4505,13 +4520,17 @@ httpServer.on('error', (err) => {
 })
 
 // ── Start ──
-httpServer.listen(PORT, async () => {
-  try { purgeOldAiHistory(90) } catch {}
+try { purgeOldAiHistory(90) } catch {}
+const embStatus = await checkEmbeddingStartup({ isAiConfigured: isAiConfigured() })
+if (embStatus.ready) {
   try {
     await reembedStaleChunks()
   } catch (err) {
     console.error('Startup Class Memory re-embed check failed:', err?.message || err)
   }
+}
+
+httpServer.listen(PORT, () => {
   console.log(`🚀 CollabOS server running on port ${PORT}`)
   console.log(`📁 Database: ${process.env.DB_PATH || 'collabos.db'}`)
   console.log(`🌐 Allowed origins: ${ALLOWED_ORIGINS.join(', ')}`)
