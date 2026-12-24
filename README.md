@@ -1,140 +1,233 @@
-# CollabOS — Collaborative IDE, Teaching, Interview & Assessment Platform
+# CollabOS — Collaborative IDE, Classroom, Interview & Assessment Platform
 
-CollabOS is a real-time collaborative coding environment built with **React + Vite + Monaco Editor**, **Node.js + Express**, **Socket.IO**, **Yjs CRDTs**, and **SQLite (`better-sqlite3`)**.
+CollabOS is a full-stack real-time collaborative coding workspace designed for **pair programming, instructor-led live coding classes, technical interviews, timed coding/MCQ examinations, peer study squads, and source-grounded AI assistance (Class Memory RAG)**.
 
----
-
-## Roles, Accounts & Access Control
-
-All identities, permissions, and room state transitions are verified on the server:
-
-- **Authentication**: Signed JWTs stored in `httpOnly` cookies (`collabos_auth`) with double-submit CSRF protection (`X-CSRF-Token` matching `collabos_csrf`), email/password validation (passwords up to 128 chars, hashed with bcrypt), generic duplicate-account responses, and server-side revocation on logout, suspension, or user deletion (disconnecting both main and Yjs sockets immediately).
-- **Roles**:
-  - `student`: Can join classrooms, pairing rooms, and Friends Squads; take timed exams with private per-student drafts/answers; submit assignments (enforced against `due_at` and `allowLate`); view unreleased-safe results in Student Overview. Cannot create Teaching/Interview/Exam rooms or alter marks.
-  - `teacher`: Registrations enter `pending` status and require Administrator approval before sign-in. Approved teachers can host Pairing, Teaching, Interview, and Exam rooms, manage questions/assignments, upload/extract documents, and submit **Grade Review Requests** to Admin (existing graded exam/assignment marks cannot be overwritten directly by teachers).
-  - `admin`: Dedicated Admin portal (`/admin/login` -> `/admin`) to approve/suspend/manage users (with self-demote/self-suspend and last-active-admin protections), manage active/archived rooms, resolve grade requests, and override marks with immutable audit logging (`grade_audit_logs`).
-  - `guest`: Signed short-lived guest tokens (`collabos_guest`) restricted strictly to **Pairing** and **Friends Squad** sessions. Guest names cannot impersonate registered usernames, and kicked guests are persisted in `room_bans` by user ID and IP + User-Agent hash.
+Every identity check, room permission, exam timer, grading lock, AI budget reservation, and sandbox execution is enforced **on the server**, never trusted from client UI state.
 
 ---
 
-## Room Modes
+## High-Level Architecture
 
-Rooms are created via `POST /api/rooms` or Study Squad creation (`join-room` never auto-creates rooms) and enforce `deleted_at IS NULL` across Socket.IO, Yjs, fork, and HTTP endpoints:
-
-1. **Pairing**: Open collaborative editing for registered users and guests.
-2. **Teaching**: Broadcast mode where the host controls write access (`host:grant-write`), read-only state (`host:set-readonly`), and viewport spotlighting (`host:force-spotlight`).
-3. **Interview**: Authenticated candidate + host sessions with WebRTC audio/video/screen signaling, private interviewer rubric/notes, host-pushed prompts (with hidden test cases redacted for candidates), and rate-limited (`1 per 5s`) prompt test execution + paste activity alerts.
-4. **Exam**: Timed coding + MCQ exams with private per-student drafts and answer isolation, server-side timer & auto-expiry enforcement, configurable `attempt_limit` (default `1` MCQ / `3` coding), withheld scores until host `release-results`, rate-limited/sanitized activity signals, and CSV gradebook export (formula-injection sanitized).
-5. **Friends Squads**: Authenticated study groups (`crypto.randomBytes` invite codes) tied to shared `friends` coding rooms and problem checklists; membership is keyed by `user_id` and cleaned up on user deletion.
+```
+┌────────────────────────────────────────────────────────────────────────────┐
+│                        Browser Client (frontend/)                          │
+│  React 19 + Vite 7 + Tailwind CSS v4 + React Router v7                     │
+│  Monaco Editor (local workers) ──► Yjs CRDT (y-monaco / y-socket.io)       │
+│  WebRTC P2P (Audio/Video/Screen) + Browser Web Speech API (Host Notes)     │
+└──────────────┬───────────────────────────────────────────┬─────────────────┘
+               │ HTTPS REST + httpOnly Cookies + CSRF      │ Socket.IO (Main + /yjs)
+               ▼                                           ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│                       Node.js 22+ Server (backend/)                        │
+│  Express 5 API + Zod Socket Validation (safeOn) + Proxy-Aware Rate Limits  │
+│  SQLite (better-sqlite3 WAL + FTS5) ◄──► Local Yjs Docs + Snapshots        │
+│  Document Extractor (mammoth + pdftotext) │ Mailer (nodemailer SMTP)       │
+│  AI Service: Multi-provider LLM + @huggingface/transformers Local RAG      │
+└──────────────────────────────────────┬─────────────────────────────────────┘
+                                       │ Authenticated HTTP (RUNNER_URL) or Local Docker
+                                       ▼
+┌────────────────────────────────────────────────────────────────────────────┐
+│                 Isolated Code Sandbox (backend/runner/server.js)           │
+│  Disposable Containers (--network none, --read-only, UID 65534, CPU/Mem)   │
+│  Supports: JavaScript, TypeScript, Python, C, C++ (no shell execution)     │
+└────────────────────────────────────────────────────────────────────────────┘
+```
 
 ---
 
-## Code Execution Sandbox
+## Complete Tech Stack — What Was Used, Why & What For
 
-- There is **no public `/api/execute` endpoint**, and `'shell'` execution is removed.
-- Supported languages: `javascript`, `typescript`, `python`, `c`, `cpp`.
-- All user runs (`execute`, `exam:run-sample`, `exam:submit`, `interview:run-prompt-tests`) enforce global and per-user concurrency/rate limits and execute inside disposable Docker containers with `--network none`, `--read-only`, `--user 65534:65534`, `--cap-drop ALL`, `--security-opt no-new-privileges`, memory/CPU/PIDs/output/timeout caps, and 4KB per-test stdout truncation inside test harnesses. If Docker / remote runner is unavailable, execution is refused cleanly (never falling back to the host).
+### 1. Frontend (`frontend/`)
 
-### Running code execution safely
-
-Never mount `/var/run/docker.sock` into the CollabOS web application container — container escape from an app container with Docker socket access compromises the entire host.
-
-CollabOS supports two safe production setups:
-1. **Isolated Runner Host (Recommended)**: Run `backend/runner/server.js` on a dedicated sandbox host/VM with Docker installed, expose it privately with `RUNNER_SECRET` (16+ chars), and configure `RUNNER_URL` + `RUNNER_SECRET` on the CollabOS web app.
-2. **Execution Disabled**: If neither `RUNNER_URL` nor local Docker is available, the server starts with `GET /api/capabilities` returning `executionAvailable: false` and the editor displays **"Code execution is not available"**.
+| Technology / Library | Version | Why It Was Chosen | What It Powers in CollabOS |
+|---|---|---|---|
+| **React & React DOM** | `19.1.1` | Component model with concurrent rendering and clean lazy-loading (`React.lazy` / `Suspense`). | All workspaces, dashboards, panels, modals, context providers (`AuthContext`, `RoomContext`), and `ErrorBoundary`. |
+| **Vite** + `@vitejs/plugin-react` | `7.1.7` | Sub-second HMR during development and Rollup-powered manual chunk splitting in production. | Builds `frontend/dist` and splits heavy `monaco-editor` languages/workers into separate chunks (`vite.config.js`). |
+| **Tailwind CSS** + `@tailwindcss/vite` | `4.3.2` | Zero-runtime CSS utility generation with CSS custom properties (`design-tokens.css`). | Responsive layout across mobile phones, tablets, and desktop IDE split panes. |
+| **React Router DOM** | `7.18.1` | Declarative SPA routing with guarded role routes and fallback error/404 handling. | Public pages (`/`, `/modes`, `/ai-security`, `/architecture`, `/privacy`), auth routes (`/auth`, `/login`, `/teacher/login`, `/admin/login`, `/verify-email`, `/reset-password`), role portals (`/student`, `/teacher`, `/friends`, `/admin`), IDE (`/room/:roomId`), public embed (`/embed/:roomId`), and 404 fallback. |
+| **Monaco Editor** (`monaco-editor`, `@monaco-editor/react`, `@monaco-editor/loader`) | `4.7.0` | Industry-standard VS Code editing experience with syntax highlighting, multi-file tabs, and diagnostics. | Bundled locally in `src/utils/monacoSetup.js` (no external CDN requests) with dedicated Vite web workers (`editor`, `json`, `css`, `html`, `ts`) so restricted campus/enterprise networks never stall on `"Loading..."`. |
+| **Yjs** + **`y-monaco`** + **`y-socket.io`** | `13.6.31` | Mathematical CRDT convergence guarantees conflict-free concurrent edits even under packet reorder or reconnects. | Real-time code collaboration (`Y.Text` per file), virtual file tree sync (`y-monaco`), and live multi-cursor awareness indicators. |
+| **Socket.IO Client** | `4.8.3` | Reliable WebSocket/long-polling transport with room multiplexing and clean disconnect semantics. | Room lifecycle, chat, teaching broadcasts/spotlights, live exam timers, AI response streaming, WebRTC signaling, and multi-tab session eviction notices. |
+| **WebRTC (`RTCPeerConnection`)** | Browser API | Direct peer-to-peer media avoids routing high-bandwidth audio/video through the Node server. | Live audio/video/screen-sharing in Interview and Teaching rooms using STUN ICE servers + Socket.IO SDP/ICE signaling. |
+| **Web Speech API (`SpeechRecognition`)** | Browser API | Zero-cost live browser transcription on the host's device because WebRTC media stays P2P. | Optional live lecture voice transcription for approved Teaching hosts into pending Class Memory review items. |
+| **JSZip** + **FileSaver** | `3.10.1` / `2.0.5` | Pure client-side archive creation without extra server roundtrips. | Downloading multi-file room workspaces as `.zip` bundles or single files (`ExportMenu`). |
+| **Prettier** | `3.9.5` | Deterministic in-browser code formatting without server load. | One-click formatting inside the IDE command palette and editor controls. |
+| **Lucide React** | `1.24.0` | Lightweight tree-shakable SVG iconography. | Consistent UI icons across sidebar tools, room controls, panels, and dashboards. |
+| **GSAP** + **Lenis** | `3.15.0` / `1.3.25` | GPU-composited animations and smooth scrolling for public showcase pages without weighing down the IDE bundle. | Landing page (`/`) and informative public overview animations (`MagneticButton`). |
+| **qrcode.react** + **date-fns** | `4.2.0` / `4.4.0` | Instant client-side QR rendering and reliable date formatting. | Shareable session QR join codes and readable timestamps across submissions/exams/notes. |
+| **ESLint** | `9.36.0` | Catches React hook dependency issues, unused symbols, and syntax hazards pre-build. | `npm run lint` verification before builds and commits. |
 
 ---
 
-## Prerequisites & Local Setup
+### 2. Backend & Infrastructure (`backend/`)
 
-- **Node.js 20+** and npm
-- **`pdftotext` (`poppler-utils`)** for PDF document extraction (Notes Hub & Document Question Importer):
+| Technology / Library | Version | Why It Was Chosen | What It Powers in CollabOS |
+|---|---|---|---|
+| **Node.js (ESM)** + **Express** | Node `22+` / Express `5.2.1` | Unified JavaScript stack across client/server and modern async route error propagation. | REST API endpoints, cookie/CSRF handling, static frontend serving in production, health checks, and reverse-proxy IP resolution (`TRUST_PROXY` + `proxy-addr`). |
+| **Socket.IO** + **`y-socket.io`** + **`y-protocols`** + **`yjs`** | `4.8.3` / `1.1.3` / `1.0.7` / `13.6.31` | Server-authoritative room channels plus CRDT document state caching (`Y.Doc` in RAM persisted as binary snapshots). | Room membership/role enforcement, Yjs frame validation (type, 1 MB size cap, `try/catch` strike disconnects), host read-only enforcement, and periodic + shutdown snapshot persistence. |
+| **Zod** | `4.6.7` | Strict runtime schema validation for untrusted client WebSocket payloads. | Every Socket.IO handler wraps payloads through `safeOn()` (`socketValidation.js`), rejecting null/malformed/oversized inputs without crashing Node. |
+| **SQLite (`better-sqlite3`) + FTS5** | `12.11.1` | Synchronous, ACID transactional embedded DB in WAL mode—ideal for atomic AI usage reservations, rate checks, and zero-external-DB deployments. | Stores 30+ tables including `users`, `revoked_tokens`, `rooms`, `yjs_snapshots`, `checkpoints`, `room_bans`, `room_member_state`, `exams`, `exam_questions`, `exam_submissions`, `exam_drafts`, `exam_proctor_events`, `assignments`, `assignment_submissions`, `interview_evaluations`, `study_groups`, `grade_change_requests`, `grade_audit_logs`, `ai_usage`, `ai_question_logs`, `kb_items`, `kb_chunks`, and `kb_chunks_fts`. |
+| **JSON Web Tokens (`jsonwebtoken`)** + **`bcrypt`** + **`cookie-parser`** | `9.0.3` / `6.0.0` / `1.4.7` | Stateless cryptographic tokens backed by server-side revocation tables + `httpOnly` browser cookies + CSRF tokens prevent XSS token theft. | Password hashing (max 128 chars), email verification & reset tokens, role-scoped `collabos_auth` cookies, short-lived `collabos_guest` tokens, and instant session revocation on logout/suspend/delete. |
+| **Express Rate Limit** + **CORS** | `8.6.0` / `2.8.6` | Fine-grained abuse prevention per user/IP/account without blocking an entire school Wi-Fi IP during exams. | Separate JSON `429` limiters for login (account + IP spray), registration, guest issuance, squad invite codes, and per-user general API limits, plus strict origin allowlisting (`ALLOWED_ORIGINS`). |
+| **Isolated Docker Runner (`backend/execution.js` & `backend/runner/server.js`)** | Docker CLI | Untrusted student code must never run inside the app process or container; `/var/run/docker.sock` must never mount into the web app. | Runs JS, TS, Python, C, and C++ in ephemeral containers (`--network none`, `--read-only`, `--user 65534:65534`, `--cap-drop ALL`, `--security-opt no-new-privileges`, memory/CPU/PID/timeout caps, 4 KB per-test stdout truncation). Supports remote authenticated `RUNNER_URL` or disables cleanly when unavailable. |
+| **Anthropic SDK** (`@anthropic-ai/sdk`) + **Fetch (OpenRouter / OpenAI-Compat / Groq)** | `1.23.0` | Multi-provider abstraction avoids vendor lock-in while supporting streaming responses and provider-agnostic cost caps. | Powers **AI Help** (`coding` & `class` modes) with `AbortController` timeouts, character/line hints-only limits, atomic `ai_usage` pre-reservations, prompt delimiter randomization, and provider error redaction. |
+| **`@huggingface/transformers`** | `4.3.2` | Local `Xenova/all-MiniLM-L6-v2` feature-extraction runs inside Node with zero per-embedding API cost and offline caching in Docker builds. | Converts Class Memory chunks and student queries into `Float32` dense embeddings (`kb_chunks`), combined with SQLite **FTS5** keyword matching via **Reciprocal Rank Fusion (RRF)**. |
+| **Multer** + **Mammoth** + **`poppler-utils` (`pdftotext`)** | `2.5.0` / `1.13.1` | Magic-byte verified uploads + battle-tested native PDF/DOCX extractors avoid vulnerable pure-JS PDF parsers. | Parses `.pdf`, `.docx`, `.txt`, `.md`, `.csv`, `.json` (5 MB max, 5s timeout) for Notes Hub or question-paper import into Exams (strictly excluded from Class Memory). |
+| **Nodemailer** | `11.1.0` | Standard SMTP transport compatible with any school mail relay or transactional email provider. | Sends email verification links and 30-minute one-time password reset links (`POST /api/auth/forgot`, `POST /api/auth/reset`; gracefully returns `503` if SMTP is not configured). |
+| **UUID** + **Dotenv** | `14.0.1` / `17.4.2` | Cryptographically strong unique IDs and local `.env` loading. | Generates room/item/request/audit IDs and loads environment configuration outside production containers. |
+| **Node Test Runner (`node:test`)** + **`socket.io-client`** | Built-in / `4.8.4` | Built directly into Node with fast parallel execution, isolated temp SQLite files (`DB_PATH`), and real WebSocket/HTTP integration testing. | 25+ automated test suites (`tests/*.test.js`) verifying RBAC, exam anti-leak rules, Socket/Yjs fuzzing resilience, AI rate/token limits, RAG safety, privacy flows, and dependency completeness (`tests/deps.test.js`). |
+| **Docker** + **Docker Compose** + **PM2** | Multi-stage / `ecosystem.config.cjs` | Reproducible production packaging (`node:22-bookworm-slim`) pre-downloading the local ML model during build (`PRELOAD_MODEL=1`). | Runs production builds under non-root `USER node` with persistent `/data` storage and `restart: unless-stopped`. |
+
+---
+
+## Core Features & Room Modes
+
+Rooms are created explicitly via `POST /api/rooms` or Study Squad creation (`join-room` never auto-creates rooms) and enforce `deleted_at IS NULL` across HTTP, Socket.IO, Yjs, and fork endpoints:
+
+1. **Pairing**: Collaborative multi-file IDE workspace supporting both registered accounts and signed guest sessions.
+2. **Teaching Broadcast**: Host-controlled live classroom with cursor spotlighting (`host:force-spotlight`), global read-only toggle (`host:set-readonly`), per-student temporary write grants (`host:grant-write`), Notes Hub, and live lecture capture.
+3. **Interview**: Authenticated host + candidate workspace with peer-to-peer WebRTC audio/video/screen sharing, private interviewer rubric & notes, host-pushed prompts (with hidden test cases stripped from candidates), rate-limited prompt test execution (`1 per 5s`), and sanitized paste activity alerts.
+4. **Exam**: Timed coding + MCQ assessments with isolated per-student Yjs drafts and submissions, server-enforced durations & `attempt_limit` (default `1` MCQ / `3` coding), scores & hidden test results withheld until host releases results, sanitized proctor activity signals, and formula-safe CSV gradebook export.
+5. **Friends Squads**: Private peer groups using `crypto.randomBytes` invite codes linked to collaborative coding rooms and problem checklists (keyed by `user_id`).
+6. **AI Help & Class Memory (RAG)**:
+   - Disabled server-side in `exam` and `interview` rooms and unavailable to guests.
+   - Supports **Coding Help** (server-read active editor context, optional `hintsOnly` mode) and **Ask the Class** (hybrid FTS5 + embedding retrieval strictly scoped to host-published notes, docs, code snapshots, assignment descriptions, and voice transcripts).
+   - Enforces versioned DPDP privacy consent before first use, per-user hourly/daily question limits, and per-user/room/global daily token caps.
+   - **Data Rights**: Students can download a full JSON export of their data (`GET /api/auth/my-data`), delete their AI history, or delete their account (honoring teacher room `"Keep Records"` retention settings).
+
+---
+
+## Roles & Governance (RBAC)
+
+- **`student`**: Joins classes/pairing/squads, submits timed exams and assignments (enforced against `due_at` & `allowLate`), exports personal data, and views released results.
+- **`teacher`**: Signs up into `pending` approval state until activated by Admin. Can host all room modes, build exams/assignments, import documents, push interview prompts, request grade changes, and curate Class Memory items. Cannot overwrite already-graded marks directly.
+- **`admin`**: Dedicated `/admin/login` -> `/admin` portal to approve/suspend/manage users (protected against self-demotion/self-suspension and deleting the last active admin), manage rooms, approve/override marks (recorded in `grade_audit_logs`), and trigger embedding re-indexing.
+- **`guest`**: Short-lived `collabos_guest` identity limited strictly to **Pairing** and **Friends Squad** rooms; cannot impersonate registered usernames or access AI Help.
+
+---
+
+## Repository Layout
+
+```text
+Collab_OS/
+├── Dockerfile                # Multi-stage frontend build + non-root runtime + optional model preload
+├── docker-compose.yml        # Single-instance compose deployment with persistent /data volume
+├── ecosystem.config.cjs      # PM2 process config (backend + preview frontend)
+├── .env.example              # Full environment variable template & defaults
+├── backend/
+│   ├── server.js             # Express 5 REST routes, Socket.IO handlers, Yjs namespace & graceful shutdown
+│   ├── socketValidation.js   # Zod schemas & safeOn wrapper for all WebSocket events
+│   ├── execution.js          # Disposable Docker container runner + test harness + output truncation
+│   ├── extractor.js          # Magic-byte validated PDF/DOCX/text extraction (pdftotext + mammoth)
+│   ├── mailer.js             # Nodemailer SMTP helper for verification & password reset emails
+│   ├── runner/server.js      # Standalone authenticated remote execution runner service
+│   ├── scripts/
+│   │   └── download-model.js # Preloads @huggingface/transformers model into TRANSFORMERS_CACHE
+│   ├── ai/
+│   │   ├── llm.js            # Anthropic / OpenRouter / OpenAI-compat / Groq streaming + timeouts
+│   │   ├── embed.js          # Local transformers embedding loader + cosine similarity utilities
+│   │   └── kb.js             # Chunking, FTS5 + vector RRF hybrid search & prompt sanitizer
+│   ├── db/
+│   │   ├── index.js          # SQLite schema initialization, WAL setup, indexes & migrations
+│   │   ├── users.js          # User auth, JWT/guest signing, revocations, verification & reset tokens
+│   │   ├── rooms.js          # Room CRUD, bans, member state & soft deletes
+│   │   ├── yjs.js            # Binary CRDT snapshot storage & checkpoint history (max 50 auto)
+│   │   ├── exam.js           # Exam timers, isolated per-student drafts/attempts & gradebook CSV
+│   │   ├── assignments.js    # Assignments, due dates, late toggle & grading state
+│   │   ├── interview.js      # Interview prompts, hidden tests, rubric & candidate notes
+│   │   ├── groups.js         # Friends Squads CRUD & invite codes
+│   │   ├── governance.js     # Teacher/Student/Admin overviews, grade requests & data export
+│   │   └── ai.js             # Usage reservations, daily rollups, question logs & 90-day purge
+│   └── tests/                # 25+ Node test suites (RBAC, fuzzing, AI limits, RAG & dependency checks)
+└── frontend/
+    ├── vite.config.js        # Tailwind v4 plugin + Monaco worker & chunk configuration
+    └── src/
+        ├── app/              # Router setup (App.jsx) & root styles
+        ├── context/          # AuthContext (cookies/CSRF) & RoomContext (Socket.IO + Yjs bindings)
+        ├── utils/            # Local Monaco worker setup (monacoSetup.js) & helpers
+        ├── components/       # IDE panes (EditorPane, OutputConsole, ChatPanel, AIHelpPanel, ExamPanel,
+        │                     # InterviewPanel, AssignmentsPanel, NotesHubPanel, WhiteboardPanel, etc.)
+        └── pages/            # Public pages, role panels, Auth, VerifyEmail, ResetPassword & Embed
+```
+
+---
+
+## Prerequisites & Setup
+
+### System Dependencies
+- **Node.js `20+`** (Docker runtime uses **Node `22-bookworm-slim`**) and **npm**
+- **`poppler-utils` (`pdftotext`)** for PDF document extraction:
   - Debian / Ubuntu: `sudo apt-get install -y poppler-utils`
   - macOS: `brew install poppler`
-- **Docker** (optional for local development execution; pull/build images):
+- **Docker Engine** (optional locally; required on whichever machine runs code execution):
   ```bash
   docker pull node:22-alpine
   docker pull python:3.12-slim
-  docker build -t collabos-sandbox-cpp:latest -f backend/docker/Dockerfile.cpp backend/docker
   ```
+  > Set `EXEC_IMAGE_CPP` to an available C/C++ toolchain image (with `gcc`/`g++`), or point `RUNNER_URL` to a dedicated sandbox VM running `backend/runner/server.js`. **Never mount `/var/run/docker.sock` inside the CollabOS web container.**
 
 ### Environment Variables
 
-Copy `.env.example` to `backend/.env` before running:
+Copy `.env.example` to `backend/.env` before starting locally:
 
 | Variable | Description |
 |---|---|
-| `PORT` | HTTP/Socket.IO server port (default `5000`) |
-| `NODE_ENV` | `development`, `test`, or `production` |
-| `DB_PATH` | SQLite database file path (keep outside git; default `./collabos.db`) |
-| `JWT_SECRET` | Signing secret for user/guest JWTs (**required 32+ chars in production**) |
-| `ADMIN_PASSWORD` | Seed password for initial `Admin` account (**required in production** if no admin exists) |
-| `ADMIN_EMAIL` | Optional email for initial seeded Admin (default `admin@collabos.local`) |
-| `ALLOWED_ORIGINS` | Comma-separated origin allowlist for HTTP CORS and Socket.IO |
-| `TRUST_PROXY` | Proxy hop count passed to Express `trust proxy` for rate limiting (default `0`) |
-| `RUNNER_URL` | Optional URL of isolated `backend/runner/server.js` sandbox host (`http://` allowed only for localhost/private IPs; otherwise `https://` required) |
-| `RUNNER_SECRET` | Shared Bearer secret for authenticating requests to `RUNNER_URL` |
-| `RUNNER_HOST` / `RUNNER_MAX_CONCURRENT` / `RUNNER_REQUIRE_HEALTH_AUTH` | Runner bind host (default `127.0.0.1`), parallel execution cap (default `4`), and optional `/health` auth (`1`) |
-| `RATE_LIMIT_API_MAX` / `RATE_LIMIT_LOGIN_IP_MAX` | General per-user API limit (default `600/min`, warns if `<100`) and per-IP login spray limit (default `50/15m`) |
-| `EXEC_IMAGE_NODE` / `EXEC_IMAGE_PYTHON` / `EXEC_IMAGE_CPP` | Override Docker sandbox images |
-| `EXEC_MEMORY_LIMIT` / `EXEC_CPU_LIMIT` / `EXEC_PIDS_LIMIT` | Per-container resource caps (defaults `128m`, `0.5`, `64`) |
-| `VITE_BACKEND_URL` | Frontend build-time API origin (in `frontend/.env`) |
+| `PORT` / `NODE_ENV` / `DB_PATH` | Backend port (`5000`), mode (`development`/`test`/`production`), and SQLite file path (`./collabos.db` or `/data/collabos.db`). |
+| `JWT_SECRET` / `ADMIN_PASSWORD` | Required strong secrets in `production` (JWT must be 32+ chars; initial `Admin` password seeded only when set). |
+| `ALLOWED_ORIGINS` / `TRUST_PROXY` | Strict comma-separated CORS & Socket.IO allowlist and reverse-proxy hop count (default `0`). |
+| `RUNNER_URL` / `RUNNER_SECRET` | Optional remote sandbox runner endpoint (`https://` required off-localhost) and Bearer secret. `RUNNER_HOST`, `RUNNER_MAX_CONCURRENT`, `RUNNER_REQUIRE_HEALTH_AUTH` configure the runner process. |
+| `RATE_LIMIT_API_MAX` / `RATE_LIMIT_LOGIN_IP_MAX` | General per-user API limit (`600/min`) and per-IP login spray cap (`50/15m`). |
+| `EXEC_IMAGE_NODE` / `EXEC_IMAGE_PYTHON` / `EXEC_IMAGE_CPP` / `EXEC_MEMORY_LIMIT` / `EXEC_CPU_LIMIT` / `EXEC_PIDS_LIMIT` | Sandbox container images (`node:22-alpine`, `python:3.12-slim`, `collabos-sandbox-cpp:latest`) and cgroup resource limits (`128m`, `0.5`, `64`). |
+| `AI_PROVIDER` / `OPENROUTER_API_KEY` / `AI_API_KEY` / `AI_BASE_URL` / `ANTHROPIC_API_KEY` / `AI_MODEL` | Enables AI Help using OpenRouter, OpenAI-compatible/Groq endpoints, or Anthropic Claude. Leave `AI_MODEL` empty to use each provider's built-in default. |
+| `AI_EMBED_MODEL` / `AI_EMBED_PROVIDER` / `TRANSFORMERS_CACHE` | Embedding model (`Xenova/all-MiniLM-L6-v2`) or `local-hash` for tests, plus local HuggingFace cache folder. |
+| `AI_DAILY_TOKEN_CAP` / `AI_USER_DAILY_TOKENS` / `AI_ROOM_DAILY_TOKENS` / `AI_HOURLY_LIMIT` / `AI_DAILY_LIMIT` / `AI_NOTICE_VERSION` | Global, room, and user token/question budgets plus privacy notice version tracking. |
+| `APP_BASE_URL` / `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | Optional SMTP configuration for email verification and password reset emails. |
+| `VITE_BACKEND_URL` | Frontend build/dev API URL configured in `frontend/.env` (default `http://localhost:5000`). |
 
 ### Running Locally
 
 ```bash
-# Terminal 1: Backend
+# 1. Backend
 cd backend
 npm install
 npm run dev
 
-# Terminal 2: Frontend
+# 2. Frontend (separate terminal)
 cd frontend
 npm install
 npm run dev
 ```
 
-### Tests, Linting & Production Build
+### Verification Commands (Tests, Lint, Build)
 
 ```bash
-cd backend && npm test          # Skips Docker container tests automatically if docker info fails
-cd frontend && npm run lint
-cd frontend && npm run build
+# Backend integration, RBAC, AI, RAG & dependency suite (skips Docker execution tests if Docker is absent)
+cd backend && npm test
+
+# Frontend lint & production bundle
+cd frontend && npm run lint && npm run build
 ```
 
 ---
 
-## Deployment & Architecture Notes
+## Production Deployment & Architectural Boundaries
 
-### Docker Build & Deploy
-
-A `docker-compose.yml` is included at the repository root configured with `restart: unless-stopped` and persistent `/data` storage (and no `/var/run/docker.sock` mount):
+### Docker Compose Deployment
 
 ```bash
 docker compose up -d --build
 ```
 
-Or run the container directly with `--restart unless-stopped`:
+- Uses `Dockerfile` (`PRELOAD_MODEL=1` by default so `@huggingface/transformers` caches `Xenova/all-MiniLM-L6-v2` into `/app/.transformers-cache` during build and runs offline as non-root `USER node`).
+- Pass `--build-arg PRELOAD_MODEL=0` for lightweight builds when Class Memory AI is disabled.
+- Configures `restart: unless-stopped` and mounts persistent storage at `/data` for SQLite.
 
-```bash
-docker build -t collabos .
-docker run -d \
-  --restart unless-stopped \
-  -p 5000:5000 \
-  -v collabos_data:/data \
-  -e NODE_ENV=production \
-  -e JWT_SECRET="replace-with-32-plus-char-random-secret" \
-  -e ADMIN_PASSWORD="replace-with-strong-admin-password" \
-  -e ALLOWED_ORIGINS="https://your-domain.example" \
-  -e TRUST_PROXY=1 \
-  -e RUNNER_URL="http://private-runner-host:5050" \
-  -e RUNNER_SECRET="replace-with-runner-secret" \
-  collabos
-```
+### Safe Code Execution in Production
 
-### Single-Instance Architecture Limit
+1. **Dedicated Runner Host (Recommended)**: Deploy `node backend/runner/server.js` on a separate VM with Docker installed and a private network route, setting `RUNNER_URL` and matching `RUNNER_SECRET`.
+2. **Execution Disabled**: Omit Docker and `RUNNER_URL` — `GET /api/capabilities` reports `executionAvailable: false` and the UI displays **"Code execution is not available"**.
 
-CollabOS currently runs as a **single-instance stateful Node.js process**:
-- Active Yjs `Y.Doc` CRDT instances (`activeRooms`), active Socket.IO room/call maps, execution concurrency counters, and express rate-limit stores reside in local process memory.
-- Persistence (`rooms`, `room_member_state`, `room_bans`, `snapshots`, `exams`, `assignments`, `study_groups`) uses local SQLite with WAL mode and is flushed cleanly on `SIGTERM` / `SIGINT`.
-- Do **not** scale horizontally behind round-robin load balancing across multiple replicas without migrating rate-limit/socket state to Redis/pub-sub and replacing embedded SQLite with a shared database.
+### Current Scaling Boundaries
+
+- **Single-Instance Stateful Node Process**: Active `Y.Doc` memory rooms, Socket.IO room/call maps, execution semaphores, and default rate-limit counters live in process memory alongside local WAL SQLite. Do **not** scale across multiple load-balanced replicas without externalizing session/CRDT pub-sub state and database storage.
+- **WebRTC NAT Traversal**: Live calls configure public STUN servers (`iceServers`), so restrictive symmetric corporate/campus firewalls require adding a TURN relay in production.
