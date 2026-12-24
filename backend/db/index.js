@@ -358,6 +358,15 @@ function runMigrations(db) {
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS ai_usage_daily (
+      day TEXT NOT NULL,
+      room_id TEXT NOT NULL DEFAULT '',
+      total_requests INTEGER DEFAULT 0,
+      tokens_in INTEGER DEFAULT 0,
+      tokens_out INTEGER DEFAULT 0,
+      PRIMARY KEY (day, room_id)
+    );
+
     CREATE TABLE IF NOT EXISTS ai_question_logs (
       id TEXT PRIMARY KEY,
       room_id TEXT NOT NULL,
@@ -440,6 +449,7 @@ function runMigrations(db) {
   addColumnIfMissing(db, 'rooms', 'ai_learn_enabled', 'INTEGER DEFAULT 1')
   addColumnIfMissing(db, 'rooms', 'ai_code_index_enabled', 'INTEGER DEFAULT 0')
   addColumnIfMissing(db, 'rooms', 'ai_code_excluded_files', "TEXT DEFAULT '[]'")
+  addColumnIfMissing(db, 'rooms', 'keep_records', 'INTEGER DEFAULT 0')
   addColumnIfMissing(db, 'rooms', 'owner_user_id', 'TEXT')
   addColumnIfMissing(db, 'rooms', 'deleted_at', 'DATETIME')
   addColumnIfMissing(db, 'room_participants', 'session_token', 'TEXT')
@@ -462,7 +472,19 @@ function runMigrations(db) {
   addColumnIfMissing(db, 'kb_chunks', 'embed_model', "TEXT DEFAULT ''")
   addColumnIfMissing(db, 'kb_chunks', 'embed_dim', 'INTEGER DEFAULT 0')
   addColumnIfMissing(db, 'users', 'ai_privacy_accepted_at', 'DATETIME')
+  addColumnIfMissing(db, 'users', 'ai_privacy_provider', "TEXT DEFAULT ''")
+  addColumnIfMissing(db, 'users', 'ai_privacy_version', "TEXT DEFAULT ''")
+  addColumnIfMissing(db, 'users', 'email_verified', 'INTEGER DEFAULT 0')
+  addColumnIfMissing(db, 'users', 'email_verified_at', 'DATETIME')
+  addColumnIfMissing(db, 'users', 'email_verify_token_hash', 'TEXT')
+  addColumnIfMissing(db, 'users', 'email_verify_expires_at', 'INTEGER')
+  addColumnIfMissing(db, 'users', 'reset_token_hash', 'TEXT')
+  addColumnIfMissing(db, 'users', 'reset_expires_at', 'INTEGER')
   addColumnIfMissing(db, 'ai_usage', 'status', "TEXT NOT NULL DEFAULT 'completed'")
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_users_verify_hash ON users(email_verify_token_hash);
+    CREATE INDEX IF NOT EXISTS idx_users_reset_hash ON users(reset_token_hash);
+  `)
 
   // Cleanup migration: remove any Class Memory items previously leaked by extract-document
   db.exec(`

@@ -5,7 +5,7 @@ import { X, Settings, Trash2, Copy } from 'lucide-react'
 export default function RoomSettingsModal({ isOpen, onClose }) {
   const {
     isHost, roomMode, setRoomMode, publicEmbedEnabled, setPublicEmbedEnabled,
-    requireLogin, setRequireLogin,
+    requireLogin, setRequireLogin, keepRecords, setKeepRecords,
     roomId, fontSize, setFontSize, mainSocket
   } = useRoom()
   const { addToast } = useToast()
@@ -125,6 +125,27 @@ export default function RoomSettingsModal({ isOpen, onClose }) {
                 </button>
               ) : (
                 <div className="text-xs" style={{ color: 'var(--color-text-3)' }}>{publicEmbedEnabled ? 'Enabled' : 'Disabled'}</div>
+              )}
+            </div>
+
+            <div className="flex items-center justify-between">
+              <div>
+                <label htmlFor="settings-keep-records" className="eyebrow block" style={{ fontSize: '11px', color: 'var(--color-text)' }}>Keep Records</label>
+                <p style={{ fontSize: '12px', color: 'var(--color-text-3)' }}>Retain anonymized grade records if a student deletes their account.</p>
+              </div>
+              {isHost ? (
+                <button
+                  id="settings-keep-records"
+                  type="button"
+                  aria-label="Keep Records"
+                  onClick={() => setKeepRecords(!keepRecords)}
+                  className="w-10 h-5 rounded-full relative cursor-pointer transition-colors"
+                  style={{ background: keepRecords ? 'var(--color-accent)' : 'var(--color-surface)', border: `1px solid ${keepRecords ? 'var(--color-accent-border)' : 'var(--color-border)'}` }}
+                >
+                  <div className="absolute top-[2px] left-[2px] w-3.5 h-3.5 rounded-full bg-white transition-transform" style={{ transform: `translateX(${keepRecords ? '18px' : '0'})` }} />
+                </button>
+              ) : (
+                <div className="text-xs" style={{ color: 'var(--color-text-3)' }}>{keepRecords ? 'Enabled' : 'Disabled'}</div>
               )}
             </div>
 

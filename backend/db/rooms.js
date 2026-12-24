@@ -70,6 +70,7 @@ export function updateRoom(id, data) {
     fields.push('ai_code_excluded_files = ?')
     values.push(val)
   }
+  if (data.keep_records !== undefined) { fields.push('keep_records = ?'); values.push(data.keep_records ? 1 : 0) }
   if (data.settings !== undefined) { fields.push('settings = ?'); values.push(JSON.stringify(data.settings)) }
 
   if (fields.length === 0) return

@@ -19,6 +19,8 @@ const WorkspaceModesPage = lazy(() => import('../pages/WorkspaceModesPage'))
 const AiOverviewPage = lazy(() => import('../pages/AiOverviewPage'))
 const ArchitecturePage = lazy(() => import('../pages/ArchitecturePage'))
 const PrivacyPage = lazy(() => import('../pages/PrivacyPage'))
+const ResetPasswordPage = lazy(() => import('../pages/ResetPasswordPage'))
+const VerifyEmailPage = lazy(() => import('../pages/VerifyEmailPage'))
 
 function RouteFallback() {
   return (
@@ -46,6 +48,8 @@ function App() {
                 <Route path="/privacy" element={<PrivacyPage />} />
                 <Route path="/login" element={<AuthPage />} />
                 <Route path="/register" element={<AuthPage />} />
+                <Route path="/reset-password" element={<ResetPasswordPage />} />
+                <Route path="/verify-email" element={<VerifyEmailPage />} />
                 <Route path="/student" element={<StudentPanel />} />
                 <Route path="/teacher" element={<TeacherPanel />} />
                 <Route path="/friends" element={<FriendsPanel />} />

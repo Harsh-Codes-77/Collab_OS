@@ -1,7 +1,9 @@
 import { useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
-import { GraduationCap, BookOpen, Users, ShieldCheck, Code2, ArrowLeft, ArrowRight, Lock } from 'lucide-react'
+import { GraduationCap, BookOpen, Users, ShieldCheck, Code2, ArrowLeft, ArrowRight } from 'lucide-react'
+
+const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 const PORTALS = [
   {
@@ -48,7 +50,7 @@ export default function AuthPage({ adminOnly = false }) {
     ? 'admin'
     : (PORTALS.some(p => p.id === searchParams.get('portal')) ? searchParams.get('portal') : 'student')
   const [portal, setPortal] = useState(initialPortal)
-  const [mode, setMode] = useState('login') // 'login' | 'register'
+  const [mode, setMode] = useState('login') // 'login' | 'register' | 'forgot'
   const [username, setUsername] = useState('')
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
@@ -65,6 +67,19 @@ export default function AuthPage({ adminOnly = false }) {
     setNotice('')
     setSubmitting(true)
     try {
+      if (mode === 'forgot') {
+        const res = await fetch(`${BACKEND_URL}/api/auth/forgot`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email }),
+        })
+        const data = await res.json().catch(() => ({}))
+        if (!res.ok) {
+          throw new Error(data.error || 'Ask your teacher or admin to reset your password')
+        }
+        setNotice(data.message || 'If a verified account matches that email, a reset link has been sent.')
+        return
+      }
       if (mode === 'register' && currentPortal.canRegister) {
         const regRole = portal === 'teacher' ? 'teacher' : 'student'
         const res = await register({ username, email, password, role: regRole })
@@ -166,7 +181,7 @@ export default function AuthPage({ adminOnly = false }) {
                 <div className="flex items-center gap-2">
                   <PortalIcon size={18} style={{ color: 'var(--color-accent)' }} />
                   <h1 style={{ fontFamily: 'var(--font-display)', fontSize: '20px', fontWeight: 700 }}>
-                    {currentPortal.label} {mode === 'register' ? 'Sign Up' : 'Sign In'}
+                    {mode === 'forgot' ? 'Reset Password' : `${currentPortal.label} ${mode === 'register' ? 'Sign Up' : 'Sign In'}`}
                   </h1>
                 </div>
                 <p className="mt-1" style={{ fontSize: '12px', color: 'var(--color-text-3)', lineHeight: 1.5 }}>
@@ -204,11 +219,11 @@ export default function AuthPage({ adminOnly = false }) {
 
               <div className="space-y-1">
                 <label htmlFor="auth-email-input" className="eyebrow" style={{ fontSize: '10px' }}>
-                  {mode === 'register' ? 'Email Address' : 'Email or Username'}
+                  {mode === 'register' || mode === 'forgot' ? 'Email Address' : 'Email or Username'}
                 </label>
                 <input
                   id="auth-email-input"
-                  type={mode === 'register' ? 'email' : 'text'}
+                  type={mode === 'register' || mode === 'forgot' ? 'email' : 'text'}
                   required
                   value={email}
                   onChange={e => setEmail(e.target.value)}
@@ -218,20 +233,34 @@ export default function AuthPage({ adminOnly = false }) {
                 />
               </div>
 
-              <div className="space-y-1">
-                <label htmlFor="auth-password-input" className="eyebrow" style={{ fontSize: '10px' }}>Password</label>
-                <input
-                  id="auth-password-input"
-                  type="password"
-                  required
-                  minLength={6}
-                  value={password}
-                  onChange={e => setPassword(e.target.value)}
-                  placeholder="Minimum 6 characters"
-                  className="w-full px-3 py-2.5 rounded-md outline-none"
-                  style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '13px' }}
-                />
-              </div>
+              {mode !== 'forgot' && (
+                <div className="space-y-1">
+                  <div className="flex items-center justify-between">
+                    <label htmlFor="auth-password-input" className="eyebrow" style={{ fontSize: '10px' }}>Password</label>
+                    {mode === 'login' && (
+                      <button
+                        type="button"
+                        onClick={() => { setMode('forgot'); setError(''); setNotice('') }}
+                        className="text-[11px] cursor-pointer bg-transparent border-none p-0 hover:underline"
+                        style={{ color: 'var(--color-accent)' }}
+                      >
+                        Forgot password?
+                      </button>
+                    )}
+                  </div>
+                  <input
+                    id="auth-password-input"
+                    type="password"
+                    required
+                    minLength={6}
+                    value={password}
+                    onChange={e => setPassword(e.target.value)}
+                    placeholder="Minimum 6 characters"
+                    className="w-full px-3 py-2.5 rounded-md outline-none"
+                    style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '13px' }}
+                  />
+                </div>
+              )}
 
               {notice && (
                 <div className="p-2.5 rounded text-xs" style={{ background: 'rgba(56,189,248,0.12)', border: '1px solid rgba(56,189,248,0.35)', color: '#38bdf8' }}>
@@ -251,9 +280,23 @@ export default function AuthPage({ adminOnly = false }) {
                 className="w-full py-2.5 rounded-md font-semibold flex items-center justify-center gap-2 cursor-pointer border-none"
                 style={{ background: 'var(--color-accent)', color: '#0a0a0a', fontSize: '13px', opacity: submitting ? 0.6 : 1 }}
               >
-                {submitting ? 'Authenticating...' : (mode === 'register' ? `Create ${currentPortal.label} Account` : `Enter ${currentPortal.label} Panel`)}
+                {submitting
+                  ? 'Please wait...'
+                  : mode === 'forgot'
+                  ? 'Send Reset Link'
+                  : (mode === 'register' ? `Create ${currentPortal.label} Account` : `Enter ${currentPortal.label} Panel`)}
                 <ArrowRight size={14} />
               </button>
+              {mode === 'forgot' && (
+                <button
+                  type="button"
+                  onClick={() => { setMode('login'); setError(''); setNotice('') }}
+                  className="w-full py-1.5 text-xs cursor-pointer bg-transparent border-none hover:underline"
+                  style={{ color: 'var(--color-text-3)' }}
+                >
+                  Back to Sign In
+                </button>
+              )}
             </form>
           </div>
         </div>

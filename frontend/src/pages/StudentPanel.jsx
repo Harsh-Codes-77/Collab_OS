@@ -5,7 +5,7 @@ import { useToast } from '../components/Toast'
 import { parseRoomInput } from '../utils/helpers'
 import {
   BookOpen, LogOut, Users, ClipboardList, Award, ArrowRight,
-  Code2, Calendar, Clock, Sparkles
+  Code2, Calendar, Clock, Sparkles, Download, Trash2, ShieldCheck
 } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 
@@ -20,6 +20,8 @@ export default function StudentPanel() {
   const [roomPasswordInput, setRoomPasswordInput] = useState('')
   const [joiningRoom, setJoiningRoom] = useState(false)
   const [fetching, setFetching] = useState(true)
+  const [showDeleteAccountModal, setShowDeleteAccountModal] = useState(false)
+  const [deletingAccount, setDeletingAccount] = useState(false)
 
   useEffect(() => {
     if (loading) return
@@ -111,6 +113,49 @@ export default function StudentPanel() {
       navigate(`/room/${encodeURIComponent(created.roomId)}?panel=ai`)
     } catch (err) {
       addToast(err.message || 'Unable to open AI Help session', 'error')
+    }
+  }
+
+  const handleDownloadMyData = async () => {
+    try {
+      const exportPayload = await authFetch('/api/student/export-data')
+      const blob = new Blob([JSON.stringify(exportPayload, null, 2)], { type: 'application/json' })
+      const url = URL.createObjectURL(blob)
+      const a = document.createElement('a')
+      a.href = url
+      a.download = `collabos-${user.username}-data.json`
+      document.body.appendChild(a)
+      a.click()
+      a.remove()
+      URL.revokeObjectURL(url)
+      addToast('Downloaded your CollabOS data archive', 'success')
+    } catch (err) {
+      addToast(err.message || 'Unable to download data', 'error')
+    }
+  }
+
+  const handleDeleteAiHistory = async () => {
+    if (!confirm('Delete all of your stored AI question logs? This cannot be undone.')) return
+    try {
+      await authFetch('/api/student/ai-history', { method: 'DELETE' })
+      addToast('Deleted your AI question history', 'info')
+    } catch (err) {
+      addToast(err.message || 'Unable to delete AI history', 'error')
+    }
+  }
+
+  const handleDeleteAccount = async () => {
+    setDeletingAccount(true)
+    try {
+      await authFetch('/api/account', { method: 'DELETE' })
+      addToast('Account deleted', 'info')
+      await logout()
+      navigate('/')
+    } catch (err) {
+      addToast(err.message || 'Unable to delete account', 'error')
+    } finally {
+      setDeletingAccount(false)
+      setShowDeleteAccountModal(false)
     }
   }
 
@@ -262,9 +307,74 @@ export default function StudentPanel() {
                 </div>
               )}
             </section>
+
+            {/* Privacy & Self-Service Data Rights */}
+            <section className="lg:col-span-2 p-4 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="flex items-center gap-2 text-sm font-semibold">
+                  <ShieldCheck size={15} style={{ color: 'var(--color-teal)' }} /> Privacy &amp; My Data
+                </span>
+                {user.emailVerified === false && (
+                  <span className="text-[11px]" style={{ color: '#f0c35a' }}>
+                    Email unverified (password reset requires verified email)
+                  </span>
+                )}
+              </div>
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={handleDownloadMyData}
+                  className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                  style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+                >
+                  <Download size={13} /> Download my data
+                </button>
+                <button
+                  type="button"
+                  onClick={handleDeleteAiHistory}
+                  className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                  style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: '#f0c35a' }}
+                >
+                  <Trash2 size={13} /> Delete my AI history
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setShowDeleteAccountModal(true)}
+                  className="px-3 py-1.5 rounded-md text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+                  style={{ background: 'var(--color-error-muted)', border: '1px solid var(--color-error-border)', color: 'var(--color-error)' }}
+                >
+                  <Trash2 size={13} /> Delete my account
+                </button>
+              </div>
+            </section>
           </div>
         )}
       </main>
+
+      {showDeleteAccountModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.65)' }} onClick={() => setShowDeleteAccountModal(false)}>
+          <div className="w-full max-w-md p-5 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }} onClick={e => e.stopPropagation()}>
+            <h3 className="text-sm font-semibold m-0" style={{ color: 'var(--color-error)' }}>Delete Your Account?</h3>
+            <p className="text-xs leading-relaxed m-0" style={{ color: 'var(--color-text-4)' }}>
+              This permanently removes your account, AI question logs, AI usage rows, personal notes, and group memberships. Grades are removed for standard rooms and kept anonymized only in rooms where your teacher enabled <strong>keep records</strong>.
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <button type="button" onClick={() => setShowDeleteAccountModal(false)} className="px-3 py-1.5 rounded text-xs cursor-pointer bg-transparent" style={{ border: '1px solid var(--color-border)', color: 'var(--color-text-3)' }}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingAccount}
+                onClick={handleDeleteAccount}
+                className="px-4 py-1.5 rounded text-xs font-semibold cursor-pointer border-none disabled:opacity-50"
+                style={{ background: 'var(--color-error)', color: '#fff' }}
+              >
+                {deletingAccount ? 'Deleting...' : 'Confirm Delete Account'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -72,6 +72,10 @@ export function resolveAiConfig() {
   return null
 }
 
+export function getAiNoticeVersion() {
+  return (process.env.AI_NOTICE_VERSION || '2026-12').trim() || '2026-12'
+}
+
 export function getPublicProviderName() {
   const custom = (process.env.AI_PROVIDER_NAME || '').trim()
   if (custom) return custom

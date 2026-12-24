@@ -105,6 +105,7 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
     configured: true,
     reason: '',
     providerName: '',
+    noticeVersion: '',
     privacyAccepted: true,
     acceptingPrivacy: false,
     aiEmbeddingsReady: true,
@@ -140,6 +141,7 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
           configured: body.configured !== false,
           reason: body.reason || '',
           providerName: body.providerName || '',
+          noticeVersion: body.noticeVersion || '',
           privacyAccepted: body.privacyAccepted !== false,
           aiEmbeddingsReady: body.aiEmbeddingsReady !== false,
         }))
@@ -241,13 +243,14 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
       )
     }
 
-    const onError = ({ code, message, providerName }) => {
+    const onError = ({ code, message, providerName, noticeVersion }) => {
       setLoading(false)
       if (code === 'PRIVACY_CONSENT_REQUIRED') {
         setStatusState((prev) => ({
           ...prev,
           privacyAccepted: false,
           providerName: providerName || prev.providerName,
+          noticeVersion: noticeVersion || prev.noticeVersion,
         }))
       }
       setErrorMsg(message || 'AI request failed')
@@ -696,7 +699,8 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
               </div>
               <p className="m-0 leading-relaxed" style={{ color: 'var(--color-text-4)', fontSize: '11px' }}>
                 Your question and, if you tick it, your code are sent to{' '}
-                <strong style={{ color: 'var(--color-text-6)' }}>{statusState.providerName || 'the configured AI provider'}</strong>.{' '}
+                <strong style={{ color: 'var(--color-text-6)' }}>{statusState.providerName || 'the configured AI provider'}</strong>{' '}
+                (Notice v{statusState.noticeVersion || '2026-12'}).{' '}
                 <Link to="/privacy" className="underline" style={{ color: 'var(--color-accent)' }}>Read privacy details</Link>
               </p>
               <button

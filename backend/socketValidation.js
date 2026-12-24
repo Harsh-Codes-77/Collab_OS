@@ -68,6 +68,10 @@ export const SOCKET_SCHEMAS = {
     enabled: z.boolean(),
   }),
 
+  'host:set-keep-records': z.object({
+    keepRecords: z.boolean(),
+  }),
+
   'host:delete-room': emptyOrObj,
 
   'spotlight:request': z.object({

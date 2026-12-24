@@ -205,6 +205,10 @@ export async function ensureSeedUsers() {
 
 const EMAIL_FORMAT_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/
 
+export function hashSecretToken(rawToken) {
+  return crypto.createHash('sha256').update(String(rawToken || '')).digest('hex')
+}
+
 export async function registerUser({ username, email, password, role = 'student' }) {
   const db = getDb()
   const cleanName = String(username || '').trim()
@@ -233,12 +237,15 @@ export async function registerUser({ username, email, password, role = 'student'
   const hash = await bcrypt.hash(rawPassword, 10)
   const id = uuidv4()
   const initialStatus = safeRole === 'teacher' ? 'pending' : 'active'
+  const verifyToken = crypto.randomBytes(32).toString('hex')
+  const verifyHash = hashSecretToken(verifyToken)
+  const verifyExpiresAt = Date.now() + 24 * 60 * 60 * 1000
 
   try {
     db.prepare(`
-      INSERT INTO users (id, username, email, password_hash, role, status)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `).run(id, cleanName, cleanEmail, hash, safeRole, initialStatus)
+      INSERT INTO users (id, username, email, password_hash, role, status, email_verified, email_verify_token_hash, email_verify_expires_at)
+      VALUES (?, ?, ?, ?, ?, ?, 0, ?, ?)
+    `).run(id, cleanName, cleanEmail, hash, safeRole, initialStatus, verifyHash, verifyExpiresAt)
   } catch (err) {
     if (String(err?.code || '').includes('SQLITE_CONSTRAINT')) {
       throw new Error('An account with that username or email already exists')
@@ -248,9 +255,97 @@ export async function registerUser({ username, email, password, role = 'student'
 
   const user = getUserById(id)
   if (initialStatus === 'pending') {
-    return { user, token: null, pendingApproval: true }
+    return { user, token: null, verifyToken, pendingApproval: true }
   }
-  return { user, token: signAuthToken(user), pendingApproval: false }
+  return { user, token: signAuthToken(user), verifyToken, pendingApproval: false }
+}
+
+export function issueEmailVerificationToken(userId) {
+  const db = getDb()
+  const row = db.prepare('SELECT id, email, username, email_verified FROM users WHERE id = ?').get(userId)
+  if (!row) return null
+  if (row.email_verified) return { alreadyVerified: true, user: getUserById(userId) }
+  const verifyToken = crypto.randomBytes(32).toString('hex')
+  const verifyHash = hashSecretToken(verifyToken)
+  const verifyExpiresAt = Date.now() + 24 * 60 * 60 * 1000
+  db.prepare('UPDATE users SET email_verify_token_hash = ?, email_verify_expires_at = ? WHERE id = ?')
+    .run(verifyHash, verifyExpiresAt, userId)
+  return { alreadyVerified: false, verifyToken, email: row.email, username: row.username }
+}
+
+export function verifyEmailByToken(rawToken) {
+  const clean = String(rawToken || '').trim()
+  if (!clean || clean.length < 16) return { verified: false }
+  const db = getDb()
+  const tokenHash = hashSecretToken(clean)
+  const row = db.prepare(`
+    SELECT id FROM users
+    WHERE email_verify_token_hash = ? AND email_verify_expires_at > ?
+    LIMIT 1
+  `).get(tokenHash, Date.now())
+  if (!row) return { verified: false }
+  db.prepare(`
+    UPDATE users
+    SET email_verified = 1,
+        email_verified_at = CURRENT_TIMESTAMP,
+        email_verify_token_hash = NULL,
+        email_verify_expires_at = NULL
+    WHERE id = ?
+  `).run(row.id)
+  return { verified: true, user: getUserById(row.id) }
+}
+
+export function createPasswordResetToken(email) {
+  const cleanEmail = String(email || '').trim().toLowerCase()
+  if (!cleanEmail || !EMAIL_FORMAT_RE.test(cleanEmail)) return null
+  const db = getDb()
+  const row = db.prepare(`
+    SELECT id, username, email, status, email_verified
+    FROM users
+    WHERE lower(email) = lower(?)
+    LIMIT 1
+  `).get(cleanEmail)
+  if (!row || row.status !== 'active' || !row.email_verified) {
+    return null
+  }
+  const resetToken = crypto.randomBytes(32).toString('hex')
+  const resetHash = hashSecretToken(resetToken)
+  const resetExpiresAt = Date.now() + 30 * 60 * 1000
+  db.prepare('UPDATE users SET reset_token_hash = ?, reset_expires_at = ? WHERE id = ?')
+    .run(resetHash, resetExpiresAt, row.id)
+  return { user: row, resetToken }
+}
+
+export async function resetPasswordWithToken(rawToken, newPassword) {
+  const clean = String(rawToken || '').trim()
+  const pw = typeof newPassword === 'string' ? newPassword : String(newPassword || '')
+  if (!pw || pw.length < 6) {
+    throw new Error('Password must be at least 6 characters')
+  }
+  if (pw.length > 128) {
+    throw new Error('Password must be at most 128 characters')
+  }
+  if (!clean || clean.length < 16) {
+    return { ok: false, reason: 'Invalid or expired reset token' }
+  }
+  const db = getDb()
+  const tokenHash = hashSecretToken(clean)
+  const row = db.prepare(`
+    SELECT id, status FROM users
+    WHERE reset_token_hash = ? AND reset_expires_at > ?
+    LIMIT 1
+  `).get(tokenHash, Date.now())
+  if (!row || row.status !== 'active') {
+    return { ok: false, reason: 'Invalid or expired reset token' }
+  }
+  const hash = await bcrypt.hash(pw, 10)
+  db.prepare(`
+    UPDATE users
+    SET password_hash = ?, reset_token_hash = NULL, reset_expires_at = NULL
+    WHERE id = ?
+  `).run(hash, row.id)
+  revokeUserTokens(row.id)
+  return { ok: true, userId: row.id }
 }
 
 export async function authenticateUser({ identifier, password, expectedRole = null }) {
@@ -287,23 +382,38 @@ export function getUserById(id) {
   const db = getDb()
   const row = db.prepare(`
     SELECT id, username, email, role, status,
+           COALESCE(email_verified, 0) as email_verified,
+           strftime('%Y-%m-%dT%H:%M:%SZ', email_verified_at) as email_verified_at,
            strftime('%Y-%m-%dT%H:%M:%SZ', ai_privacy_accepted_at) as ai_privacy_accepted_at,
+           COALESCE(ai_privacy_provider, '') as ai_privacy_provider,
+           COALESCE(ai_privacy_version, '') as ai_privacy_version,
            strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as created_at,
            strftime('%Y-%m-%dT%H:%M:%SZ', last_login) as last_login
     FROM users WHERE id = ?
   `).get(id)
-  return row ? sanitizeUser(row) : null
+  if (!row) return null
+  const clean = sanitizeUser(row)
+  clean.emailVerified = Boolean(row.email_verified)
+  return clean
 }
 
-export function acceptUserAiPrivacy(userId) {
+export function acceptUserAiPrivacy(userId, providerName = '', noticeVersion = '') {
   const db = getDb()
   db.prepare(`
     UPDATE users
-    SET ai_privacy_accepted_at = COALESCE(ai_privacy_accepted_at, CURRENT_TIMESTAMP)
+    SET ai_privacy_accepted_at = CURRENT_TIMESTAMP,
+        ai_privacy_provider = ?,
+        ai_privacy_version = ?
     WHERE id = ?
-  `).run(userId)
+  `).run(String(providerName || ''), String(noticeVersion || ''), userId)
   const row = db.prepare("SELECT strftime('%Y-%m-%dT%H:%M:%SZ', ai_privacy_accepted_at) as ts FROM users WHERE id = ?").get(userId)
   return row?.ts || new Date().toISOString()
+}
+
+export function hasValidAiPrivacyConsent(user, currentProvider, currentVersion) {
+  if (!user?.ai_privacy_accepted_at) return false
+  return user.ai_privacy_provider === String(currentProvider || '') &&
+    user.ai_privacy_version === String(currentVersion || '')
 }
 
 export function countActiveAdmins() {
@@ -355,6 +465,42 @@ export function deleteUserById(userId) {
   })
   const res = tx()
   return res.changes > 0
+}
+
+/**
+ * Self-service account deletion:
+ * - Removes AI logs, AI usage rows, personal notes, drafts, group memberships & room participation.
+ * - Deletes exam/assignment submissions & proctor events in rooms where keep_records = 0;
+ *   anonymizes them (user_id = NULL, username = 'Deleted Student') where teacher marked keep_records = 1.
+ */
+export function deleteOwnAccount(userId) {
+  const db = getDb()
+  const existing = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(userId)
+  if (!existing) return { deleted: false, reason: 'User not found' }
+  if (existing.role === 'admin') {
+    return { deleted: false, reason: 'Admin accounts cannot be self-deleted' }
+  }
+  revokeUserTokens(userId)
+  db.transaction(() => {
+    db.prepare('DELETE FROM ai_question_logs WHERE user_id = ?').run(userId)
+    db.prepare('DELETE FROM ai_usage WHERE user_id = ?').run(userId)
+    db.prepare("DELETE FROM room_notes WHERE owner_user_id = ? OR (scope = 'personal' AND lower(owner_username) = lower(?))").run(userId, existing.username)
+    db.prepare('DELETE FROM exam_drafts WHERE user_id = ?').run(userId)
+    db.prepare('DELETE FROM study_group_members WHERE user_id = ? OR (user_id IS NULL AND lower(username) = lower(?))').run(userId, existing.username)
+    db.prepare('DELETE FROM room_participants WHERE user_id = ?').run(userId)
+
+    db.prepare('DELETE FROM exam_submissions WHERE user_id = ? AND room_id IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 0)').run(userId)
+    db.prepare("UPDATE exam_submissions SET user_id = NULL, username = 'Deleted Student' WHERE user_id = ? AND room_id IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 1)").run(userId)
+
+    db.prepare('DELETE FROM assignment_submissions WHERE user_id = ? AND room_id IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 0)').run(userId)
+    db.prepare("UPDATE assignment_submissions SET user_id = NULL, username = 'Deleted Student' WHERE user_id = ? AND room_id IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 1)").run(userId)
+
+    db.prepare('DELETE FROM exam_proctor_events WHERE user_id = ? AND room_id IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 0)').run(userId)
+    db.prepare("UPDATE exam_proctor_events SET user_id = NULL, username = 'Deleted Student' WHERE user_id = ? AND room_id IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 1)").run(userId)
+
+    db.prepare('DELETE FROM users WHERE id = ?').run(userId)
+  })()
+  return { deleted: true }
 }
 
 function sanitizeUser(u) {

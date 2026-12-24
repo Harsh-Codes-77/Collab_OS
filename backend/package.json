@@ -25,6 +25,7 @@
     "jsonwebtoken": "^9.0.3",
     "mammoth": "^1.13.1",
     "multer": "^2.5.0",
+    "nodemailer": "11.1.0",
     "proxy-addr": "2.0.8",
     "socket.io": "^4.8.3",
     "uuid": "^14.0.1",

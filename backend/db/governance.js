@@ -292,3 +292,48 @@ export function getStudentDashboardOverview(userId) {
 
   return { rooms, examMarks, assignmentMarks, availableAssignments }
 }
+
+export function exportStudentData(userId) {
+  const db = getDb()
+  const profile = db.prepare(`
+    SELECT id, username, email, role, status,
+           COALESCE(email_verified, 0) as emailVerified,
+           strftime('%Y-%m-%dT%H:%M:%SZ', email_verified_at) as emailVerifiedAt,
+           strftime('%Y-%m-%dT%H:%M:%SZ', ai_privacy_accepted_at) as aiPrivacyAcceptedAt,
+           ai_privacy_provider as aiPrivacyProvider,
+           ai_privacy_version as aiPrivacyVersion,
+           strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as createdAt,
+           strftime('%Y-%m-%dT%H:%M:%SZ', last_login) as lastLogin
+    FROM users WHERE id = ?
+  `).get(userId)
+
+  const overview = getStudentDashboardOverview(userId)
+  const aiQuestions = db.prepare(`
+    SELECT id, room_id as roomId, mode, question, answer_preview as answerPreview,
+           not_covered as notCovered, tokens_in as tokensIn, tokens_out as tokensOut,
+           strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as createdAt
+    FROM ai_question_logs
+    WHERE user_id = ?
+    ORDER BY created_at DESC
+  `).all(userId)
+
+  const groups = db.prepare(`
+    SELECT g.id, g.name, g.room_id as roomId, m.role,
+           strftime('%Y-%m-%dT%H:%M:%SZ', m.joined_at) as joinedAt
+    FROM study_group_members m
+    JOIN study_groups g ON g.id = m.group_id
+    WHERE m.user_id = ?
+  `).all(userId)
+
+  return {
+    exportedAt: new Date().toISOString(),
+    profile: profile ? { ...profile, emailVerified: Boolean(profile.emailVerified) } : null,
+    sessions: overview.rooms,
+    aiQuestions,
+    grades: {
+      examMarks: overview.examMarks,
+      assignmentMarks: overview.assignmentMarks,
+    },
+    groups,
+  }
+}

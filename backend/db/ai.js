@@ -367,16 +367,53 @@ export function deleteTeacherAiHistory({ ownerUserId, isAdmin = false, roomId = 
 }
 
 /**
- * Automatic 90-day retention purge for AI question logs and usage records.
+ * Delete stored AI question history for a specific user (self-service).
+ * Preserves anonymized/24h rate counters while wiping question logs and old usage rows.
+ */
+export function deleteStudentAiHistory(userId) {
+  if (!userId) return { deletedQuestions: 0, deletedUsage: 0 }
+  const db = getDb()
+  return db.transaction(() => {
+    const qInfo = db.prepare('DELETE FROM ai_question_logs WHERE user_id = ?').run(userId)
+    const uInfo = db.prepare("DELETE FROM ai_usage WHERE user_id = ? AND created_at < datetime('now', '-24 hours')").run(userId)
+    return {
+      deletedQuestions: qInfo.changes || 0,
+      deletedUsage: uInfo.changes || 0,
+    }
+  })()
+}
+
+/**
+ * Automatic 90-day retention purge: folds old ai_usage rows into ai_usage_daily
+ * totals, then deletes expired rows from ai_question_logs and ai_usage.
  */
 export function purgeOldAiHistory(days = 90) {
   const db = getDb()
   const safeDays = Math.max(1, Math.floor(Number(days) || 90))
   const modifier = `-${safeDays} days`
-  const qInfo = db.prepare('DELETE FROM ai_question_logs WHERE created_at < datetime(\'now\', ?)').run(modifier)
-  const uInfo = db.prepare('DELETE FROM ai_usage WHERE created_at < datetime(\'now\', ?)').run(modifier)
-  return {
-    deletedQuestions: qInfo.changes || 0,
-    deletedUsage: uInfo.changes || 0,
-  }
+  return db.transaction(() => {
+    db.prepare(`
+      INSERT INTO ai_usage_daily (day, room_id, total_requests, tokens_in, tokens_out)
+      SELECT strftime('%Y-%m-%d', created_at) as day,
+             COALESCE(room_id, '') as room_id,
+             COUNT(*) as total_requests,
+             COALESCE(SUM(tokens_in), 0) as tokens_in,
+             COALESCE(SUM(tokens_out), 0) as tokens_out
+      FROM ai_usage
+      WHERE created_at < datetime('now', ?)
+      GROUP BY day, COALESCE(room_id, '')
+      ON CONFLICT(day, room_id) DO UPDATE SET
+        total_requests = ai_usage_daily.total_requests + excluded.total_requests,
+        tokens_in = ai_usage_daily.tokens_in + excluded.tokens_in,
+        tokens_out = ai_usage_daily.tokens_out + excluded.tokens_out
+    `).run(modifier)
+
+    const qInfo = db.prepare("DELETE FROM ai_question_logs WHERE created_at < datetime('now', ?)").run(modifier)
+    const uInfo = db.prepare("DELETE FROM ai_usage WHERE created_at < datetime('now', ?)").run(modifier)
+    return {
+      deletedQuestions: qInfo.changes || 0,
+      deletedUsage: uInfo.changes || 0,
+      cleanedTables: ['ai_question_logs', 'ai_usage'],
+    }
+  })()
 }

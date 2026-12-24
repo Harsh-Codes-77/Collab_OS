@@ -45,23 +45,26 @@ import { extractTextFromFile, extractQuestionsFromText, summarizeNotesText } fro
 import {
   ensureSeedUsers, registerUser, authenticateUser, verifyAuthToken,
   signGuestToken, verifyGuestToken, revokeToken, revokeUserTokens, isRegisteredUsername,
-  getUserById, acceptUserAiPrivacy, listAllUsers, updateUserAdmin, deleteUserById, validateProductionConfig,
+  getUserById, acceptUserAiPrivacy, hasValidAiPrivacyConsent,
+  issueEmailVerificationToken, verifyEmailByToken, createPasswordResetToken, resetPasswordWithToken,
+  deleteOwnAccount, listAllUsers, updateUserAdmin, deleteUserById, validateProductionConfig,
   countActiveAdmins
 } from './db/users.js'
 import { safeOn } from './socketValidation.js'
 import {
   createGradeChangeRequest, overrideGradeAsAdmin, resolveGradeChangeRequest,
-  getAdminDashboardOverview, getTeacherDashboardOverview, getStudentDashboardOverview
+  getAdminDashboardOverview, getTeacherDashboardOverview, getStudentDashboardOverview, exportStudentData
 } from './db/governance.js'
 import {
   createStudyGroup, joinStudyGroupByCode, listUserStudyGroups, getStudyGroupById,
   getStudyGroupByRoomId, addGroupProblem, updateGroupProblem, deleteGroupProblem, isGroupMember
 } from './db/groups.js'
-import { askModel, isAiConfigured, getPublicProviderName } from './ai/llm.js'
+import { askModel, isAiConfigured, getPublicProviderName, getAiNoticeVersion } from './ai/llm.js'
 import { checkEmbeddingStartup, getEmbeddingStatus } from './ai/embed.js'
+import { isMailerConfigured, sendMail } from './mailer.js'
 import {
   checkAiLimits, recordAiUsage, reserveAiUsage, finalizeAiUsage,
-  recordAiQuestionLog, getTeacherAiQuestionDetail, deleteTeacherAiHistory, purgeOldAiHistory
+  recordAiQuestionLog, getTeacherAiQuestionDetail, deleteTeacherAiHistory, deleteStudentAiHistory, purgeOldAiHistory
 } from './db/ai.js'
 import {
   ingestKbItem, deleteKbBySource, deleteKbItem, listKbItems,
@@ -155,7 +158,7 @@ function clearAuthCookies(res) {
 app.use('/api', (req, res, next) => {
   if (!['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) return next()
   const pathNoQuery = req.originalUrl.split('?')[0]
-  if (['/api/auth/login', '/api/auth/register', '/api/auth/guest'].includes(pathNoQuery)) {
+  if (['/api/auth/login', '/api/auth/register', '/api/auth/guest', '/api/auth/forgot', '/api/auth/reset', '/api/auth/verify-email'].includes(pathNoQuery)) {
     return next()
   }
   if (req.cookies?.collabos_auth) {
@@ -229,6 +232,20 @@ const groupsJoinLimiter = createJsonLimiter({
   message: 'Too many squad join attempts.',
 })
 
+const forgotIpLimiter = createJsonLimiter({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+  keyGenerator: clientIpKey,
+  message: 'Too many password reset requests from this IP.',
+})
+
+const forgotEmailLimiter = createJsonLimiter({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+  keyGenerator: (req) => `${clientIpKey(req)}:${String(req.body?.email || '').trim().toLowerCase()}`,
+  message: 'Too many password reset requests for this email.',
+})
+
 const rawApiRateMax = process.env.RATE_LIMIT_API_MAX !== undefined && process.env.RATE_LIMIT_API_MAX !== ''
   ? Number(process.env.RATE_LIMIT_API_MAX)
   : 600
@@ -246,7 +263,7 @@ const apiLimiter = createJsonLimiter({
   },
   skip: (req) => {
     const p = req.originalUrl.split('?')[0]
-    return ['/api/auth/login', '/api/auth/register', '/api/auth/guest', '/api/groups/join'].includes(p)
+    return ['/api/auth/login', '/api/auth/register', '/api/auth/guest', '/api/auth/forgot', '/api/auth/reset', '/api/groups/join'].includes(p)
   },
   message: 'API rate limit exceeded.',
 })
@@ -658,7 +675,7 @@ export function canAccessRoom(identity, roomId, action, ctx = {}) {
   const memberState = getRoomMemberState(roomId, identity.userId)
   const passwordPassed = !dbRoom.password_hash || isOwner || memberState.isPasswordAuthorized
 
-  if (['yjs:connect', 'yjs:write', 'checkpoint:list', 'checkpoint:preview', 'checkpoint:save', 'checkpoint:restore', 'room:fork', 'document:extract', 'notes:upload', 'notes:list', 'notes:save', 'notes:delete', 'exam:import', 'exam:export', 'execute', 'chat:send', 'chat:read', 'host:manage', 'room:set-mode', 'room:set-embed', 'room:set-require-login', 'room:delete', 'exam:manage', 'exam:lifecycle', 'exam:manual-grade', 'assignments:manage', 'interview:manage', 'ai:status', 'ai:ask', 'ai:set-policy', 'kb:manage', 'kb:voice'].includes(action)) {
+  if (['yjs:connect', 'yjs:write', 'checkpoint:list', 'checkpoint:preview', 'checkpoint:save', 'checkpoint:restore', 'room:fork', 'document:extract', 'notes:upload', 'notes:list', 'notes:save', 'notes:delete', 'exam:import', 'exam:export', 'execute', 'chat:send', 'chat:read', 'host:manage', 'room:set-mode', 'room:set-embed', 'room:set-require-login', 'room:set-keep-records', 'room:delete', 'exam:manage', 'exam:lifecycle', 'exam:manual-grade', 'assignments:manage', 'interview:manage', 'ai:status', 'ai:ask', 'ai:set-policy', 'kb:manage', 'kb:voice'].includes(action)) {
     if (!passwordPassed) {
       return { ok: false, status: 403, reason: 'Room password required' }
     }
@@ -729,6 +746,7 @@ export function canAccessRoom(identity, roomId, action, ctx = {}) {
     case 'room:set-mode':
     case 'room:set-embed':
     case 'room:set-require-login':
+    case 'room:set-keep-records':
     case 'room:delete':
     case 'exam:manage':
     case 'exam:lifecycle':
@@ -1532,6 +1550,7 @@ io.on('connection', (socket) => {
       mode: room.mode || 'pairing',
       publicEmbedEnabled: !!room.public_embed,
       requireLogin: !!room.require_login,
+      keepRecords: !!room.keep_records,
       aiEnabled: ['exam', 'interview'].includes(room.mode) ? false : room.ai_enabled !== 0,
       aiHintsOnly: !!room.ai_hints_only,
       aiLearnEnabled: ['exam', 'interview'].includes(room.mode) ? false : room.ai_learn_enabled !== 0,
@@ -1772,6 +1791,15 @@ io.on('connection', (socket) => {
       }
     }
     io.to(roomId).emit('room:require-login-changed', { enabled: nextEnabled })
+  })
+
+  safeOn(socket, 'host:set-keep-records', ({ keepRecords }) => {
+    const roomId = socket.data.roomId
+    const access = canAccessRoom(getIdentityFromSocket(socket), roomId, 'room:set-keep-records')
+    if (!access.ok) return
+    const nextKeep = !!keepRecords
+    updateRoom(roomId, { keep_records: nextKeep })
+    io.to(roomId).emit('room:keep-records-changed', { keepRecords: nextKeep })
   })
 
   safeOn(socket, 'host:delete-room', () => {
@@ -2823,11 +2851,14 @@ io.on('connection', (socket) => {
       return
     }
     const dbUser = identity.userId ? getUserById(identity.userId) : null
-    if (!dbUser || !dbUser.ai_privacy_accepted_at) {
+    const currentProvider = getPublicProviderName()
+    const noticeVersion = getAiNoticeVersion()
+    if (!dbUser || !hasValidAiPrivacyConsent(dbUser, currentProvider, noticeVersion)) {
       socket.emit('ai:error', {
         code: 'PRIVACY_CONSENT_REQUIRED',
-        message: 'Please accept the AI privacy notice before asking questions.',
-        providerName: getPublicProviderName(),
+        message: 'Please accept the current AI privacy notice before asking questions.',
+        providerName: currentProvider,
+        noticeVersion,
       })
       return
     }
@@ -3394,6 +3425,7 @@ app.get('/api/ai/privacy-info', (req, res) => {
   res.json({
     enabled: isAiConfigured(),
     providerName: getPublicProviderName(),
+    noticeVersion: getAiNoticeVersion(),
     retentionDays: 90,
     dataSent: [
       'Your question text submitted in the AI Help panel',
@@ -3408,12 +3440,15 @@ app.get('/api/ai/privacy-info', (req, res) => {
 
 app.post('/api/ai/privacy-accept', requireAuth, aiStatusLimiter, (req, res) => {
   if (!req.user?.id) return res.status(401).json({ error: 'Authentication required' })
-  const acceptedAt = acceptUserAiPrivacy(req.user.id)
+  const providerName = getPublicProviderName()
+  const noticeVersion = getAiNoticeVersion()
+  const acceptedAt = acceptUserAiPrivacy(req.user.id, providerName, noticeVersion)
   if (!acceptedAt) return res.status(404).json({ error: 'User not found' })
   res.json({
     ok: true,
     acceptedAt,
-    providerName: getPublicProviderName(),
+    providerName,
+    noticeVersion,
   })
 })
 
@@ -3424,8 +3459,9 @@ app.get('/api/ai/status', requireAuth, aiStatusLimiter, (req, res) => {
   }
   const hasKey = isAiConfigured()
   const providerName = getPublicProviderName()
+  const noticeVersion = getAiNoticeVersion()
   const dbUser = req.user?.id ? getUserById(req.user.id) : null
-  const privacyAccepted = Boolean(dbUser?.ai_privacy_accepted_at)
+  const privacyAccepted = hasValidAiPrivacyConsent(dbUser, providerName, noticeVersion)
   const emb = getEmbeddingStatus()
   const { roomId } = parsed.data
   if (!roomId) {
@@ -3433,6 +3469,7 @@ app.get('/api/ai/status', requireAuth, aiStatusLimiter, (req, res) => {
       enabled: hasKey,
       configured: hasKey,
       providerName,
+      noticeVersion,
       privacyAccepted,
       aiEmbeddingsReady: !!emb.ready,
     })
@@ -3450,8 +3487,9 @@ app.get('/api/ai/status', requireAuth, aiStatusLimiter, (req, res) => {
     enabled: hasKey && roomEnabled,
     configured: hasKey,
     providerName,
+    noticeVersion,
     privacyAccepted,
-    privacyAcceptedAt: dbUser?.ai_privacy_accepted_at || null,
+    privacyAcceptedAt: privacyAccepted ? (dbUser?.ai_privacy_accepted_at || null) : null,
     aiEmbeddingsReady: !!emb.ready,
     roomAiEnabled: roomEnabled,
     hintsOnly: !!dbRoom?.ai_hints_only,
@@ -4008,16 +4046,140 @@ app.post('/api/auth/guest', guestCreateLimiter, (req, res) => {
   }
 })
 
+function getAppBaseUrl(req) {
+  const configured = (process.env.APP_BASE_URL || '').trim().replace(/\/+$/, '')
+  if (configured) return configured
+  const origin = req?.headers?.origin
+  if (origin && isOriginAllowed(origin)) return origin.replace(/\/+$/, '')
+  return (ALLOWED_ORIGINS[0] || 'http://localhost:5173').replace(/\/+$/, '')
+}
+
 app.post('/api/auth/register', registerLimiter, async (req, res) => {
   try {
     const { username, email, password, role } = req.body || {}
     const result = await registerUser({ username, email, password, role })
+    if (isMailerConfigured() && result.verifyToken && result.user?.email) {
+      const verifyUrl = `${getAppBaseUrl(req)}/verify-email?token=${encodeURIComponent(result.verifyToken)}`
+      sendMail({
+        to: result.user.email,
+        subject: 'Verify your CollabOS email address',
+        text: `Hi ${result.user.username},\n\nVerify your email address by opening:\n${verifyUrl}\n\nThis link expires in 24 hours.`,
+      }).catch((err) => console.error('Verification email send failed:', err?.message || err))
+    }
     if (result.token && !result.pendingApproval) {
       const csrfToken = crypto.randomBytes(24).toString('hex')
       setAuthCookies(res, result.token, csrfToken)
       return res.status(201).json({ user: result.user, pendingApproval: false, csrfToken })
     }
     res.status(201).json({ user: result.user, pendingApproval: true })
+  } catch (err) {
+    res.status(400).json({ error: err.message })
+  }
+})
+
+app.post('/api/auth/verify-email', async (req, res) => {
+  const token = String(req.body?.token || req.query?.token || '').trim()
+  const result = verifyEmailByToken(token)
+  if (!result.verified) {
+    return res.status(400).json({ error: 'Invalid or expired verification token' })
+  }
+  res.json({ ok: true, message: 'Email verified successfully', user: result.user })
+})
+
+app.get('/api/auth/verify-email', (req, res) => {
+  const token = String(req.query?.token || '').trim()
+  const result = verifyEmailByToken(token)
+  if (!result.verified) {
+    return res.status(400).json({ error: 'Invalid or expired verification token' })
+  }
+  res.json({ ok: true, message: 'Email verified successfully', user: result.user })
+})
+
+app.post('/api/auth/resend-verification', requireAuth, forgotIpLimiter, async (req, res) => {
+  if (!isMailerConfigured()) {
+    return res.status(503).json({ error: 'Email delivery is not configured on this server.' })
+  }
+  const issued = issueEmailVerificationToken(req.user.id)
+  if (!issued) return res.status(404).json({ error: 'User not found' })
+  if (issued.alreadyVerified) return res.json({ ok: true, alreadyVerified: true })
+  const verifyUrl = `${getAppBaseUrl(req)}/verify-email?token=${encodeURIComponent(issued.verifyToken)}`
+  try {
+    await sendMail({
+      to: issued.email,
+      subject: 'Verify your CollabOS email address',
+      text: `Hi ${issued.username},\n\nVerify your email address by opening:\n${verifyUrl}\n\nThis link expires in 24 hours.`,
+    })
+    res.json({ ok: true })
+  } catch (err) {
+    console.error('Resend verification failed:', err?.message || err)
+    res.status(502).json({ error: 'Unable to send verification email right now.' })
+  }
+})
+
+app.get('/api/auth/reset-status', (req, res) => {
+  res.json({ mailConfigured: isMailerConfigured() })
+})
+
+const forgotSchema = z.object({
+  email: z.string().trim().email().max(254),
+})
+
+app.post('/api/auth/forgot', forgotIpLimiter, forgotEmailLimiter, async (req, res) => {
+  if (!isMailerConfigured()) {
+    return res.status(503).json({
+      error: 'Ask your teacher or admin to reset your password',
+      mailConfigured: false,
+    })
+  }
+  const parsed = forgotSchema.safeParse(req.body || {})
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Valid email is required' })
+  }
+  const genericResponse = {
+    ok: true,
+    message: 'If a verified account matches that email, a password reset link has been sent.',
+  }
+  const issued = createPasswordResetToken(parsed.data.email)
+  if (!issued) {
+    return res.json(genericResponse)
+  }
+  const resetUrl = `${getAppBaseUrl(req)}/reset-password?token=${encodeURIComponent(issued.resetToken)}`
+  try {
+    await sendMail({
+      to: issued.user.email,
+      subject: 'Reset your CollabOS password',
+      text: `Hi ${issued.user.username},\n\nOpen this one-time link within 30 minutes to reset your password:\n${resetUrl}\n\nIf you did not request this, ignore this email.`,
+    })
+  } catch (err) {
+    console.error('Password reset email send failed:', err?.message || err)
+  }
+  res.json(genericResponse)
+})
+
+const resetSchema = z.object({
+  token: z.string().trim().min(1).max(256),
+  password: z.string().min(6).max(128),
+})
+
+app.post('/api/auth/reset', forgotIpLimiter, async (req, res) => {
+  if (!isMailerConfigured()) {
+    return res.status(503).json({
+      error: 'Ask your teacher or admin to reset your password',
+      mailConfigured: false,
+    })
+  }
+  const parsed = resetSchema.safeParse(req.body || {})
+  if (!parsed.success) {
+    return res.status(400).json({ error: 'Valid reset token and password (6-128 characters) are required' })
+  }
+  try {
+    const result = await resetPasswordWithToken(parsed.data.token, parsed.data.password)
+    if (!result.ok) {
+      return res.status(400).json({ error: result.reason || 'Invalid or expired reset link' })
+    }
+    disconnectUserSockets(result.userId, 'Your password was reset. Please sign in again.')
+    clearAuthCookies(res)
+    res.json({ ok: true, message: 'Password updated. Please sign in with your new password.' })
   } catch (err) {
     res.status(400).json({ error: err.message })
   }
@@ -4069,6 +4231,38 @@ app.get('/api/student/overview', requireAuth, (req, res) => {
     const data = getStudentDashboardOverview(req.user.id)
     const groups = listUserStudyGroups(req.user.id)
     res.json({ ...data, groups })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+app.get('/api/student/export-data', requireAuth, (req, res) => {
+  try {
+    const payload = exportStudentData(req.user.id)
+    res.json(payload)
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+app.delete('/api/student/ai-history', requireAuth, (req, res) => {
+  try {
+    const result = deleteStudentAiHistory(req.user.id)
+    res.json({ ok: true, ...result })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+app.delete('/api/account', requireAuth, (req, res) => {
+  try {
+    const del = deleteOwnAccount(req.user.id)
+    if (!del.deleted) {
+      return res.status(400).json({ error: del.reason || 'Unable to delete account' })
+    }
+    disconnectUserSockets(req.user.id, 'Your account has been deleted.')
+    clearAuthCookies(res)
+    res.json({ ok: true, deleted: true })
   } catch (err) {
     res.status(500).json({ error: err.message })
   }

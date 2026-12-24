@@ -8,6 +8,7 @@ export default function PrivacyPage() {
   const [info, setInfo] = useState({
     enabled: false,
     providerName: 'the configured AI provider',
+    noticeVersion: '2026-12',
     retentionDays: 90,
     dataSent: [
       'Your question text submitted in the AI Help panel',
@@ -39,13 +40,13 @@ export default function PrivacyPage() {
       <div className="max-w-4xl mx-auto px-5 md:px-8 pt-10 pb-20 space-y-10">
         <header className="space-y-4">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium" style={{ background: 'var(--color-accent-muted)', color: 'var(--color-accent)', border: '1px solid var(--color-accent-border)' }}>
-            <ShieldCheck size={13} /> Privacy &amp; AI Data Notice
+            <ShieldCheck size={13} /> Privacy &amp; AI Data Notice · Version {info.noticeVersion || '2026-12'}
           </div>
           <h1 className="text-3xl sm:text-4xl font-bold tracking-tight" style={{ fontFamily: 'var(--font-display)', color: 'var(--color-text-6)' }}>
             How CollabOS handles your questions and Class Memory data
           </h1>
           <p className="text-sm sm:text-base leading-relaxed" style={{ color: 'var(--color-text-4)' }}>
-            Before using AI Help inside a classroom session, every user reviews and accepts this notice. AI features are strictly off in Exam and Interview rooms, and hosts can disable AI for any class at any time.
+            Before using AI Help inside a classroom session, every signed-in user accepts the active provider and notice version. Consent is required again whenever the provider or notice version changes. AI features are blocked in Exam and Interview rooms, and hosts can disable AI for any room at any time.
           </p>
         </header>
 
@@ -84,18 +85,21 @@ export default function PrivacyPage() {
               <Clock size={16} /> Retention Schedule
             </div>
             <p className="text-xs leading-relaxed" style={{ color: 'var(--color-text-4)' }}>
-              AI question logs and usage counters are automatically purged after{' '}
-              <strong style={{ color: 'var(--color-text-6)' }}>{info.retentionDays || 90} days</strong>.
-              Teacher Class Memory chunks remain stored inside your room&apos;s SQLite database only until deleted by the host or admin.
+              Individual AI question logs (<code className="font-mono">ai_question_logs</code>) and per-request usage detail rows (<code className="font-mono">ai_usage</code>) are automatically deleted after{' '}
+              <strong style={{ color: 'var(--color-text-6)' }}>{info.retentionDays || 90} days</strong>, while anonymized daily per-room request and token totals remain in <code className="font-mono">ai_usage_daily</code>.
+              Teacher Class Memory chunks stay stored in SQLite until deleted by the host or admin.
             </p>
           </div>
 
           <div className="p-6 rounded-xl space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
             <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--color-text-6)' }}>
-              <Trash2 size={16} /> How to Delete Your Data
+              <Trash2 size={16} /> Download or Delete Your Data
             </div>
             <p className="text-xs leading-relaxed" style={{ color: 'var(--color-text-4)' }}>
-              Teachers can remove individual Class Memory items inside the <strong>Class knowledge</strong> tab and clear classroom AI question history from the <strong>Teacher Dashboard</strong>. Admins can suspend or delete accounts and trigger cleanup from the Admin Panel.
+              Students can use <strong>Download my data</strong> (JSON export), <strong>Delete my AI history</strong>, and <strong>Delete my account</strong> directly in the <strong>Student Dashboard</strong>. Deleting an account removes AI logs, usage rows, personal notes, and group memberships; grades are kept anonymized only for rooms where the teacher enabled <strong>keep records</strong>.
+            </p>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--color-text-3)' }}>
+              Teachers can delete Class Memory items in the <strong>Class knowledge</strong> tab and clear room AI question logs from the <strong>Teacher Dashboard</strong>.
             </p>
           </div>
         </section>
