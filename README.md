@@ -154,17 +154,20 @@ Collab_OS/
 
 ## Prerequisites & Setup
 
-### System Dependencies
+### First-time setup (System & Sandbox Dependencies)
 - **Node.js `20+`** (Docker runtime uses **Node `22-bookworm-slim`**) and **npm**
 - **`poppler-utils` (`pdftotext`)** for PDF document extraction:
   - Debian / Ubuntu: `sudo apt-get install -y poppler-utils`
   - macOS: `brew install poppler`
-- **Docker Engine** (optional locally; required on whichever machine runs code execution):
+- **Docker Engine & Sandbox Images** (optional locally; required on whichever machine runs code execution):
   ```bash
   docker pull node:22-alpine
   docker pull python:3.12-slim
+  cd backend && npm run build:sandbox
   ```
-  > Set `EXEC_IMAGE_CPP` to an available C/C++ toolchain image (with `gcc`/`g++`), or point `RUNNER_URL` to a dedicated sandbox VM running `backend/runner/server.js`. **Never mount `/var/run/docker.sock` inside the CollabOS web container.**
+  - `npm run build:sandbox` builds `collabos-sandbox-cpp:latest` from [sandbox/cpp/Dockerfile](sandbox/cpp/Dockerfile) (Node 22 + GCC/G++ supporting **C++20** with `-std=c++20`).
+  - **Supported execution languages**: `javascript`, `typescript` (types are stripped/transformed at runtime via `--experimental-transform-types`, not statically type-checked), `python`, `c`, and `cpp` (`-std=c++20`). Java, Go, Rust, PHP, and Ruby are not executed.
+  - Or point `RUNNER_URL` to a dedicated sandbox VM running `backend/runner/server.js`. **Never mount `/var/run/docker.sock` inside the CollabOS web container.**
 
 ### Environment Variables
 

@@ -290,8 +290,13 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
           )}
           {!running && !output && (
             <span style={{ color: 'var(--color-text-3)' }}>
-              Run JS, TS, Python, C, or C++ code to see output here.
+              Run JS, TS, Python, C, or C++20 code to see output here.
             </span>
+          )}
+          {language === 'typescript' && (
+            <div className="mb-1.5 text-[11px]" style={{ color: 'var(--color-text-3)' }}>
+              Types are not checked, code is only run.
+            </div>
           )}
           {output && (
             <>
@@ -319,6 +324,11 @@ export default function OutputConsole({ isOpen, onClose, onToggle }) {
               {output.stderr && (
                 <pre style={{ color: 'var(--color-error)', whiteSpace: 'pre-wrap', wordBreak: 'break-word', marginTop: output.stdout ? 4 : 0 }}>
                   {output.stderr}
+                </pre>
+              )}
+              {output.compileFailed && output.warnings && output.warnings !== output.stderr && (
+                <pre style={{ color: '#f0c35a', whiteSpace: 'pre-wrap', wordBreak: 'break-word', marginTop: 4 }}>
+                  {output.warnings}
                 </pre>
               )}
               {output.error && (

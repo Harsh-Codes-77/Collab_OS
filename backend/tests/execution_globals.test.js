@@ -1,11 +1,12 @@
 import { describe, it } from 'node:test'
 import assert from 'node:assert/strict'
-import { executeCode, runTestCases, checkLocalDockerAvailable } from '../execution.js'
+import { executeCode, runTestCases, hasRequiredSandboxRuntime } from '../execution.js'
 
-const HAS_DOCKER = await checkLocalDockerAvailable()
+const NODE_RUNTIME = await hasRequiredSandboxRuntime(['javascript', 'typescript'])
+const ALL_RUNTIMES = await hasRequiredSandboxRuntime(['javascript', 'typescript', 'python', 'c', 'cpp'])
 
-describe('Execution runtime shims (prompt/alert/confirm, prompt-sync, C -lm, C++17)', () => {
-  it('JS: prompt(), alert(), confirm() work with stdin instead of throwing ReferenceError', { skip: !HAS_DOCKER && 'Docker unavailable' }, async () => {
+describe('Execution runtime shims (prompt/alert/confirm, prompt-sync, C -lm, C++20)', () => {
+  it('JS: prompt(), alert(), confirm() work with stdin instead of throwing ReferenceError', { skip: !NODE_RUNTIME.ok && NODE_RUNTIME.reason }, async () => {
     const res = await executeCode({
       language: 'javascript',
       code: [
@@ -20,7 +21,7 @@ describe('Execution runtime shims (prompt/alert/confirm, prompt-sync, C -lm, C++
     assert.equal(res.stdout.trim(), '20\nfalse')
   })
 
-  it('JS: prompt() with default fallback and require("prompt-sync")() work when stdin is empty', { skip: !HAS_DOCKER && 'Docker unavailable' }, async () => {
+  it('JS: prompt() with default fallback and require("prompt-sync")() work when stdin is empty', { skip: !NODE_RUNTIME.ok && NODE_RUNTIME.reason }, async () => {
     const res = await executeCode({
       language: 'javascript',
       code: [
@@ -35,7 +36,7 @@ describe('Execution runtime shims (prompt/alert/confirm, prompt-sync, C -lm, C++
     assert.equal(res.stdout.trim(), 'Hi Harsh\ntrue')
   })
 
-  it('TS & runTestCases: TypeScript and test runner support prompt() and alert()', { skip: !HAS_DOCKER && 'Docker unavailable' }, async () => {
+  it('TS & runTestCases: TypeScript and test runner support prompt() and alert()', { skip: !NODE_RUNTIME.ok && NODE_RUNTIME.reason }, async () => {
     const tsRes = await executeCode({
       language: 'typescript',
       code: "const n: number = Number(prompt('Enter n:')); alert(n * 2);",
@@ -56,7 +57,7 @@ describe('Execution runtime shims (prompt/alert/confirm, prompt-sync, C -lm, C++
     assert.equal(tcRes.passed, 2)
   })
 
-  it('C & C++17 & Python: compile/execute cleanly in /work (exec tmpfs) with -lm and -std=c++17', { skip: !HAS_DOCKER && 'Docker unavailable' }, async () => {
+  it('C & C++20 & Python: compile/execute cleanly in /work (exec tmpfs) with -lm and -std=c++20', { skip: !ALL_RUNTIMES.ok && ALL_RUNTIMES.reason }, async () => {
     const cRes = await executeCode({
       language: 'c',
       code: '#include <stdio.h>\n#include <math.h>\nint main() { double x = 16.0; printf("%.0f\\n", sqrt(x)); return 0; }',

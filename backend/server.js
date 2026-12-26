@@ -40,7 +40,7 @@ import {
   listAssignments, upsertAssignment, deleteAssignment,
   submitAssignment, gradeAssignmentSubmission, reopenAssignmentSubmission
 } from './db/assignments.js'
-import { executeCode, runTestCases, checkExecutionAvailability } from './execution.js'
+import { executeCode, runTestCases, checkExecutionAvailability, checkSandboxStartup, getSandboxImagesStatus } from './execution.js'
 import { extractTextFromFile, extractQuestionsFromText, summarizeNotesText } from './extractor.js'
 import {
   ensureSeedUsers, registerUser, authenticateUser, signAuthToken, verifyAuthToken,
@@ -3506,11 +3506,13 @@ app.get('/', (req, res) => {
 
 app.get(['/health', '/api/health'], (req, res) => {
   const emb = getEmbeddingStatus()
+  const sandboxImages = getSandboxImagesStatus()
   res.status(200).json({
     message: 'OK',
     success: true,
     aiEmbeddingsReady: !!emb.ready,
     embeddingModel: emb.model,
+    sandboxImages,
   })
 })
 
@@ -4935,6 +4937,7 @@ httpServer.on('error', (err) => {
 // ── Start ──
 try { purgeOldAiHistory(90) } catch {}
 try { cleanupStaleAiReservations(2) } catch {}
+await checkSandboxStartup()
 const embStatus = await checkEmbeddingStartup({ isAiConfigured: isAiConfigured() })
 if (embStatus.ready) {
   try {

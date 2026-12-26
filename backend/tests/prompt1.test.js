@@ -8,8 +8,14 @@ const TEST_JWT_SECRET = 'super-secret-test-jwt-key-32-chars-minimum!'
 const TEST_ADMIN_PASS = 'AuditAdminPass!2026'
 
 function hasDockerDaemon() {
+  if (process.env.COLLABOS_SKIP_DOCKER_TESTS === '1' || process.env.DOCKER_UNAVAILABLE === '1') {
+    return false
+  }
   const res = spawnSync(process.env.DOCKER_BIN || 'docker', ['info'], { stdio: 'ignore', timeout: 3000 })
-  return res.status === 0
+  if (res.status !== 0) return false
+  const nodeImg = process.env.EXEC_IMAGE_NODE || 'node:22-alpine'
+  const imgRes = spawnSync(process.env.DOCKER_BIN || 'docker', ['image', 'inspect', nodeImg], { stdio: 'ignore', timeout: 3000 })
+  return imgRes.status === 0
 }
 
 async function createPairingRoom(baseUrl, name, username) {
