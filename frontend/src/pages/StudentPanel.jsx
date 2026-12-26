@@ -2,14 +2,12 @@ import { useEffect, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../components/Toast'
-import { parseRoomInput } from '../utils/helpers'
+import { parseRoomInput, BACKEND_URL } from '../utils/helpers'
 import {
   BookOpen, LogOut, Users, ClipboardList, Award, ArrowRight,
   Code2, Calendar, Clock, Sparkles, Download, Trash2, ShieldCheck
 } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
-
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 export default function StudentPanel() {
   const navigate = useNavigate()
@@ -39,7 +37,14 @@ export default function StudentPanel() {
       .finally(() => setFetching(false))
   }, [user, loading, navigate, authFetch, addToast])
 
-  if (loading || !user) return null
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-xs" style={{ background: 'var(--color-bg)', color: 'var(--color-text-3)', fontFamily: 'var(--font-ui)' }}>
+        Verifying session...
+      </div>
+    )
+  }
+  if (!user) return null
 
   if (user.role !== 'student') {
     return (

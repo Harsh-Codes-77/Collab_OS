@@ -188,3 +188,6 @@ export function parseRoomInput(raw) {
   const valid = /^[a-zA-Z0-9_-]+$/.test(str) && str.length <= 100
   return { roomId: str, valid }
 }
+
+export const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || '').trim()
+  || (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5000')

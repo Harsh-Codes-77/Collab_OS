@@ -5,8 +5,7 @@ import {
   ClipboardList, X, Plus, Trash2, Upload, Send, CheckCircle2,
   Code2, Eye, Award, Loader2, Calendar
 } from 'lucide-react'
-
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
+import { BACKEND_URL } from '../utils/helpers'
 
 export default function AssignmentsPanel({ isOpen, onClose }) {
   const {

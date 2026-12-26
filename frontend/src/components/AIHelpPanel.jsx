@@ -2,9 +2,8 @@ import { useState, useRef, useEffect, useCallback } from 'react'
 import { Link } from 'react-router-dom'
 import { useRoom } from '../context/RoomContext'
 import { useAuth } from '../context/AuthContext'
+import { BACKEND_URL } from '../utils/helpers'
 import { Sparkles, Send, Square, Copy, Check, AlertCircle, ShieldCheck, X, BookOpen, Trash2, Code2, Mic } from 'lucide-react'
-
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 function CodeBlock({ code, language }) {
   const [copied, setCopied] = useState(false)

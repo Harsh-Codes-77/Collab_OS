@@ -1,9 +1,8 @@
 import { useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
+import { BACKEND_URL } from '../utils/helpers'
 import { GraduationCap, BookOpen, Users, ShieldCheck, Code2, ArrowLeft, ArrowRight } from 'lucide-react'
-
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 const PORTALS = [
   {

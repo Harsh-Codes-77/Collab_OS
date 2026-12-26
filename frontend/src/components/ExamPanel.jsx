@@ -7,8 +7,7 @@ import {
   Sparkles, Send, EyeOff, Upload, Download, Eye, Lock
 } from 'lucide-react'
 import DocumentImportModal from './DocumentImportModal'
-
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
+import { BACKEND_URL } from '../utils/helpers'
 
 const SAMPLE_TEMPLATES = [
   {

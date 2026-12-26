@@ -2,11 +2,9 @@ import { createContext, useContext, useReducer, useMemo, useCallback, useEffect,
 import * as Y from 'yjs'
 import { SocketIOProvider } from 'y-socket.io'
 import { io as socketIOClient } from 'socket.io-client'
-import { generateId, detectLanguage, getUserColor, getSessionToken, authHeaders } from '../utils/helpers'
+import { generateId, detectLanguage, getUserColor, getSessionToken, authHeaders, BACKEND_URL } from '../utils/helpers'
 
 const RoomContext = createContext(null)
-
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 export const ROOM_MODES = {
   pairing: {

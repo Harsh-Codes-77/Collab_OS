@@ -109,7 +109,14 @@ export default function FriendsPanel() {
     }
   }
 
-  if (loading || !user) return null
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-xs" style={{ background: 'var(--color-bg)', color: 'var(--color-text-3)', fontFamily: 'var(--font-ui)' }}>
+        Verifying session...
+      </div>
+    )
+  }
+  if (!user) return null
 
   const activeGroup = groups.find(g => g.id === selectedGroupId) || groups[0] || null
 

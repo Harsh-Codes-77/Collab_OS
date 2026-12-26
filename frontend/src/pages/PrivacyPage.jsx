@@ -1,8 +1,7 @@
 import { useState, useEffect } from 'react'
 import { ShieldCheck, Database, Clock, Trash2, Lock } from 'lucide-react'
 import PublicShell from '../components/PublicShell'
-
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
+import { BACKEND_URL } from '../utils/helpers'
 
 export default function PrivacyPage() {
   const [info, setInfo] = useState({

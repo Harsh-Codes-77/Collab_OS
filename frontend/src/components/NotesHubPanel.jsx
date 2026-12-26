@@ -4,8 +4,7 @@ import { useToast } from './Toast'
 import { saveAs } from 'file-saver'
 import { FileText, Plus, Trash2, Download, X, Eye, Edit3, Lock, Users, User, Code, Upload, Sparkles, Loader2 } from 'lucide-react'
 import DocumentImportModal from './DocumentImportModal'
-
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
+import { BACKEND_URL } from '../utils/helpers'
 
 export default function NotesHubPanel({ isOpen, onClose }) {
   const { mainSocket, isHost, userRole, isReadOnly, roomId, userName, sessionToken, files, activeFileId } = useRoom()

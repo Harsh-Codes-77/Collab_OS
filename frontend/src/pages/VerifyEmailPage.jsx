@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { CheckCircle2, AlertCircle, ArrowLeft, MailCheck } from 'lucide-react'
-
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
+import { BACKEND_URL } from '../utils/helpers'
 
 export default function VerifyEmailPage() {
   const [searchParams] = useSearchParams()

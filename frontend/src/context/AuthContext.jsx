@@ -1,8 +1,7 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react'
-import { getCsrfToken } from '../utils/helpers'
+import { getCsrfToken, BACKEND_URL } from '../utils/helpers'
 
 const AuthContext = createContext(null)
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(() => {
@@ -18,9 +17,9 @@ export function AuthProvider({ children }) {
 
   const persistUser = useCallback((nextUser, nextCsrf = '') => {
     localStorage.removeItem('collabos-auth-token')
+    localStorage.removeItem('collabos-username')
     if (nextUser) {
       localStorage.setItem('collabos-auth-user', JSON.stringify(nextUser))
-      localStorage.setItem('collabos-username', nextUser.username)
       setUser(nextUser)
     } else {
       localStorage.removeItem('collabos-auth-user')
@@ -31,25 +30,40 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     let cancelled = false
-    fetch(`${BACKEND_URL}/api/auth/me`, {
-      credentials: 'include',
-    })
-      .then(async (res) => {
-        if (!res.ok) throw new Error('Not signed in')
-        return res.json()
-      })
-      .then((data) => {
+    let retryTimer = null
+
+    const verifySession = async (isRetry = false) => {
+      try {
+        const res = await fetch(`${BACKEND_URL}/api/auth/me`, {
+          credentials: 'include',
+          cache: 'no-store',
+        })
+        if (res.status === 401 || res.status === 403) {
+          if (!cancelled) persistUser(null)
+          return
+        }
+        if (!res.ok) {
+          throw new Error(`HTTP ${res.status}`)
+        }
+        const data = await res.json()
         if (!cancelled && data.user) {
           persistUser(data.user, data.csrfToken || getCsrfToken())
         }
-      })
-      .catch(() => {
-        if (!cancelled) persistUser(null)
-      })
-      .finally(() => {
+      } catch {
+        // Do not log out on transient network/server errors during page refresh; retry once if user cached
+        if (!cancelled && !isRetry && localStorage.getItem('collabos-auth-user')) {
+          retryTimer = setTimeout(() => { verifySession(true) }, 1500)
+        }
+      } finally {
         if (!cancelled) setLoading(false)
-      })
-    return () => { cancelled = true }
+      }
+    }
+
+    verifySession(false)
+    return () => {
+      cancelled = true
+      if (retryTimer) clearTimeout(retryTimer)
+    }
   }, [persistUser])
 
   const login = useCallback(async ({ identifier, password, portalRole }) => {
@@ -120,9 +134,12 @@ export function AuthProvider({ children }) {
       headers,
     })
     const data = await res.json().catch(() => ({}))
+    if (res.status === 401) {
+      persistUser(null)
+    }
     if (!res.ok) throw new Error(data.error || 'Request failed')
     return data
-  }, [csrfToken])
+  }, [csrfToken, persistUser])
 
   return (
     <AuthContext.Provider value={{ user, token: '', loading, login, register, logout, authFetch }}>

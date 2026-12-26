@@ -8,11 +8,9 @@ import {
   FolderTree, Shield, Terminal, File, Folder, GraduationCap,
   Video, FileText, ChevronDown, ChevronUp, Lock, Sparkles, Radio
 } from 'lucide-react'
-import { parseRoomInput } from '../utils/helpers'
+import { parseRoomInput, BACKEND_URL } from '../utils/helpers'
 import { useAuth } from '../context/AuthContext'
 import PublicShell, { GithubIcon } from '../components/PublicShell'
-
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 gsap.registerPlugin(ScrollTrigger)
 
@@ -57,7 +55,6 @@ export default function LandingPage() {
   const { user } = useAuth()
   const containerRef = useRef(null)
   const [roomInputVal, setRoomInputVal] = useState(() => new URLSearchParams(window.location.search).get('room') || '')
-  const [savedUsername] = useState(() => localStorage.getItem('collabos-username') || '')
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [creating, setCreating] = useState(false)
   const [formError, setFormError] = useState('')
@@ -106,7 +103,7 @@ export default function LandingPage() {
     setFormError('')
     const fd = new FormData(e.target)
     const rawUsername = fd.get('username')?.trim()
-    const username = user?.username || rawUsername
+    const username = rawUsername || user?.username
     const roomInput = fd.get('room')?.trim()
     const rawMode = fd.get('mode') || 'pairing'
     const mode = (user?.role === 'student' && ['exam', 'teaching', 'interview'].includes(rawMode)) ? 'pairing' : rawMode
@@ -116,7 +113,6 @@ export default function LandingPage() {
     const defaultLanguage = fd.get('defaultLanguage') || 'javascript'
 
     if (!username) return
-    localStorage.setItem('collabos-username', username)
 
     // If joining an existing specified room ID or pasted invite URL (preserve server room mode!)
     if (roomInput) {
@@ -127,7 +123,9 @@ export default function LandingPage() {
       }
       setCreating(true)
       try {
-        const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(parsed.roomId)}`)
+        const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(parsed.roomId)}`, {
+          credentials: 'include',
+        })
         if (!res.ok) {
           const errData = await res.json().catch(() => ({}))
           setFormError(errData.error || `Room "${parsed.roomId}" was not found. Enter a valid Room ID or leave Room ID blank to create a new room.`)
@@ -209,11 +207,6 @@ export default function LandingPage() {
               <Link to="/modes" className="flex items-center gap-2 px-4 py-2.5 rounded-md no-underline" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '13px', fontWeight: 500, fontFamily: 'var(--font-ui)' }}>
                 Explore Modes
               </Link>
-              {savedUsername && (
-                <button onClick={() => navigate('/dashboard')} className="flex items-center gap-2 px-5 py-2.5 rounded-md cursor-pointer" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontSize: '13px', fontWeight: 500, fontFamily: 'var(--font-ui)' }}>
-                  <History size={14} style={{ color: 'var(--color-text-3)' }} /> My Sessions
-                </button>
-              )}
               <a href="https://github.com/Harsh-Codes-77/Collab_OS" target="_blank" rel="noopener noreferrer" className="flex items-center gap-2 px-5 py-2.5 rounded-md cursor-pointer" style={{ border: '1px solid var(--color-border-hover)', color: 'var(--color-text-4)', fontSize: '13px', fontWeight: 500, fontFamily: 'var(--font-ui)', background: 'transparent', textDecoration: 'none' }}>
                 <GithubIcon size={14} /> View on GitHub
               </a>
@@ -233,9 +226,9 @@ export default function LandingPage() {
               <form onSubmit={handleJoin} className="p-5 space-y-3.5" style={{ fontFamily: 'var(--font-ui)' }}>
                 <div className="space-y-1.5">
                   <label htmlFor="username-input" className="eyebrow" style={{ fontSize: '11px' }}>
-                    Your Name {user && <span style={{ color: 'var(--color-accent)', fontWeight: 500, textTransform: 'none', letterSpacing: 0 }}>· signed in ({user.role})</span>}
+                    Your Name
                   </label>
-                  <input id="username-input" type="text" name="username" defaultValue={user?.username || savedUsername} readOnly={!!user} required autoComplete="off" placeholder="e.g. Ada Lovelace" className="w-full rounded-md px-3 py-2.5 outline-none read-only:opacity-75" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }} />
+                  <input id="username-input" type="text" name="username" defaultValue="" required autoComplete="off" placeholder="e.g. Ada Lovelace" className="w-full rounded-md px-3 py-2.5 outline-none" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)', fontSize: '13px' }} />
                 </div>
                 <div className="space-y-1.5">
                   <label htmlFor="room-input" className="eyebrow" style={{ fontSize: '11px' }}>Room ID or Invite Link <span style={{ color: 'var(--color-text-3)', fontWeight: 400, textTransform: 'none', letterSpacing: 0 }}>— optional</span></label>

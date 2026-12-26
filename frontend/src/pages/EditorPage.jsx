@@ -12,7 +12,7 @@ import { useToast } from '../components/Toast'
 import FileTree from '../components/FileTree'
 import TabBar from '../components/TabBar'
 import OutputConsole from '../components/OutputConsole'
-import { getUserColor, parseRoomInput } from '../utils/helpers'
+import { getUserColor, parseRoomInput, BACKEND_URL } from '../utils/helpers'
 
 const EditorPane = lazy(() => import('../components/EditorPane'))
 const ChatPanel = lazy(() => import('../components/ChatPanel'))
@@ -31,8 +31,6 @@ const AssignmentsPanel = lazy(() => import('../components/AssignmentsPanel'))
 const DocumentImportModal = lazy(() => import('../components/DocumentImportModal'))
 const SquadPanel = lazy(() => import('../components/SquadPanel'))
 const AIHelpPanel = lazy(() => import('../components/AIHelpPanel'))
-
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 export default function EditorPage() {
   const { roomId } = useParams()

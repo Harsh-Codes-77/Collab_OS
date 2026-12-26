@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useNavigate, useLocation, Link } from 'react-router-dom'
-import { Code2, History, Menu, X } from 'lucide-react'
+import { Code2, Menu, X } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
 
 export function GithubIcon({ size = 16, className = '', style = {} }) {
@@ -23,7 +23,6 @@ export default function PublicShell({ children }) {
   const location = useLocation()
   const { user } = useAuth()
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
-  const [savedUsername] = useState(() => localStorage.getItem('collabos-username') || '')
 
   const openPortal = (portalId) => {
     setMobileMenuOpen(false)
@@ -89,17 +88,6 @@ export default function PublicShell({ children }) {
                 {p.label}
               </button>
             ))}
-            {savedUsername && (
-              <button
-                type="button"
-                onClick={() => navigate('/dashboard')}
-                className="px-2 py-1.5 cursor-pointer bg-transparent border-none flex items-center gap-1.5"
-                style={{ fontSize: '13px', color: 'var(--color-accent)', fontFamily: 'var(--font-ui)', fontWeight: 500 }}
-              >
-                <History size={13} />
-                My Sessions
-              </button>
-            )}
             <a
               href="https://github.com/Harsh-Codes-77/Collab_OS"
               target="_blank"
@@ -166,17 +154,7 @@ export default function PublicShell({ children }) {
                 </button>
               ))}
             </div>
-            <div className="flex items-center justify-between pt-1">
-              {savedUsername ? (
-                <button
-                  type="button"
-                  onClick={() => { setMobileMenuOpen(false); navigate('/dashboard') }}
-                  className="py-1.5 cursor-pointer bg-transparent border-none flex items-center gap-1.5 text-xs font-medium"
-                  style={{ color: 'var(--color-accent)' }}
-                >
-                  <History size={13} /> My Sessions
-                </button>
-              ) : <span />}
+            <div className="flex items-center justify-end pt-1">
               <a
                 href="https://github.com/Harsh-Codes-77/Collab_OS"
                 target="_blank"

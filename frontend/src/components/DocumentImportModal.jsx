@@ -1,10 +1,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import { useRoom } from '../context/RoomContext'
 import { useToast } from './Toast'
-import { authHeaders } from '../utils/helpers'
+import { authHeaders, BACKEND_URL } from '../utils/helpers'
 import { Upload, FileText, Sparkles, X, Check, Trash2, Loader2, Code, ListChecks } from 'lucide-react'
-
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 export default function DocumentImportModal({ isOpen, onClose, initialText = '', initialFilename = '' }) {
   const { roomId, mainSocket, isHost } = useRoom()

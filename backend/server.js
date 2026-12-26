@@ -43,7 +43,7 @@ import {
 import { executeCode, runTestCases, checkExecutionAvailability } from './execution.js'
 import { extractTextFromFile, extractQuestionsFromText, summarizeNotesText } from './extractor.js'
 import {
-  ensureSeedUsers, registerUser, authenticateUser, verifyAuthToken,
+  ensureSeedUsers, registerUser, authenticateUser, signAuthToken, verifyAuthToken,
   signGuestToken, verifyGuestToken, revokeToken, revokeUserTokens, isRegisteredUsername,
   getUserById, acceptUserAiPrivacy, hasValidAiPrivacyConsent,
   issueEmailVerificationToken, verifyEmailByToken, createPasswordResetToken, resetPasswordWithToken,
@@ -116,38 +116,48 @@ function safeEqualStr(a, b) {
   return crypto.timingSafeEqual(Buffer.from(a, 'utf8'), Buffer.from(b, 'utf8'))
 }
 
-function setAuthCookies(res, authToken, csrfToken) {
+const AUTH_COOKIE_MAX_AGE_MS = Math.max(60_000, Number(process.env.AUTH_COOKIE_MAX_AGE_MS) || 7 * 24 * 60 * 60 * 1000)
+
+function shouldUseSecureCookie(req) {
+  if (process.env.COOKIE_SECURE === '1' || process.env.COOKIE_SECURE === 'true') return true
+  if (process.env.COOKIE_SECURE === '0' || process.env.COOKIE_SECURE === 'false') return false
   const isProd = process.env.NODE_ENV === 'production'
+  const xfProto = String(req?.headers?.['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase()
+  return Boolean(isProd && (req?.secure || xfProto === 'https'))
+}
+
+function setAuthCookies(res, authToken, csrfToken, req = null) {
+  const secureCookie = shouldUseSecureCookie(req)
   res.cookie('collabos_auth', authToken, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: isProd,
-    maxAge: 2 * 60 * 60 * 1000,
+    secure: secureCookie,
+    maxAge: AUTH_COOKIE_MAX_AGE_MS,
     path: '/',
   })
   res.cookie('collabos_csrf', csrfToken, {
     httpOnly: false,
     sameSite: 'lax',
-    secure: isProd,
-    maxAge: 2 * 60 * 60 * 1000,
+    secure: secureCookie,
+    maxAge: AUTH_COOKIE_MAX_AGE_MS,
     path: '/',
   })
 }
 
-function setGuestCookies(res, guestToken, csrfToken) {
-  const isProd = process.env.NODE_ENV === 'production'
+function setGuestCookies(res, guestToken, csrfToken, req = null) {
+  const secureCookie = shouldUseSecureCookie(req)
   res.cookie('collabos_guest', guestToken, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: isProd,
-    maxAge: 2 * 60 * 60 * 1000,
+    secure: secureCookie,
+    maxAge: AUTH_COOKIE_MAX_AGE_MS,
     path: '/',
   })
   res.cookie('collabos_csrf', csrfToken, {
     httpOnly: false,
     sameSite: 'lax',
-    secure: isProd,
-    maxAge: 2 * 60 * 60 * 1000,
+    secure: secureCookie,
+    maxAge: AUTH_COOKIE_MAX_AGE_MS,
     path: '/',
   })
 }
@@ -4140,8 +4150,8 @@ app.get('/api/auth/csrf', (req, res) => {
     res.cookie('collabos_csrf', csrfToken, {
       httpOnly: false,
       sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      maxAge: 2 * 60 * 60 * 1000,
+      secure: shouldUseSecureCookie(req),
+      maxAge: AUTH_COOKIE_MAX_AGE_MS,
       path: '/',
     })
   }
@@ -4161,7 +4171,7 @@ app.post('/api/auth/guest', guestCreateLimiter, (req, res) => {
     const guestId = existingGuest?.guestId || `guest:${uuidv4()}`
     const guestToken = signGuestToken({ guestId, username: cleanName })
     const csrfToken = req.cookies?.collabos_csrf || crypto.randomBytes(24).toString('hex')
-    setGuestCookies(res, guestToken, csrfToken)
+    setGuestCookies(res, guestToken, csrfToken, req)
     res.json({ guestId, username: cleanName, guestToken, csrfToken })
   } catch (err) {
     res.status(400).json({ error: err.message })
@@ -4190,7 +4200,7 @@ app.post('/api/auth/register', registerLimiter, async (req, res) => {
     }
     if (result.token && !result.pendingApproval) {
       const csrfToken = crypto.randomBytes(24).toString('hex')
-      setAuthCookies(res, result.token, csrfToken)
+      setAuthCookies(res, result.token, csrfToken, req)
       return res.status(201).json({ user: result.user, pendingApproval: false, csrfToken })
     }
     res.status(201).json({ user: result.user, pendingApproval: true })
@@ -4312,7 +4322,7 @@ app.post('/api/auth/login', loginIpLimiter, loginLimiter, async (req, res) => {
     const { identifier, password, portalRole } = req.body || {}
     const result = await authenticateUser({ identifier, password, expectedRole: portalRole || 'any' })
     const csrfToken = crypto.randomBytes(24).toString('hex')
-    setAuthCookies(res, result.token, csrfToken)
+    setAuthCookies(res, result.token, csrfToken, req)
     res.json({ user: result.user, csrfToken })
   } catch (err) {
     res.status(401).json({ error: err.message })
@@ -4335,12 +4345,15 @@ app.post('/api/auth/logout', (req, res) => {
 
 app.get('/api/auth/me', requireAuth, (req, res) => {
   const csrfToken = req.cookies?.collabos_csrf || crypto.randomBytes(24).toString('hex')
-  if (!req.cookies?.collabos_csrf) {
+  if (req.cookies?.collabos_auth) {
+    const refreshedToken = signAuthToken(req.user)
+    setAuthCookies(res, refreshedToken, csrfToken, req)
+  } else if (!req.cookies?.collabos_csrf) {
     res.cookie('collabos_csrf', csrfToken, {
       httpOnly: false,
       sameSite: 'lax',
-      secure: process.env.NODE_ENV === 'production',
-      maxAge: 2 * 60 * 60 * 1000,
+      secure: shouldUseSecureCookie(req),
+      maxAge: AUTH_COOKIE_MAX_AGE_MS,
       path: '/',
     })
   }

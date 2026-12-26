@@ -128,7 +128,14 @@ export default function AdminPanel() {
     }
   }
 
-  if (loading || !user || user.role !== 'admin') return null
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center text-xs" style={{ background: 'var(--color-bg)', color: 'var(--color-text-3)', fontFamily: 'var(--font-ui)' }}>
+        Verifying session...
+      </div>
+    )
+  }
+  if (!user || user.role !== 'admin') return null
 
   const stats = overview?.stats || {}
 

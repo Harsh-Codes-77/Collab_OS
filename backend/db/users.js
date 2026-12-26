@@ -7,7 +7,7 @@ import { v4 as uuidv4 } from 'uuid'
 import { getDb, DB_PATH } from './index.js'
 import { validateAiConfig } from '../ai/llm.js'
 
-const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '2h'
+const JWT_EXPIRES_IN = process.env.JWT_EXPIRES_IN || '7d'
 
 let runtimeJwtSecret = null
 

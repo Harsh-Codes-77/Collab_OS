@@ -5,10 +5,9 @@ import { SocketIOProvider } from 'y-socket.io'
 import * as monaco from 'monaco-editor'
 import { File, Code2 } from 'lucide-react'
 import { configureLocalMonaco } from '../utils/monacoSetup'
+import { BACKEND_URL } from '../utils/helpers'
 
 configureLocalMonaco()
-
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
 
 export default function EmbedPage() {
   const { roomId } = useParams()

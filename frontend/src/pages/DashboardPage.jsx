@@ -3,8 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { Code2, ArrowLeft, Clock, Users, Search, Play, Lock, Trash2, Plus } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
-
-const BACKEND_URL = import.meta.env.VITE_BACKEND_URL || 'http://localhost:5000'
+import { BACKEND_URL } from '../utils/helpers'
 
 export default function DashboardPage() {
   const navigate = useNavigate()
@@ -15,12 +14,12 @@ export default function DashboardPage() {
   const [search, setSearch] = useState('')
   const [modeFilter, setModeFilter] = useState('all')
 
-  const username = authUser?.username || localStorage.getItem('collabos-username')
+  const username = authUser?.username
 
   useEffect(() => {
     if (authLoading) return
     if (!username) {
-      navigate('/')
+      navigate('/login')
       return
     }
 
