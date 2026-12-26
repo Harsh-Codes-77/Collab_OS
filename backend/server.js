@@ -58,7 +58,10 @@ import {
   getAdminDashboardOverview, getTeacherDashboardOverview, getStudentDashboardOverview, exportStudentData,
   recordAdminAudit
 } from './db/governance.js'
-import { createBackupSnapshot, listBackups, getBackupDir, getBackupRetentionCount } from './db/backup.js'
+import {
+  createBackupSnapshot, listBackups, getBackupDir, getBackupRetentionCount,
+  getBackupStatus, acquireDbServerLock, releaseDbServerLock, checkSameDiskWarning
+} from './db/backup.js'
 import {
   createStudyGroup, joinStudyGroupByCode, listUserStudyGroups, getStudyGroupById,
   getStudyGroupByRoomId, addGroupProblem, updateGroupProblem, deleteGroupProblem, isGroupMember
@@ -323,6 +326,10 @@ try {
 // ── Initialize DB & Seed Admin ──
 try {
   getDb()
+  acquireDbServerLock(undefined, { port: PORT })
+  process.once('exit', () => releaseDbServerLock())
+  const backupWarn = checkSameDiskWarning()
+  if (backupWarn) console.warn(`⚠️ ${backupWarn}`)
   await ensureSeedUsers()
 } catch (err) {
   console.error('FATAL: Database initialization failed:', err?.message || err)
@@ -4757,10 +4764,7 @@ app.post('/api/admin/grade-requests/:requestId/resolve', requireRole('admin'), (
 
 app.get('/api/admin/backups', requireRole('admin'), (req, res) => {
   try {
-    res.json({
-      backupDir: getBackupDir(),
-      backups: listBackups(),
-    })
+    res.json(getBackupStatus())
   } catch (err) {
     res.status(500).json({ error: err.message })
   }
@@ -5013,6 +5017,7 @@ async function gracefulShutdown(reason = 'SIGTERM', exitCode = 0) {
 
   try {
     closeDb()
+    releaseDbServerLock()
   } catch (err) {
     console.error('Failed closing database:', err.message)
   }

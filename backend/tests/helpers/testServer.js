@@ -28,7 +28,7 @@ export function createTempDbPath(prefix = 'collabos-test') {
 }
 
 export function cleanupDbFiles(dbPath) {
-  for (const suffix of ['', '-wal', '-shm']) {
+  for (const suffix of ['', '-wal', '-shm', '.server.lock']) {
     try {
       fs.unlinkSync(`${dbPath}${suffix}`)
     } catch {}

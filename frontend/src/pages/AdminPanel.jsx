@@ -17,6 +17,7 @@ export default function AdminPanel() {
   const [fetching, setFetching] = useState(true)
   const [backingUp, setBackingUp] = useState(false)
   const [lastBackup, setLastBackup] = useState(null)
+  const [backupStatus, setBackupStatus] = useState(null)
 
   // Direct Admin Override Modal
   const [overrideTarget, setOverrideTarget] = useState(null)
@@ -28,6 +29,9 @@ export default function AdminPanel() {
       .then(res => setOverview(res))
       .catch(err => addToast(err.message, 'error'))
       .finally(() => setFetching(false))
+    authFetch('/api/admin/backups')
+      .then(res => setBackupStatus(res))
+      .catch(() => {})
   }, [authFetch, addToast])
 
   useEffect(() => {
@@ -125,6 +129,7 @@ export default function AdminPanel() {
       addToast(err.message || 'Backup failed', 'error')
     } finally {
       setBackingUp(false)
+      loadData()
     }
   }
 
@@ -169,6 +174,24 @@ export default function AdminPanel() {
       </nav>
 
       <main className="max-w-7xl w-full mx-auto px-4 sm:px-5 py-6 sm:py-8 space-y-6">
+        {(backupStatus?.lastError || backupStatus?.sameDiskWarning) && (
+          <div
+            className="p-3 rounded-lg text-xs flex flex-wrap items-center justify-between gap-2"
+            style={{
+              background: backupStatus.lastError ? 'rgba(239,68,68,0.12)' : 'rgba(245,158,11,0.12)',
+              border: `1px solid ${backupStatus.lastError ? 'rgba(239,68,68,0.35)' : 'rgba(245,158,11,0.35)'}`,
+              color: backupStatus.lastError ? '#fca5a5' : '#fcd34d',
+            }}
+          >
+            <div>
+              {backupStatus.lastError
+                ? `Backup error (${backupStatus.consecutiveFailures || 1} failure): ${backupStatus.lastError}`
+                : backupStatus.sameDiskWarning}
+            </div>
+            <span className="font-mono text-[11px] opacity-80">Dir: {backupStatus.backupDir}</span>
+          </div>
+        )}
+
         {/* Stats Row */}
         <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-5 gap-3">
           {[

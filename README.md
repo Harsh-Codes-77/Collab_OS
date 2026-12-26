@@ -232,7 +232,8 @@ docker compose up -d --build
 
 ### Database Backups (`VACUUM INTO`) & Offsite Recovery
 
-- CollabOS runs an automated **nightly SQLite backup** using SQLite `VACUUM INTO` (producing a clean, self-contained snapshot rather than copying live database/WAL files) stored at `/data/backups/collabos-YYYY-MM-DD.db` (configurable via `DB_BACKUP_DIR`), keeping the **14 most recent** snapshots.
+- CollabOS runs an automated **nightly SQLite backup** using SQLite `VACUUM INTO` (producing a clean, self-contained snapshot rather than copying live database/WAL files) stored at `/data/backups/collabos-YYYY-MM-DD.db` (`0700` directory, `0600` files, configurable via `DB_BACKUP_DIR`), keeping the **14 most recent** snapshots (`DB_BACKUP_KEEP`).
+- Set `BACKUP_COPY_DIR` to replicate snapshots automatically to a separate mounted disk/volume. Restores can be run offline using `node backend/scripts/restore-backup.js <backup-file.db>` (which refuses to run while a live server lock is active).
 - Administrators can also trigger an on-demand snapshot from the Admin Portal using the **"Backup now"** button (`POST /api/admin/backup`).
 - **Copy backups off the server!** Storing backups on the same disk is not enough — if the host disk fails or the container volume is corrupted, both the database and `/data/backups` are lost together. Regularly replicate `/data/backups/*.db` off-server (for example via encrypted `rsync`/`scp` over SSH or syncing to S3/Backblaze B2 object storage):
   ```bash
