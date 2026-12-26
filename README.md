@@ -68,14 +68,14 @@ Every identity check, room permission, exam timer, grading lock, AI budget reser
 | **Zod** | `4.6.7` | Strict runtime schema validation for untrusted client WebSocket payloads. | Every Socket.IO handler wraps payloads through `safeOn()` (`socketValidation.js`), rejecting null/malformed/oversized inputs without crashing Node. |
 | **SQLite (`better-sqlite3`) + FTS5** | `12.11.1` | Synchronous, ACID transactional embedded DB in WAL mode—ideal for atomic AI usage reservations, rate checks, and zero-external-DB deployments. | Stores 30+ tables including `users`, `revoked_tokens`, `rooms`, `yjs_snapshots`, `checkpoints`, `room_bans`, `room_member_state`, `exams`, `exam_questions`, `exam_submissions`, `exam_drafts`, `exam_proctor_events`, `assignments`, `assignment_submissions`, `interview_evaluations`, `study_groups`, `grade_change_requests`, `grade_audit_logs`, `ai_usage`, `ai_question_logs`, `kb_items`, `kb_chunks`, and `kb_chunks_fts`. |
 | **JSON Web Tokens (`jsonwebtoken`)** + **`bcrypt`** + **`cookie-parser`** | `9.0.3` / `6.0.0` / `1.4.7` | Stateless cryptographic tokens backed by server-side revocation tables + `httpOnly` browser cookies + CSRF tokens prevent XSS token theft. | Password hashing (max 128 chars), email verification & reset tokens, role-scoped `collabos_auth` cookies, short-lived `collabos_guest` tokens, and instant session revocation on logout/suspend/delete. |
-| **Express Rate Limit** + **CORS** | `8.6.0` / `2.8.6` | Fine-grained abuse prevention per user/IP/account without blocking an entire school Wi-Fi IP during exams. | Separate JSON `429` limiters for login (account + IP spray), registration, guest issuance, squad invite codes, and per-user general API limits, plus strict origin allowlisting (`ALLOWED_ORIGINS`). |
-| **Isolated Docker Runner (`backend/execution.js` & `backend/runner/server.js`)** | Docker CLI | Untrusted student code must never run inside the app process or container; `/var/run/docker.sock` must never mount into the web app. | Runs JS, TS, Python, C, and C++ in ephemeral containers (`--network none`, `--read-only`, `--user 65534:65534`, `--cap-drop ALL`, `--security-opt no-new-privileges`, memory/CPU/PID/timeout caps, 4 KB per-test stdout truncation). Supports remote authenticated `RUNNER_URL` or disables cleanly when unavailable. |
+| **Express Rate Limit** + **CORS** | `8.6.0` / `2.8.6` | Fine-grained abuse prevention per user/IP/account without blocking an entire school Wi-Fi IP during exams. | Separate JSON `429` limiters for login (account + IP spray), registration, guest issuance, per-email password resets (`RATE_LIMIT_FORGOT_IP_MAX`), token reset submissions, verification resends, account deletion, squad invite codes, and per-user general API limits, plus strict origin allowlisting (`ALLOWED_ORIGINS`). |
+| **Isolated Docker Runner (`backend/execution.js` & `backend/runner/server.js`)** | Docker CLI | Untrusted student code must never run inside the app process or container; `/var/run/docker.sock` must never mount into the web app. | Runs JS, TS (`--experimental-transform-types`), Python (binary UTF-8 replacement harness), C, and C++20 (`512m` compile step + `128m` runtime cgroup memory/CPU/PID/timeout caps, explicit exit `137` OOM reporting, `--network none`, `--read-only`, UID `65534`, 4 KB per-test stdout truncation). Supports remote authenticated `RUNNER_URL` or disables cleanly when unavailable. |
 | **Anthropic SDK** (`@anthropic-ai/sdk`) + **Fetch (OpenRouter / OpenAI-Compat / Groq)** | `1.23.0` | Multi-provider abstraction avoids vendor lock-in while supporting streaming responses and provider-agnostic cost caps. | Powers **AI Help** (`coding` & `class` modes) with `AbortController` timeouts, character/line hints-only limits, atomic `ai_usage` pre-reservations, prompt delimiter randomization, and provider error redaction. |
 | **`@huggingface/transformers`** | `4.3.2` | Local `Xenova/all-MiniLM-L6-v2` feature-extraction runs inside Node with zero per-embedding API cost and offline caching in Docker builds. | Converts Class Memory chunks and student queries into `Float32` dense embeddings (`kb_chunks`), combined with SQLite **FTS5** keyword matching via **Reciprocal Rank Fusion (RRF)**. |
 | **Multer** + **Mammoth** + **`poppler-utils` (`pdftotext`)** | `2.5.0` / `1.13.1` | Magic-byte verified uploads + battle-tested native PDF/DOCX extractors avoid vulnerable pure-JS PDF parsers. | Parses `.pdf`, `.docx`, `.txt`, `.md`, `.csv`, `.json` (5 MB max, 5s timeout) for Notes Hub or question-paper import into Exams (strictly excluded from Class Memory). |
-| **Nodemailer** | `11.1.0` | Standard SMTP transport compatible with any school mail relay or transactional email provider. | Sends email verification links and 30-minute one-time password reset links (`POST /api/auth/forgot`, `POST /api/auth/reset`; gracefully returns `503` if SMTP is not configured). |
+| **Nodemailer** | `11.1.0` | Standard SMTP transport compatible with any school mail relay or transactional email provider. | Sends scanner-safe verification links (confirmed via `POST /api/auth/verify-email`, never consumed by `GET` scanners) and non-blocking 30-minute one-time password reset links (`POST /api/auth/forgot`, `POST /api/auth/reset`; gracefully returns `503` if SMTP is not configured). |
 | **UUID** + **Dotenv** | `14.0.1` / `17.4.2` | Cryptographically strong unique IDs and local `.env` loading. | Generates room/item/request/audit IDs and loads environment configuration outside production containers. |
-| **Node Test Runner (`node:test`)** + **`socket.io-client`** | Built-in / `4.8.4` | Built directly into Node with fast parallel execution, isolated temp SQLite files (`DB_PATH`), and real WebSocket/HTTP integration testing. | 25+ automated test suites (`tests/*.test.js`) verifying RBAC, exam anti-leak rules, Socket/Yjs fuzzing resilience, AI rate/token limits, RAG safety, privacy flows, and dependency completeness (`tests/deps.test.js`). |
+| **Node Test Runner (`node:test`)** + **`socket.io-client`** | Built-in / `4.8.4` | Built directly into Node with fast parallel execution, isolated temp SQLite files (`DB_PATH`), and real WebSocket/HTTP integration testing. | 33 test files (132 tests in `tests/*.test.js`) verifying RBAC, exam anti-leak rules, Socket/Yjs fuzzing resilience, AI rate/token limits, RAG safety, execution sandboxing, backup/restore permissions, privacy/deletion flows, and dependency completeness (`tests/deps.test.js`). |
 | **Docker** + **Docker Compose** + **PM2** | Multi-stage / `ecosystem.config.cjs` | Reproducible production packaging (`node:22-bookworm-slim`) pre-downloading the local ML model during build (`PRELOAD_MODEL=1`). | Runs production builds under non-root `USER node` with persistent `/data` storage and `restart: unless-stopped`. |
 
 ---
@@ -93,7 +93,7 @@ Rooms are created explicitly via `POST /api/rooms` or Study Squad creation (`joi
    - Disabled server-side in `exam` and `interview` rooms and unavailable to guests.
    - Supports **Coding Help** (server-read active editor context, optional `hintsOnly` mode) and **Ask the Class** (hybrid FTS5 + embedding retrieval strictly scoped to host-published notes, docs, code snapshots, assignment descriptions, and voice transcripts).
    - Enforces versioned DPDP privacy consent before first use, per-user hourly/daily question limits, and per-user/room/global daily token caps.
-   - **Data Rights**: Students can download a full JSON export of their data (`GET /api/auth/my-data`), delete their AI history, or delete their account (honoring teacher room `"Keep Records"` retention settings).
+   - **Data Rights & Account Deletion**: Complete inventory mapped in [docs/data-map.md](docs/data-map.md). Students can download a full JSON export (`GET /api/student/export-data` including profile, sessions, AI questions, grades, chat messages, checkpoints, personal notes, and submission answers), delete their AI history, or delete their account with current-password confirmation (`DELETE /api/account`). Account deletion scrubs or anonymizes all personal references (respecting per-room `keep_records`), retires the deleted username in `retired_usernames`, and blocks teachers who still host active classrooms (`409`) until they transfer rooms (`POST /api/teacher/transfer-rooms`) or purge rooms + Class Memory (`DELETE /api/teacher/rooms`).
 
 ---
 
@@ -114,31 +114,37 @@ Collab_OS/
 ├── docker-compose.yml        # Single-instance compose deployment with persistent /data volume
 ├── ecosystem.config.cjs      # PM2 process config (backend + preview frontend)
 ├── .env.example              # Full environment variable template & defaults
+├── docs/
+│   └── data-map.md           # Full table/column inventory and retention rules for account deletion
+├── sandbox/
+│   └── cpp/Dockerfile        # Sandbox runtime image (Node 22 Alpine + gcc/g++/musl-dev C++20)
 ├── backend/
 │   ├── server.js             # Express 5 REST routes, Socket.IO handlers, Yjs namespace & graceful shutdown
 │   ├── socketValidation.js   # Zod schemas & safeOn wrapper for all WebSocket events
-│   ├── execution.js          # Disposable Docker container runner + test harness + output truncation
+│   ├── execution.js          # Disposable Docker container runner (512m compile / 128m runtime) + test harness
 │   ├── extractor.js          # Magic-byte validated PDF/DOCX/text extraction (pdftotext + mammoth)
 │   ├── mailer.js             # Nodemailer SMTP helper for verification & password reset emails
 │   ├── runner/server.js      # Standalone authenticated remote execution runner service
 │   ├── scripts/
-│   │   └── download-model.js # Preloads @huggingface/transformers model into TRANSFORMERS_CACHE
+│   │   ├── download-model.js # Preloads @huggingface/transformers model into TRANSFORMERS_CACHE
+│   │   └── restore-backup.js # Offline SQLite integrity-checked restore CLI with live-server lock guard
 │   ├── ai/
 │   │   ├── llm.js            # Anthropic / OpenRouter / OpenAI-compat / Groq streaming + timeouts
 │   │   ├── embed.js          # Local transformers embedding loader + cosine similarity utilities
 │   │   └── kb.js             # Chunking, FTS5 + vector RRF hybrid search & prompt sanitizer
 │   ├── db/
 │   │   ├── index.js          # SQLite schema initialization, WAL setup, indexes & migrations
-│   │   ├── users.js          # User auth, JWT/guest signing, revocations, verification & reset tokens
+│   │   ├── users.js          # User auth, JWT/guest signing, revocations, retired usernames, verification & reset tokens
 │   │   ├── rooms.js          # Room CRUD, bans, member state & soft deletes
 │   │   ├── yjs.js            # Binary CRDT snapshot storage & checkpoint history (max 50 auto)
 │   │   ├── exam.js           # Exam timers, isolated per-student drafts/attempts & gradebook CSV
 │   │   ├── assignments.js    # Assignments, due dates, late toggle & grading state
 │   │   ├── interview.js      # Interview prompts, hidden tests, rubric & candidate notes
 │   │   ├── groups.js         # Friends Squads CRUD & invite codes
-│   │   ├── governance.js     # Teacher/Student/Admin overviews, grade requests & data export
+│   │   ├── governance.js     # Teacher/Student/Admin overviews, grade requests & complete data export
+│   │   ├── backup.js         # VACUUM INTO snapshots (0700/0600), off-disk copy, pruning & server lock guard
 │   │   └── ai.js             # Usage reservations, daily rollups, question logs & 90-day purge
-│   └── tests/                # 25+ Node test suites (RBAC, fuzzing, AI limits, RAG & dependency checks)
+│   └── tests/                # 33 Node test files (RBAC, fuzzing, execution, AI/RAG, deletion, auth & backup suites)
 └── frontend/
     ├── vite.config.js        # Tailwind v4 plugin + Monaco worker & chunk configuration
     └── src/
@@ -165,8 +171,8 @@ Collab_OS/
   docker pull python:3.12-slim
   cd backend && npm run build:sandbox
   ```
-  - `npm run build:sandbox` builds `collabos-sandbox-cpp:latest` from [sandbox/cpp/Dockerfile](sandbox/cpp/Dockerfile) (Node 22 + GCC/G++ supporting **C++20** with `-std=c++20`).
-  - **Supported execution languages**: `javascript`, `typescript` (types are stripped/transformed at runtime via `--experimental-transform-types`, not statically type-checked), `python`, `c`, and `cpp` (`-std=c++20`). Java, Go, Rust, PHP, and Ruby are not executed.
+  - `npm run build:sandbox` builds `collabos-sandbox-cpp:latest` from [sandbox/cpp/Dockerfile](sandbox/cpp/Dockerfile) (Node 22 + GCC/G++ supporting **C++20** with `-std=c++20`, two-step `512m` compile / `128m` runtime).
+  - **Supported execution languages**: `javascript` (includes browser-style `prompt()` / `alert()` / `confirm()` + `prompt-sync` stdin shims), `typescript` (types stripped/transformed at runtime via `--experimental-transform-types`, supporting `enum`/`namespace`/parameter properties without static type-checking), `python` (binary test-runner output handling), `c`, and `cpp` (`-std=c++20`; clean compile warnings suppressed on success). Java, Go, Rust, PHP, and Ruby are not executed.
   - Or point `RUNNER_URL` to a dedicated sandbox VM running `backend/runner/server.js`. **Never mount `/var/run/docker.sock` inside the CollabOS web container.**
 
 ### Environment Variables
@@ -176,16 +182,17 @@ Copy `.env.example` to `backend/.env` before starting locally:
 | Variable | Description |
 |---|---|
 | `PORT` / `NODE_ENV` / `DB_PATH` | Backend port (`5000`), mode (`development`/`test`/`production`), and SQLite file path (`./collabos.db` or `/data/collabos.db`). |
-| `JWT_SECRET` / `ADMIN_PASSWORD` | Required strong secrets in `production` (JWT must be 32+ chars; initial `Admin` password seeded only when set). |
+| `DB_BACKUP_DIR` / `BACKUP_COPY_DIR` / `DB_BACKUP_KEEP` | Primary backup directory (`/data/backups`), optional secondary off-disk backup directory, and retained snapshot count (`14`). |
+| `JWT_SECRET` / `ADMIN_PASSWORD` / `APP_BASE_URL` | Required in `production`: strong `JWT_SECRET` (32+ chars), `ADMIN_PASSWORD` (no default admin password), and valid `http(s)://` `APP_BASE_URL`. |
 | `ALLOWED_ORIGINS` / `TRUST_PROXY` | Strict comma-separated CORS & Socket.IO allowlist and reverse-proxy hop count (default `0`). |
 | `RUNNER_URL` / `RUNNER_SECRET` | Optional remote sandbox runner endpoint (`https://` required off-localhost) and Bearer secret. `RUNNER_HOST`, `RUNNER_MAX_CONCURRENT`, `RUNNER_REQUIRE_HEALTH_AUTH` configure the runner process. |
-| `RATE_LIMIT_API_MAX` / `RATE_LIMIT_LOGIN_IP_MAX` | General per-user API limit (`600/min`) and per-IP login spray cap (`50/15m`). |
+| `RATE_LIMIT_API_MAX` / `RATE_LIMIT_LOGIN_IP_MAX` / `RATE_LIMIT_FORGOT_IP_MAX` | General per-user API limit (`600/min`), per-IP login spray cap (`50/15m`), and per-IP forgot-password ceiling (`30/hr`; paired with `5/hr` per email). |
 | `EXEC_IMAGE_NODE` / `EXEC_IMAGE_PYTHON` / `EXEC_IMAGE_CPP` / `EXEC_MEMORY_LIMIT` / `EXEC_CPU_LIMIT` / `EXEC_PIDS_LIMIT` | Sandbox container images (`node:22-alpine`, `python:3.12-slim`, `collabos-sandbox-cpp:latest`) and cgroup resource limits (`128m`, `0.5`, `64`). |
 | `AI_PROVIDER` / `OPENROUTER_API_KEY` / `AI_API_KEY` / `AI_BASE_URL` / `ANTHROPIC_API_KEY` / `AI_MODEL` | Enables AI Help using OpenRouter, OpenAI-compatible/Groq endpoints, or Anthropic Claude. Leave `AI_MODEL` empty to use each provider's built-in default. |
 | `AI_EMBED_MODEL` / `AI_EMBED_PROVIDER` / `TRANSFORMERS_CACHE` | Embedding model (`Xenova/all-MiniLM-L6-v2`) or `local-hash` for tests, plus local HuggingFace cache folder. |
 | `AI_DAILY_TOKEN_CAP` / `AI_USER_DAILY_TOKENS` / `AI_ROOM_DAILY_TOKENS` / `AI_HOURLY_LIMIT` / `AI_DAILY_LIMIT` / `AI_NOTICE_VERSION` | Global, room, and user token/question budgets plus privacy notice version tracking. |
-| `APP_BASE_URL` / `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | Public app URL (`APP_BASE_URL` required in `production`) and optional SMTP configuration for email verification and password reset emails. |
-| `VITE_BACKEND_URL` | Frontend build/dev API URL configured in `frontend/.env` (default `http://localhost:5000`; set explicitly for separate frontend hosting). |
+| `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | Optional SMTP configuration for scanner-safe email verification and password reset emails (`503` if unconfigured). |
+| `VITE_BACKEND_URL` | Frontend build/dev API URL configured in `frontend/.env` (default `http://localhost:5000`; warns in production if unset on separate frontend hosting). |
 
 ### Running Locally
 
