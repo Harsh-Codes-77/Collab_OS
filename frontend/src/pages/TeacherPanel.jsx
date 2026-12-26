@@ -33,6 +33,12 @@ export default function TeacherPanel() {
   const [reqTarget, setReqTarget] = useState(null) // { targetType, submissionId, student_username, item_title, currentScore, max_score, room_id }
   const [reqScore, setReqScore] = useState('')
   const [reqReason, setReqReason] = useState('')
+  const [showDeleteAccountModal, setShowDeleteAccountModal] = useState(false)
+  const [deleteNeedsRoomAction, setDeleteNeedsRoomAction] = useState(false)
+  const [transferTarget, setTransferTarget] = useState('')
+  const [deletingAccount, setDeletingAccount] = useState(false)
+  const [transferringRooms, setTransferringRooms] = useState(false)
+  const [purgingRooms, setPurgingRooms] = useState(false)
 
   const loadOverview = useCallback(() => {
     authFetch('/api/teacher/overview')
@@ -157,6 +163,18 @@ export default function TeacherPanel() {
             </button>
           )}
           <span className="text-xs px-2.5 py-1 rounded" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>{user.username}</span>
+          <button
+            type="button"
+            onClick={() => {
+              setDeleteNeedsRoomAction(data.rooms.length > 0)
+              setShowDeleteAccountModal(true)
+            }}
+            className="px-2.5 py-1 rounded text-[11px] cursor-pointer flex items-center gap-1"
+            style={{ background: 'transparent', border: '1px solid var(--color-border)', color: 'var(--color-text-3)' }}
+            title="Delete my account"
+          >
+            <Trash2 size={12} /> Delete my account
+          </button>
           <button onClick={() => { logout(); navigate('/login') }} className="p-1.5 rounded cursor-pointer bg-transparent border-none" style={{ color: 'var(--color-text-3)' }}>
             <LogOut size={15} />
           </button>
@@ -484,6 +502,118 @@ export default function TeacherPanel() {
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {showDeleteAccountModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4" style={{ background: 'rgba(0,0,0,0.65)' }} onClick={() => setShowDeleteAccountModal(false)}>
+          <div className="w-full max-w-md p-5 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }} onClick={e => e.stopPropagation()}>
+            <h3 className="text-sm font-semibold flex items-center gap-2" style={{ color: '#ef4444' }}>
+              <AlertTriangle size={16} /> Delete Teacher Account
+            </h3>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--color-text-4)' }}>
+              Deleting your account removes your personal credentials, notes, checkpoints, and AI logs permanently. Your username will be retired so nobody else can claim it.
+            </p>
+
+            {deleteNeedsRoomAction && data.rooms.length > 0 && (
+              <div className="p-3 rounded space-y-2.5" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>
+                <p className="text-[11px] font-medium" style={{ color: '#f59e0b' }}>
+                  You still host {data.rooms.length} classroom{data.rooms.length === 1 ? '' : 's'}. Transfer ownership or purge your rooms + Class Memory before deleting your account:
+                </p>
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={transferTarget}
+                    onChange={e => setTransferTarget(e.target.value)}
+                    placeholder="Colleague teacher username"
+                    className="flex-1 px-2.5 py-1.5 rounded text-xs outline-none"
+                    style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+                  />
+                  <button
+                    type="button"
+                    disabled={transferringRooms || !transferTarget.trim()}
+                    onClick={async () => {
+                      setTransferringRooms(true)
+                      try {
+                        const res = await authFetch('/api/teacher/transfer-rooms', {
+                          method: 'POST',
+                          body: JSON.stringify({ targetUsername: transferTarget.trim() }),
+                        })
+                        addToast(`Transferred ${res.transferredCount} room(s) to ${res.targetUsername}`, 'success')
+                        setDeleteNeedsRoomAction(false)
+                        loadOverview()
+                      } catch (err) {
+                        addToast(err.message || 'Transfer failed', 'error')
+                      } finally {
+                        setTransferringRooms(false)
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded text-xs font-medium cursor-pointer border-none shrink-0"
+                    style={{ background: 'var(--color-accent)', color: '#0a0a0a' }}
+                  >
+                    {transferringRooms ? 'Transferring...' : 'Transfer Rooms'}
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  disabled={purgingRooms}
+                  onClick={async () => {
+                    setPurgingRooms(true)
+                    try {
+                      const res = await authFetch('/api/teacher/rooms', { method: 'DELETE' })
+                      addToast(`Deleted ${res.deletedCount} room(s) and Class Memory`, 'info')
+                      setDeleteNeedsRoomAction(false)
+                      loadOverview()
+                    } catch (err) {
+                      addToast(err.message || 'Unable to delete rooms', 'error')
+                    } finally {
+                      setPurgingRooms(false)
+                    }
+                  }}
+                  className="w-full py-1.5 rounded text-[11px] font-medium cursor-pointer"
+                  style={{ background: 'rgba(239,68,68,0.12)', border: '1px solid rgba(239,68,68,0.35)', color: '#ef4444' }}
+                >
+                  {purgingRooms ? 'Deleting rooms...' : 'Delete My Rooms & Class Memory Instead'}
+                </button>
+              </div>
+            )}
+
+            <div className="flex justify-end gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => setShowDeleteAccountModal(false)}
+                className="px-3 py-1.5 rounded text-xs cursor-pointer bg-transparent"
+                style={{ border: '1px solid var(--color-border)', color: 'var(--color-text-3)' }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingAccount}
+                onClick={async () => {
+                  setDeletingAccount(true)
+                  try {
+                    await authFetch('/api/account', { method: 'DELETE' })
+                    addToast('Account deleted', 'info')
+                    await logout()
+                    navigate('/')
+                  } catch (err) {
+                    if (/owned rooms/i.test(err.message || '')) {
+                      setDeleteNeedsRoomAction(true)
+                      loadOverview()
+                    }
+                    addToast(err.message || 'Unable to delete account', 'error')
+                  } finally {
+                    setDeletingAccount(false)
+                  }
+                }}
+                className="px-4 py-1.5 rounded text-xs font-semibold cursor-pointer border-none"
+                style={{ background: '#ef4444', color: '#ffffff' }}
+              >
+                {deletingAccount ? 'Deleting...' : 'Confirm Delete Account'}
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

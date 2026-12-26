@@ -47,7 +47,8 @@ import {
   signGuestToken, verifyGuestToken, revokeToken, revokeUserTokens, isRegisteredUsername,
   getUserById, acceptUserAiPrivacy, hasValidAiPrivacyConsent,
   issueEmailVerificationToken, verifyEmailByToken, createPasswordResetToken, resetPasswordWithToken,
-  deleteOwnAccount, listAllUsers, updateUserAdmin, deleteUserById, validateProductionConfig,
+  deleteOwnAccount, transferTeacherRooms, deleteTeacherOwnedRooms,
+  listAllUsers, updateUserAdmin, deleteUserById, validateProductionConfig,
   countActiveAdmins
 } from './db/users.js'
 import { safeOn } from './socketValidation.js'
@@ -56,7 +57,7 @@ import {
   getAdminDashboardOverview, getTeacherDashboardOverview, getStudentDashboardOverview, exportStudentData,
   recordAdminAudit
 } from './db/governance.js'
-import { createBackupSnapshot, listBackups, getBackupDir } from './db/backup.js'
+import { createBackupSnapshot, listBackups, getBackupDir, getBackupRetentionCount } from './db/backup.js'
 import {
   createStudyGroup, joinStudyGroupByCode, listUserStudyGroups, getStudyGroupById,
   getStudyGroupByRoomId, addGroupProblem, updateGroupProblem, deleteGroupProblem, isGroupMember
@@ -72,7 +73,8 @@ import {
   ingestKbItem, deleteKbBySource, deleteKbItem, listKbItems,
   retrieveClassChunks, buildClassRagPrompts, ingestHostCodeSnapshots,
   savePendingVoiceChunk, updatePendingVoiceItem, publishPendingVoiceItem,
-  savePendingKbItem, publishPendingKbItem, sanitizePromptText, reembedStaleChunks
+  savePendingKbItem, publishPendingKbItem, sanitizePromptText, reembedStaleChunks,
+  invalidateRoomVectorCache
 } from './ai/kb.js'
 
 const upload = multer({
@@ -3551,6 +3553,7 @@ app.get('/api/ai/privacy-info', (req, res) => {
     providerName: getPublicProviderName(),
     noticeVersion: getAiNoticeVersion(),
     retentionDays: 90,
+    backupRetentionDays: getBackupRetentionCount(),
     dataSent: [
       'Your question text submitted in the AI Help panel',
       'Your currently open editor file (only when "Include my code" is ticked in Coding help mode)',
@@ -4395,13 +4398,89 @@ app.delete('/api/account', requireAuth, (req, res) => {
   try {
     const del = deleteOwnAccount(req.user.id)
     if (!del.deleted) {
-      return res.status(400).json({ error: del.reason || 'Unable to delete account' })
+      const payload = { error: del.reason || 'Unable to delete account' }
+      if (del.ownedRooms) payload.ownedRooms = del.ownedRooms
+      return res.status(del.status || 400).json(payload)
     }
     disconnectUserSockets(req.user.id, 'Your account has been deleted.')
     clearAuthCookies(res)
     res.json({ ok: true, deleted: true })
   } catch (err) {
     res.status(500).json({ error: err.message })
+  }
+})
+
+app.post('/api/teacher/transfer-rooms', requireRole('teacher'), (req, res) => {
+  try {
+    const result = transferTeacherRooms(req.user.id, req.body?.targetUsername)
+    for (const rid of result.roomIds) {
+      const meta = hostOwnerMeta.get(rid)
+      if (meta) {
+        hostOwnerMeta.set(rid, {
+          ...meta,
+          userId: result.targetUserId,
+          username: result.targetUsername,
+        })
+      }
+    }
+    recordAdminAudit({
+      who: req.user.username,
+      actorUserId: req.user.id,
+      actorRole: req.user.role,
+      what: 'teacher:transfer-rooms',
+      target: `user:${result.targetUserId}`,
+      details: `Transferred ${result.transferredCount} room(s) to ${result.targetUsername}`,
+    })
+    res.json({ ok: true, ...result })
+  } catch (err) {
+    res.status(err.status || 400).json({ error: err.message })
+  }
+})
+
+app.delete('/api/teacher/rooms', requireRole('teacher'), (req, res) => {
+  try {
+    const result = deleteTeacherOwnedRooms(req.user.id)
+    for (const rid of result.roomIds) {
+      const active = activeRooms.get(rid)
+      if (active?.saveTimer) clearTimeout(active.saveTimer)
+      activeRooms.delete(rid)
+
+      io.to(rid).emit('room-deleted', { message: 'Room has been deleted by the host' })
+      const sockets = io.sockets.adapter.rooms.get(rid)
+      if (sockets) {
+        for (const sid of sockets) {
+          const s = io.sockets.sockets.get(sid)
+          if (s) {
+            s.leave(rid)
+            s.data.roomId = null
+          }
+        }
+      }
+      const yjsNsp = io._nsps?.get(`/yjs|${rid}`)
+      if (yjsNsp) yjsNsp.disconnectSockets(true)
+
+      roomUsers.delete(rid)
+      roomHosts.delete(rid)
+      roomSpotlights.delete(rid)
+      clearRoomMemberState(rid)
+      callParticipants.delete(rid)
+      hostTouchedCodeFiles.delete(rid)
+      hostIndexedCodeState.delete(rid)
+      hostOwnerMeta.delete(rid)
+      clearVoiceBuffer(rid)
+      invalidateRoomVectorCache(rid)
+    }
+    recordAdminAudit({
+      who: req.user.username,
+      actorUserId: req.user.id,
+      actorRole: req.user.role,
+      what: 'teacher:purge-rooms',
+      target: `user:${req.user.id}`,
+      details: `Purged ${result.deletedCount} owned room(s) and Class Memory`,
+    })
+    res.json({ ok: true, ...result })
+  } catch (err) {
+    res.status(err.status || 500).json({ error: err.message })
   }
 })
 

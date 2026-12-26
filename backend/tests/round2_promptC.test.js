@@ -292,28 +292,39 @@ describe('Round 2 Prompt C: TRUST_PROXY, split limiters with JSON 429, crypto gr
     })
     assert.equal(bobJoinRes.status, 200, 'Legacy short invite code must continue working')
 
-    // Admin deletes Bob -> remove memberships -> new user registering username "BobSquad" inherits ZERO groups
+    // Admin deletes Bob -> remove memberships & retire username so "BobSquad" cannot be re-registered to inherit old groups
     const delBob = await fetch(`${srv.baseUrl}/api/admin/users/${bob.user.id}`, {
       method: 'DELETE',
       headers: { Cookie: adminCookies.headerString, 'X-CSRF-Token': adminCookies.jar.collabos_csrf || '' },
     })
     assert.equal(delBob.status, 200)
 
-    const impostorBob = await registerAndLogin(srv.baseUrl, { username: 'BobSquad', email: 'newbob@example.com' })
+    const dbCheck = new Database(dbPath, { readonly: true })
+    assert.equal(dbCheck.prepare('SELECT COUNT(*) as c FROM study_group_members WHERE user_id = ? OR lower(username) = lower(?)').get(bob.user.id, 'BobSquad').c, 0)
+    dbCheck.close()
+
+    const reuseRes = await fetch(`${srv.baseUrl}/api/auth/register`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ username: 'BobSquad', email: 'newbob@example.com', password: 'Password123!', role: 'student' }),
+    })
+    assert.equal(reuseRes.status, 400, 'Deleted username must be retired and blocked from re-registration')
+
+    const freshBob = await registerAndLogin(srv.baseUrl, { username: 'BobSquadNew', email: 'newbob@example.com' })
     const gList = await (await fetch(`${srv.baseUrl}/api/groups`, {
-      headers: { Cookie: impostorBob.cookies.headerString },
+      headers: { Cookie: freshBob.cookies.headerString },
     })).json()
-    assert.equal(gList.groups.length, 0, 'New user reusing deleted username must not inherit old squad memberships')
+    assert.equal(gList.groups.length, 0, 'New user must not inherit old squad memberships')
 
     const addProbDenied = await fetch(`${srv.baseUrl}/api/groups/${group.id}/problems`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
-        Cookie: impostorBob.cookies.headerString,
-        'X-CSRF-Token': impostorBob.cookies.jar.collabos_csrf || '',
+        Cookie: freshBob.cookies.headerString,
+        'X-CSRF-Token': freshBob.cookies.jar.collabos_csrf || '',
       },
       body: JSON.stringify({ title: 'Sneaky Problem' }),
     })
-    assert.equal(addProbDenied.status, 403, 'New user reusing deleted username must not have group access')
+    assert.equal(addProbDenied.status, 403, 'New user must not have group access')
   })
 })

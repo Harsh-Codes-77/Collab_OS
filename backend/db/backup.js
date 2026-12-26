@@ -7,6 +7,10 @@ import { getDb, closeDb, DB_PATH } from './index.js'
 const DEFAULT_BACKUP_DIR = '/data/backups'
 const DEFAULT_RETENTION_COUNT = 14
 
+export function getBackupRetentionCount() {
+  return Math.max(1, parseInt(process.env.DB_BACKUP_KEEP || String(DEFAULT_RETENTION_COUNT), 10) || DEFAULT_RETENTION_COUNT)
+}
+
 export function getBackupDir() {
   const raw = (process.env.DB_BACKUP_DIR || '').trim()
   return path.resolve(raw || DEFAULT_BACKUP_DIR)
@@ -40,8 +44,8 @@ export function listBackups(backupDir = getBackupDir()) {
   return items
 }
 
-export function pruneOldBackups(backupDir = getBackupDir(), keep = DEFAULT_RETENTION_COUNT) {
-  const maxKeep = Math.max(1, Math.floor(Number(keep) || DEFAULT_RETENTION_COUNT))
+export function pruneOldBackups(backupDir = getBackupDir(), keep = getBackupRetentionCount()) {
+  const maxKeep = Math.max(1, Math.floor(Number(keep) || getBackupRetentionCount()))
   const backups = listBackups(backupDir)
   let prunedCount = 0
   for (const old of backups.slice(maxKeep)) {
@@ -55,9 +59,9 @@ export function pruneOldBackups(backupDir = getBackupDir(), keep = DEFAULT_RETEN
 
 /**
  * Create a self-contained SQLite backup via VACUUM INTO (never copying the live WAL file),
- * write atomically to /data/backups/collabos-YYYY-MM-DD.db, and prune old backups past 14.
+ * write atomically to /data/backups/collabos-YYYY-MM-DD.db, and prune old backups.
  */
-export function createBackupSnapshot({ backupDir = getBackupDir(), keep = DEFAULT_RETENTION_COUNT, date = new Date() } = {}) {
+export function createBackupSnapshot({ backupDir = getBackupDir(), keep = getBackupRetentionCount(), date = new Date() } = {}) {
   fs.mkdirSync(backupDir, { recursive: true })
   const filename = `collabos-${formatBackupDate(date)}.db`
   const finalPath = path.join(backupDir, filename)

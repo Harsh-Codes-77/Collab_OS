@@ -420,6 +420,11 @@ function runMigrations(db) {
       when_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
 
+    CREATE TABLE IF NOT EXISTS retired_usernames (
+      username_lower TEXT PRIMARY KEY,
+      deleted_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE VIRTUAL TABLE IF NOT EXISTS kb_chunks_fts USING fts5(
       chunk_id UNINDEXED,
       room_id UNINDEXED,

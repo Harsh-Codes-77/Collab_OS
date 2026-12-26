@@ -182,7 +182,9 @@ export function isRegisteredUsername(username) {
   if (!clean) return false
   const db = getDb()
   const row = db.prepare('SELECT id FROM users WHERE lower(username) = lower(?) LIMIT 1').get(clean)
-  return !!row
+  if (row) return true
+  const retired = db.prepare('SELECT 1 FROM retired_usernames WHERE username_lower = lower(?) LIMIT 1').get(clean)
+  return !!retired
 }
 
 export async function ensureSeedUsers() {
@@ -230,7 +232,8 @@ export async function registerUser({ username, email, password, role = 'student'
   }
 
   const dup = db.prepare('SELECT id FROM users WHERE lower(username) = lower(?) OR lower(email) = lower(?)').get(cleanName, cleanEmail)
-  if (dup) {
+  const retired = db.prepare('SELECT 1 FROM retired_usernames WHERE username_lower = lower(?) LIMIT 1').get(cleanName)
+  if (dup || retired) {
     throw new Error('An account with that username or email already exists')
   }
 
@@ -454,52 +457,282 @@ export function updateUserAdmin(userId, { role, status }) {
   return getUserById(userId)
 }
 
+function escapeRegExp(str) {
+  return String(str).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+}
+
+export function listOwnedRoomsForUser(userId, dbConn = null) {
+  const db = dbConn || getDb()
+  return db.prepare(`
+    SELECT id, name, mode, created_at
+    FROM rooms
+    WHERE owner_user_id = ? AND COALESCE(deleted_at, '') = ''
+    ORDER BY created_at DESC
+  `).all(userId)
+}
+
+export function transferTeacherRooms(userId, targetUsername) {
+  const db = getDb()
+  const source = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(userId)
+  if (!source) {
+    const err = new Error('User not found')
+    err.status = 404
+    throw err
+  }
+  const cleanTarget = String(targetUsername || '').trim()
+  if (!cleanTarget) {
+    const err = new Error('Target teacher username is required')
+    err.status = 400
+    throw err
+  }
+  const target = db.prepare('SELECT id, username, role, status FROM users WHERE lower(username) = lower(?)').get(cleanTarget)
+  if (!target || target.status !== 'active' || (target.role !== 'teacher' && target.role !== 'admin')) {
+    const err = new Error('Target must be an active teacher or admin account')
+    err.status = 400
+    throw err
+  }
+  if (target.id === source.id) {
+    const err = new Error('Cannot transfer rooms to yourself')
+    err.status = 400
+    throw err
+  }
+
+  return db.transaction(() => {
+    const owned = listOwnedRoomsForUser(source.id, db)
+    const roomIds = owned.map((r) => r.id)
+    if (roomIds.length === 0) {
+      return { transferredCount: 0, targetUserId: target.id, targetUsername: target.username, roomIds: [] }
+    }
+    db.prepare(`
+      UPDATE rooms
+      SET owner_user_id = ?, host_session_id = ?
+      WHERE owner_user_id = ? AND COALESCE(deleted_at, '') = ''
+    `).run(target.id, target.username, source.id)
+    for (const rid of roomIds) {
+      db.prepare('UPDATE kb_items SET created_by = ? WHERE room_id = ? AND lower(created_by) = lower(?)')
+        .run(target.username, rid, source.username)
+    }
+    return {
+      transferredCount: roomIds.length,
+      targetUserId: target.id,
+      targetUsername: target.username,
+      roomIds,
+    }
+  })()
+}
+
+export function deleteTeacherOwnedRooms(userId) {
+  const db = getDb()
+  const source = db.prepare('SELECT id, username FROM users WHERE id = ?').get(userId)
+  if (!source) {
+    const err = new Error('User not found')
+    err.status = 404
+    throw err
+  }
+
+  return db.transaction(() => {
+    const owned = db.prepare('SELECT id FROM rooms WHERE owner_user_id = ?').all(source.id)
+    const roomIds = owned.map((r) => r.id)
+    for (const rid of roomIds) {
+      db.prepare('DELETE FROM kb_chunks_fts WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM kb_chunks WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM kb_items WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM ai_question_logs WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM ai_usage WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM room_notes WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM checkpoints WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM chat_messages WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM comments WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM exam_proctor_events WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM exam_drafts WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM exam_submissions WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM exam_questions WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM exams WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM assignment_submissions WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM assignments WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM interview_evaluations WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM grade_change_requests WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM grade_audit_logs WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM room_participants WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM room_member_state WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM room_bans WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM yjs_snapshots WHERE room_id = ?').run(rid)
+      db.prepare('UPDATE study_groups SET room_id = NULL WHERE room_id = ?').run(rid)
+      db.prepare('DELETE FROM rooms WHERE id = ?').run(rid)
+    }
+    return { deletedCount: roomIds.length, roomIds }
+  })()
+}
+
+export function cleanupUserReferencesTx(db, existing) {
+  const userId = existing.id
+  const username = existing.username
+
+  db.prepare('INSERT OR IGNORE INTO retired_usernames (username_lower) VALUES (lower(?))').run(username)
+
+  // Unlink any remaining room references (soft-deleted rooms or admin-deleted teacher rooms)
+  db.prepare('UPDATE rooms SET owner_user_id = NULL WHERE owner_user_id = ?').run(userId)
+  db.prepare("UPDATE rooms SET host_session_id = '' WHERE lower(host_session_id) = lower(?)").run(username)
+
+  db.prepare('DELETE FROM room_participants WHERE user_id = ? OR lower(username) = lower(?)').run(userId, username)
+  db.prepare('DELETE FROM room_member_state WHERE user_id = ?').run(userId)
+  db.prepare('DELETE FROM room_bans WHERE user_id = ?').run(userId)
+  db.prepare("UPDATE room_bans SET banned_by = 'Deleted user' WHERE lower(banned_by) = lower(?)").run(username)
+  db.prepare('DELETE FROM sessions WHERE lower(username) = lower(?)').run(username)
+
+  db.prepare("UPDATE chat_messages SET username = 'Deleted user' WHERE lower(username) = lower(?)").run(username)
+  db.prepare('DELETE FROM checkpoints WHERE lower(author) = lower(?)').run(username)
+
+  db.prepare("DELETE FROM room_notes WHERE owner_user_id = ? OR (scope = 'personal' AND lower(owner_username) = lower(?))").run(userId, username)
+  db.prepare('UPDATE room_notes SET owner_user_id = NULL WHERE owner_user_id = ?').run(userId)
+  db.prepare("UPDATE room_notes SET owner_username = 'Deleted user' WHERE lower(owner_username) = lower(?)").run(username)
+  db.prepare("UPDATE room_notes SET updated_by = 'Deleted user' WHERE lower(updated_by) = lower(?)").run(username)
+
+  db.prepare('DELETE FROM exam_drafts WHERE user_id = ? OR lower(username) = lower(?)').run(userId, username)
+
+  db.prepare(`
+    DELETE FROM exam_submissions
+    WHERE (user_id = ? OR lower(username) = lower(?))
+      AND room_id NOT IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 1)
+  `).run(userId, username)
+  db.prepare(`
+    UPDATE exam_submissions
+    SET user_id = NULL, username = 'Deleted user', session_token = NULL
+    WHERE (user_id = ? OR lower(username) = lower(?))
+      AND room_id IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 1)
+  `).run(userId, username)
+
+  db.prepare(`
+    DELETE FROM exam_proctor_events
+    WHERE (user_id = ? OR lower(username) = lower(?))
+      AND room_id NOT IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 1)
+  `).run(userId, username)
+  db.prepare(`
+    UPDATE exam_proctor_events
+    SET user_id = NULL, username = 'Deleted user'
+    WHERE (user_id = ? OR lower(username) = lower(?))
+      AND room_id IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 1)
+  `).run(userId, username)
+
+  db.prepare("UPDATE assignments SET created_by = 'Deleted user' WHERE lower(created_by) = lower(?)").run(username)
+
+  db.prepare(`
+    DELETE FROM assignment_submissions
+    WHERE (user_id = ? OR lower(username) = lower(?))
+      AND room_id NOT IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 1)
+  `).run(userId, username)
+  db.prepare(`
+    UPDATE assignment_submissions
+    SET user_id = NULL, username = 'Deleted user'
+    WHERE (user_id = ? OR lower(username) = lower(?))
+      AND room_id IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 1)
+  `).run(userId, username)
+  db.prepare("UPDATE assignment_submissions SET graded_by = 'Deleted user' WHERE lower(graded_by) = lower(?)").run(username)
+
+  db.prepare(`
+    DELETE FROM grade_change_requests
+    WHERE lower(student_username) = lower(?)
+      AND room_id NOT IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 1)
+  `).run(username)
+  db.prepare(`
+    UPDATE grade_change_requests
+    SET student_username = 'Deleted user'
+    WHERE lower(student_username) = lower(?)
+      AND room_id IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 1)
+  `).run(username)
+  db.prepare("UPDATE grade_change_requests SET requested_by = 'Deleted user' WHERE lower(requested_by) = lower(?)").run(username)
+  db.prepare("UPDATE grade_change_requests SET resolved_by = 'Deleted user' WHERE lower(resolved_by) = lower(?)").run(username)
+
+  db.prepare(`
+    DELETE FROM grade_audit_logs
+    WHERE lower(student_username) = lower(?)
+      AND room_id NOT IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 1)
+  `).run(username)
+  db.prepare(`
+    UPDATE grade_audit_logs
+    SET student_username = 'Deleted user'
+    WHERE lower(student_username) = lower(?)
+      AND room_id IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 1)
+  `).run(username)
+  db.prepare("UPDATE grade_audit_logs SET actor_username = 'Deleted user' WHERE lower(actor_username) = lower(?)").run(username)
+
+  db.prepare("UPDATE study_groups SET created_by = 'Deleted user' WHERE lower(created_by) = lower(?)").run(username)
+  db.prepare('DELETE FROM study_group_members WHERE user_id = ? OR lower(username) = lower(?)').run(userId, username)
+  db.prepare("UPDATE study_group_problems SET assigned_to = '' WHERE lower(assigned_to) = lower(?)").run(username)
+  db.prepare("UPDATE study_group_problems SET added_by = 'Deleted user' WHERE lower(added_by) = lower(?)").run(username)
+
+  db.prepare('DELETE FROM ai_usage WHERE user_id = ?').run(userId)
+  db.prepare('DELETE FROM ai_question_logs WHERE user_id = ? OR lower(username) = lower(?)').run(userId, username)
+  db.prepare("UPDATE kb_items SET created_by = 'Deleted user' WHERE lower(created_by) = lower(?)").run(username)
+
+  const auditRows = db.prepare(`
+    SELECT id, who, actor_user_id, target, details
+    FROM admin_audit_logs
+    WHERE actor_user_id = ?
+       OR lower(who) = lower(?)
+       OR lower(target) LIKE ?
+       OR lower(details) LIKE ?
+       OR lower(target) LIKE ?
+       OR lower(details) LIKE ?
+  `).all(
+    userId,
+    username,
+    `%${userId.toLowerCase()}%`,
+    `%${userId.toLowerCase()}%`,
+    `%${username.toLowerCase()}%`,
+    `%${username.toLowerCase()}%`,
+  )
+  const idRegex = new RegExp(escapeRegExp(userId), 'gi')
+  const nameRegex = new RegExp(escapeRegExp(username), 'gi')
+  const updAudit = db.prepare('UPDATE admin_audit_logs SET who = ?, actor_user_id = ?, target = ?, details = ? WHERE id = ?')
+  for (const row of auditRows) {
+    const newWho = String(row.who || '').toLowerCase() === username.toLowerCase() ? 'Deleted user' : row.who
+    const newActorId = row.actor_user_id === userId ? '' : row.actor_user_id
+    const newTarget = String(row.target || '').replace(idRegex, '[deleted]').replace(nameRegex, 'Deleted user')
+    const newDetails = String(row.details || '').replace(idRegex, '[deleted]').replace(nameRegex, 'Deleted user')
+    updAudit.run(newWho, newActorId, newTarget, newDetails, row.id)
+  }
+
+  const res = db.prepare('DELETE FROM users WHERE id = ?').run(userId)
+  db.prepare('DELETE FROM revoked_users WHERE user_id = ?').run(userId)
+  return res.changes > 0
+}
+
 export function deleteUserById(userId) {
   const db = getDb()
   revokeUserTokens(userId)
-  const existing = db.prepare('SELECT id, username FROM users WHERE id = ?').get(userId)
+  const existing = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(userId)
   if (!existing) return false
-  const tx = db.transaction(() => {
-    db.prepare('DELETE FROM study_group_members WHERE user_id = ? OR (user_id IS NULL AND lower(username) = lower(?))').run(userId, existing.username)
-    return db.prepare('DELETE FROM users WHERE id = ?').run(userId)
-  })
-  const res = tx()
-  return res.changes > 0
+  return db.transaction(() => cleanupUserReferencesTx(db, existing))()
 }
 
 /**
  * Self-service account deletion:
- * - Removes AI logs, AI usage rows, personal notes, drafts, group memberships & room participation.
- * - Deletes exam/assignment submissions & proctor events in rooms where keep_records = 0;
- *   anonymizes them (user_id = NULL, username = 'Deleted Student') where teacher marked keep_records = 1.
+ * - Removes AI logs, AI usage rows, personal notes, drafts, checkpoints, group memberships & room participation.
+ * - Teachers who still own active rooms get 409 conflict until rooms are transferred or purged.
+ * - Deletes exam/assignment submissions, grade requests/audit logs & proctor events in rooms where keep_records = 0;
+ *   anonymizes them where teacher marked keep_records = 1.
  */
 export function deleteOwnAccount(userId) {
   const db = getDb()
   const existing = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(userId)
-  if (!existing) return { deleted: false, reason: 'User not found' }
+  if (!existing) return { deleted: false, status: 404, reason: 'User not found' }
   if (existing.role === 'admin') {
-    return { deleted: false, reason: 'Admin accounts cannot be self-deleted' }
+    return { deleted: false, status: 400, reason: 'Admin accounts cannot be self-deleted' }
+  }
+  if (existing.role === 'teacher') {
+    const ownedRooms = listOwnedRoomsForUser(userId, db)
+    if (ownedRooms.length > 0) {
+      return {
+        deleted: false,
+        status: 409,
+        reason: 'Transfer or delete your owned rooms before deleting your account',
+        ownedRooms,
+      }
+    }
   }
   revokeUserTokens(userId)
-  db.transaction(() => {
-    db.prepare('DELETE FROM ai_question_logs WHERE user_id = ?').run(userId)
-    db.prepare('DELETE FROM ai_usage WHERE user_id = ?').run(userId)
-    db.prepare("DELETE FROM room_notes WHERE owner_user_id = ? OR (scope = 'personal' AND lower(owner_username) = lower(?))").run(userId, existing.username)
-    db.prepare('DELETE FROM exam_drafts WHERE user_id = ?').run(userId)
-    db.prepare('DELETE FROM study_group_members WHERE user_id = ? OR (user_id IS NULL AND lower(username) = lower(?))').run(userId, existing.username)
-    db.prepare('DELETE FROM room_participants WHERE user_id = ?').run(userId)
-
-    db.prepare('DELETE FROM exam_submissions WHERE user_id = ? AND room_id IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 0)').run(userId)
-    db.prepare("UPDATE exam_submissions SET user_id = NULL, username = 'Deleted Student' WHERE user_id = ? AND room_id IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 1)").run(userId)
-
-    db.prepare('DELETE FROM assignment_submissions WHERE user_id = ? AND room_id IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 0)').run(userId)
-    db.prepare("UPDATE assignment_submissions SET user_id = NULL, username = 'Deleted Student' WHERE user_id = ? AND room_id IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 1)").run(userId)
-
-    db.prepare('DELETE FROM exam_proctor_events WHERE user_id = ? AND room_id IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 0)').run(userId)
-    db.prepare("UPDATE exam_proctor_events SET user_id = NULL, username = 'Deleted Student' WHERE user_id = ? AND room_id IN (SELECT id FROM rooms WHERE COALESCE(keep_records, 0) = 1)").run(userId)
-
-    db.prepare('DELETE FROM users WHERE id = ?').run(userId)
-  })()
+  db.transaction(() => cleanupUserReferencesTx(db, existing))()
   return { deleted: true }
 }
 

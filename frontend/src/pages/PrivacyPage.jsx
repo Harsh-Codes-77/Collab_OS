@@ -95,10 +95,13 @@ export default function PrivacyPage() {
               <Trash2 size={16} /> Download or Delete Your Data
             </div>
             <p className="text-xs leading-relaxed" style={{ color: 'var(--color-text-4)' }}>
-              Students can use <strong>Download my data</strong> (JSON export), <strong>Delete my AI history</strong>, and <strong>Delete my account</strong> directly in the <strong>Student Dashboard</strong>. Deleting an account removes AI logs, usage rows, personal notes, and group memberships; grades are kept anonymized only for rooms where the teacher enabled <strong>keep records</strong>.
+              Students can use <strong>Download my data</strong> (complete JSON export including profile, sessions, AI questions, grades, chat messages, checkpoints, personal notes, and submission answers), <strong>Delete my AI history</strong>, and <strong>Delete my account</strong> directly in the <strong>Student Dashboard</strong>. Deleting an account removes personal notes, drafts, checkpoints, AI logs, usage rows, and group memberships; shared chat/grade references are anonymized, and grades are retained anonymized only for rooms where the teacher enabled <strong>keep records</strong>. Deleted usernames are retired so they cannot be re-registered.
+            </p>
+            <p className="text-xs leading-relaxed" style={{ color: 'var(--color-text-4)' }}>
+              Database backups keep deleted data for up to <strong>{info.backupRetentionDays || 14} days</strong> (configured via <code>DB_BACKUP_KEEP</code>) before older snapshots are automatically pruned.
             </p>
             <p className="text-xs leading-relaxed" style={{ color: 'var(--color-text-3)' }}>
-              Teachers can delete Class Memory items in the <strong>Class knowledge</strong> tab and clear room AI question logs from the <strong>Teacher Dashboard</strong>.
+              Teachers can delete Class Memory items in the <strong>Class knowledge</strong> tab, clear room AI question logs from the <strong>Teacher Dashboard</strong>, and transfer or delete their hosted rooms before deleting their account.
             </p>
           </div>
         </section>

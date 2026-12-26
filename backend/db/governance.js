@@ -363,6 +363,102 @@ export function exportStudentData(userId) {
     WHERE m.user_id = ?
   `).all(userId)
 
+  const chatMessages = profile
+    ? db.prepare(`
+        SELECT id, room_id as roomId, message,
+               strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as createdAt
+        FROM chat_messages
+        WHERE lower(username) = lower(?)
+        ORDER BY id DESC
+      `).all(profile.username)
+    : []
+
+  const checkpoints = profile
+    ? db.prepare(`
+        SELECT id, room_id as roomId, label,
+               strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as createdAt
+        FROM checkpoints
+        WHERE lower(author) = lower(?)
+        ORDER BY created_at DESC
+      `).all(profile.username)
+    : []
+
+  const personalNotes = db.prepare(`
+    SELECT id, room_id as roomId, scope, title, content,
+           strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as createdAt,
+           strftime('%Y-%m-%dT%H:%M:%SZ', updated_at) as updatedAt
+    FROM room_notes
+    WHERE owner_user_id = ? OR (scope = 'personal' AND lower(owner_username) = lower(?))
+    ORDER BY updated_at DESC
+  `).all(userId, profile?.username || '')
+
+  const rawExamSubs = db.prepare(`
+    SELECT s.id, s.room_id as roomId, s.question_id as questionId, q.title as questionTitle, q.type as questionType,
+           s.answer_code as answerCode, s.selected_option as selectedOption, s.language,
+           s.attempt_number as attemptNumber, s.score, s.max_score as maxScore,
+           s.passed_tests as passedTests, s.total_tests as totalTests, s.test_results,
+           COALESCE(e.results_released, 0) as results_released,
+           strftime('%Y-%m-%dT%H:%M:%SZ', s.submitted_at) as submittedAt
+    FROM exam_submissions s
+    JOIN exam_questions q ON s.question_id = q.id
+    LEFT JOIN exams e ON e.room_id = s.room_id
+    WHERE s.user_id = ?
+    ORDER BY s.submitted_at DESC
+  `).all(userId)
+
+  const examSubmissions = rawExamSubs.map((row) => {
+    const formatted = formatStudentExamSubmission(row, {
+      questionType: row.questionType,
+      resultsReleased: !!row.results_released,
+      isHost: false,
+    })
+    return {
+      id: row.id,
+      roomId: row.roomId,
+      questionId: row.questionId,
+      questionTitle: row.questionTitle,
+      questionType: row.questionType,
+      language: row.language,
+      answerCode: row.answerCode,
+      selectedOption: row.selectedOption,
+      attemptNumber: row.attemptNumber,
+      score: formatted.score,
+      maxScore: row.maxScore,
+      passedTests: formatted.passed_tests,
+      totalTests: formatted.total_tests,
+      resultsPending: formatted.resultsPending,
+      submittedAt: row.submittedAt,
+    }
+  })
+
+  const assignmentSubmissions = db.prepare(`
+    SELECT s.id, s.room_id as roomId, s.assignment_id as assignmentId, a.title as assignmentTitle,
+           s.files_json, s.notes, s.status, s.score, s.max_points as maxPoints, s.feedback,
+           strftime('%Y-%m-%dT%H:%M:%SZ', s.submitted_at) as submittedAt,
+           strftime('%Y-%m-%dT%H:%M:%SZ', s.graded_at) as gradedAt
+    FROM assignment_submissions s
+    JOIN assignments a ON a.id = s.assignment_id
+    WHERE s.user_id = ?
+    ORDER BY s.submitted_at DESC
+  `).all(userId).map((row) => {
+    let files = []
+    try { files = JSON.parse(row.files_json || '[]') || [] } catch {}
+    return {
+      id: row.id,
+      roomId: row.roomId,
+      assignmentId: row.assignmentId,
+      assignmentTitle: row.assignmentTitle,
+      files,
+      notes: row.notes,
+      status: row.status,
+      score: row.score,
+      maxPoints: row.maxPoints,
+      feedback: row.feedback,
+      submittedAt: row.submittedAt,
+      gradedAt: row.gradedAt,
+    }
+  })
+
   return {
     exportedAt: new Date().toISOString(),
     profile: profile ? { ...profile, emailVerified: Boolean(profile.emailVerified) } : null,
@@ -373,5 +469,10 @@ export function exportStudentData(userId) {
       assignmentMarks: overview.assignmentMarks,
     },
     groups,
+    chatMessages,
+    checkpoints,
+    personalNotes,
+    examSubmissions,
+    assignmentSubmissions,
   }
 }
