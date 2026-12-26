@@ -19,6 +19,7 @@ export default function StudentPanel() {
   const [joiningRoom, setJoiningRoom] = useState(false)
   const [fetching, setFetching] = useState(true)
   const [showDeleteAccountModal, setShowDeleteAccountModal] = useState(false)
+  const [deletePassword, setDeletePassword] = useState('')
   const [deletingAccount, setDeletingAccount] = useState(false)
 
   useEffect(() => {
@@ -152,7 +153,10 @@ export default function StudentPanel() {
   const handleDeleteAccount = async () => {
     setDeletingAccount(true)
     try {
-      await authFetch('/api/account', { method: 'DELETE' })
+      await authFetch('/api/account', {
+        method: 'DELETE',
+        body: JSON.stringify({ password: deletePassword }),
+      })
       addToast('Account deleted', 'info')
       await logout()
       navigate('/')
@@ -160,6 +164,7 @@ export default function StudentPanel() {
       addToast(err.message || 'Unable to delete account', 'error')
     } finally {
       setDeletingAccount(false)
+      setDeletePassword('')
       setShowDeleteAccountModal(false)
     }
   }
@@ -363,13 +368,25 @@ export default function StudentPanel() {
             <p className="text-xs leading-relaxed m-0" style={{ color: 'var(--color-text-4)' }}>
               This permanently removes your account, AI question logs, AI usage rows, personal notes, and group memberships. Grades are removed for standard rooms and kept anonymized only in rooms where your teacher enabled <strong>keep records</strong>.
             </p>
+            <div className="space-y-1">
+              <label htmlFor="student-delete-password" className="eyebrow" style={{ fontSize: '10px' }}>Current Password</label>
+              <input
+                id="student-delete-password"
+                type="password"
+                value={deletePassword}
+                onChange={e => setDeletePassword(e.target.value)}
+                placeholder="Enter your password to confirm"
+                className="w-full px-3 py-1.5 rounded text-xs outline-none"
+                style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+              />
+            </div>
             <div className="flex justify-end gap-2 pt-2">
-              <button type="button" onClick={() => setShowDeleteAccountModal(false)} className="px-3 py-1.5 rounded text-xs cursor-pointer bg-transparent" style={{ border: '1px solid var(--color-border)', color: 'var(--color-text-3)' }}>
+              <button type="button" onClick={() => { setShowDeleteAccountModal(false); setDeletePassword('') }} className="px-3 py-1.5 rounded text-xs cursor-pointer bg-transparent" style={{ border: '1px solid var(--color-border)', color: 'var(--color-text-3)' }}>
                 Cancel
               </button>
               <button
                 type="button"
-                disabled={deletingAccount}
+                disabled={deletingAccount || !deletePassword}
                 onClick={handleDeleteAccount}
                 className="px-4 py-1.5 rounded text-xs font-semibold cursor-pointer border-none disabled:opacity-50"
                 style={{ background: 'var(--color-error)', color: '#fff' }}

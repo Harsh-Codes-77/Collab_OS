@@ -189,27 +189,17 @@ function decodeQuotedPrintable(raw) {
     const vMatch = verifyMail.match(/token=([a-f0-9]+)/i)
     assert.ok(vMatch, 'Verification email must contain token link')
 
-    // Unverified student requesting reset -> same generic 200 answer, but NO reset email sent & NO reset_token_hash stored
-    const unvForgot = await fetch(`${srv.baseUrl}/api/auth/forgot`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ email: 'verifystu@test.local' }),
-    })
-    assert.equal(unvForgot.status, 200)
-    const unvJson = await unvForgot.json()
-    await new Promise((r) => setTimeout(r, 100))
-    assert.equal(smtp.messages.length, 1, 'Unverified account must NOT trigger a password reset email')
-
-    // Nonexistent email returns exact same status & message (anti-enumeration)
+    // Active student requesting reset (even before clicking verify link) gets generic 200 and reset email;
+    // unknown email gets identical 200 answer (anti-enumeration)
     const missForgot = await fetch(`${srv.baseUrl}/api/auth/forgot`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: 'doesnotexist@test.local' }),
     })
     assert.equal(missForgot.status, 200)
-    assert.deepEqual(await missForgot.json(), unvJson)
+    const missJson = await missForgot.json()
 
-    // Verify email via token
+    // Verify email via POST token
     const verifyRes = await fetch(`${srv.baseUrl}/api/auth/verify-email`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -217,15 +207,16 @@ function decodeQuotedPrintable(raw) {
     })
     assert.equal(verifyRes.status, 200)
 
-    // Verified student requests forgot password -> receives reset email; token stored hashed in DB
+    // Student requests forgot password -> receives reset email with same response; token stored hashed in DB
     const fRes = await fetch(`${srv.baseUrl}/api/auth/forgot`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: 'verifystu@test.local' }),
     })
     assert.equal(fRes.status, 200)
+    assert.deepEqual(await fRes.json(), missJson)
     await new Promise((r) => setTimeout(r, 150))
-    assert.equal(smtp.messages.length, 2, 'Verified student must receive reset email')
+    assert.equal(smtp.messages.length, 2, 'Student must receive reset email')
     const resetMail = decodeQuotedPrintable(smtp.messages[1].raw)
     const rMatch = resetMail.match(/token=([a-f0-9]+)/i)
     assert.ok(rMatch)
@@ -266,17 +257,17 @@ function decodeQuotedPrintable(raw) {
     })
     assert.equal(newLogin.status, 200)
 
-    // Rate limit 5/hr per IP & email on /api/auth/forgot (already hit 3 above, 3 more hits 429)
+    // Rate limit 5/hr per target email on /api/auth/forgot (already hit 1 above, 5 more hits 429)
     let got429 = false
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 6; i++) {
       const rl = await fetch(`${srv.baseUrl}/api/auth/forgot`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email: `other${i}@test.local` }),
+        body: JSON.stringify({ email: 'verifystu@test.local' }),
       })
       if (rl.status === 429) got429 = true
     }
-    assert.equal(got429, true, '/api/auth/forgot must enforce 5/hour rate limit')
+    assert.equal(got429, true, '/api/auth/forgot must enforce 5/hour rate limit per email')
   })
 
   it('N.3, N.4, N.5 & N.6: Consent checks provider+version, student export/history delete/account delete respect keep_records, purgeOldAiHistory cleans logs+old usage into daily totals, PrivacyPage & frontend match', async (t) => {
@@ -451,7 +442,7 @@ function decodeQuotedPrintable(raw) {
     const delAccRes = await fetch(`${srv2.baseUrl}/api/account`, {
       method: 'DELETE',
       headers: { 'Content-Type': 'application/json', Cookie: stu2.headerString, 'X-CSRF-Token': stu2.jar.collabos_csrf || '' },
-      body: JSON.stringify({ confirm: 'DELETE' }),
+      body: JSON.stringify({ confirm: 'DELETE', password: 'Password123!' }),
     })
     assert.equal(delAccRes.status, 200)
 

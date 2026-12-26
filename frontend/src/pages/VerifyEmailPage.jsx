@@ -6,38 +6,49 @@ import { BACKEND_URL } from '../utils/helpers'
 export default function VerifyEmailPage() {
   const [searchParams] = useSearchParams()
   const token = searchParams.get('token') || ''
-  const [status, setStatus] = useState(token ? 'verifying' : 'missing') // 'verifying' | 'ok' | 'error' | 'missing'
+  const [status, setStatus] = useState(token ? 'ready' : 'missing') // 'ready' | 'verifying' | 'ok' | 'error' | 'missing'
   const [message, setMessage] = useState('')
 
   useEffect(() => {
     if (!token) return
     let cancelled = false
-    fetch(`${BACKEND_URL}/api/auth/verify-email`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ token }),
-    })
+    fetch(`${BACKEND_URL}/api/auth/verify-email?token=${encodeURIComponent(token)}`)
       .then((res) => res.json().then((body) => ({ ok: res.ok, body })))
       .then(({ ok, body }) => {
         if (cancelled) return
-        if (ok) {
-          setStatus('ok')
-          setMessage(body.message || 'Email verified successfully.')
-        } else {
+        if (!ok || !body.valid) {
           setStatus('error')
           setMessage(body.error || 'Invalid or expired verification link.')
         }
       })
-      .catch(() => {
-        if (!cancelled) {
-          setStatus('error')
-          setMessage('Unable to verify email right now.')
-        }
-      })
+      .catch(() => {})
     return () => {
       cancelled = true
     }
   }, [token])
+
+  const handleVerify = async () => {
+    if (!token) return
+    setStatus('verifying')
+    try {
+      const res = await fetch(`${BACKEND_URL}/api/auth/verify-email`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ token }),
+      })
+      const body = await res.json().catch(() => ({}))
+      if (res.ok) {
+        setStatus('ok')
+        setMessage(body.message || 'Email verified successfully.')
+      } else {
+        setStatus('error')
+        setMessage(body.error || 'Invalid or expired verification link.')
+      }
+    } catch {
+      setStatus('error')
+      setMessage('Unable to verify email right now.')
+    }
+  }
 
   return (
     <div className="min-h-screen flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
@@ -52,6 +63,21 @@ export default function VerifyEmailPage() {
           <MailCheck size={24} className="mx-auto" style={{ color: 'var(--color-accent)' }} />
           <h1 className="text-lg font-bold m-0" style={{ fontFamily: 'var(--font-display)' }}>Email Verification</h1>
 
+          {status === 'ready' && (
+            <div className="space-y-3">
+              <p className="text-xs m-0" style={{ color: 'var(--color-text-3)' }}>
+                Click below to confirm and verify your email address.
+              </p>
+              <button
+                type="button"
+                onClick={handleVerify}
+                className="px-4 py-2 rounded-md text-xs font-semibold cursor-pointer border-none"
+                style={{ background: 'var(--color-accent)', color: '#0a0a0a' }}
+              >
+                Confirm & Verify Email
+              </button>
+            </div>
+          )}
           {status === 'verifying' && (
             <p className="text-xs" style={{ color: 'var(--color-text-3)' }}>Verifying your email token...</p>
           )}

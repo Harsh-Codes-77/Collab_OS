@@ -133,7 +133,8 @@ describe('Prompt S: Complete data map, thorough account deletion, retired userna
     // Delete student account
     const delRes = await fetch(`${srv.baseUrl}/api/account`, {
       method: 'DELETE',
-      headers: { Cookie: stu.cookies.headerString, 'X-CSRF-Token': stu.cookies.jar.collabos_csrf || '' },
+      headers: { 'Content-Type': 'application/json', Cookie: stu.cookies.headerString, 'X-CSRF-Token': stu.cookies.jar.collabos_csrf || '' },
+      body: JSON.stringify({ password: 'Password123!' }),
     })
     assert.equal(delRes.status, 200)
 
@@ -201,7 +202,8 @@ describe('Prompt S: Complete data map, thorough account deletion, retired userna
 
     const conflictRes = await fetch(`${srv.baseUrl}/api/account`, {
       method: 'DELETE',
-      headers: { Cookie: profA.cookies.headerString, 'X-CSRF-Token': profA.cookies.jar.collabos_csrf || '' },
+      headers: { 'Content-Type': 'application/json', Cookie: profA.cookies.headerString, 'X-CSRF-Token': profA.cookies.jar.collabos_csrf || '' },
+      body: JSON.stringify({ password: 'Password123!' }),
     })
     assert.equal(conflictRes.status, 409, 'Teacher owning rooms must receive 409 on account delete')
     const conflictJson = await conflictRes.json()
@@ -217,7 +219,8 @@ describe('Prompt S: Complete data map, thorough account deletion, retired userna
 
     const delA = await fetch(`${srv.baseUrl}/api/account`, {
       method: 'DELETE',
-      headers: { Cookie: profA.cookies.headerString, 'X-CSRF-Token': profA.cookies.jar.collabos_csrf || '' },
+      headers: { 'Content-Type': 'application/json', Cookie: profA.cookies.headerString, 'X-CSRF-Token': profA.cookies.jar.collabos_csrf || '' },
+      body: JSON.stringify({ password: 'Password123!' }),
     })
     assert.equal(delA.status, 200)
 
@@ -246,7 +249,8 @@ describe('Prompt S: Complete data map, thorough account deletion, retired userna
 
     const delC = await fetch(`${srv.baseUrl}/api/account`, {
       method: 'DELETE',
-      headers: { Cookie: profC.cookies.headerString, 'X-CSRF-Token': profC.cookies.jar.collabos_csrf || '' },
+      headers: { 'Content-Type': 'application/json', Cookie: profC.cookies.headerString, 'X-CSRF-Token': profC.cookies.jar.collabos_csrf || '' },
+      body: JSON.stringify({ password: 'Password123!' }),
     })
     assert.equal(delC.status, 200)
 

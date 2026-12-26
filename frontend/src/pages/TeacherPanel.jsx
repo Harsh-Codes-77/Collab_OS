@@ -36,6 +36,7 @@ export default function TeacherPanel() {
   const [showDeleteAccountModal, setShowDeleteAccountModal] = useState(false)
   const [deleteNeedsRoomAction, setDeleteNeedsRoomAction] = useState(false)
   const [transferTarget, setTransferTarget] = useState('')
+  const [deletePassword, setDeletePassword] = useState('')
   const [deletingAccount, setDeletingAccount] = useState(false)
   const [transferringRooms, setTransferringRooms] = useState(false)
   const [purgingRooms, setPurgingRooms] = useState(false)
@@ -578,10 +579,23 @@ export default function TeacherPanel() {
               </div>
             )}
 
+            <div className="space-y-1">
+              <label htmlFor="teacher-delete-password" className="eyebrow" style={{ fontSize: '10px' }}>Current Password</label>
+              <input
+                id="teacher-delete-password"
+                type="password"
+                value={deletePassword}
+                onChange={e => setDeletePassword(e.target.value)}
+                placeholder="Enter your password to confirm"
+                className="w-full px-3 py-1.5 rounded text-xs outline-none"
+                style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
+              />
+            </div>
+
             <div className="flex justify-end gap-2 pt-1">
               <button
                 type="button"
-                onClick={() => setShowDeleteAccountModal(false)}
+                onClick={() => { setShowDeleteAccountModal(false); setDeletePassword('') }}
                 className="px-3 py-1.5 rounded text-xs cursor-pointer bg-transparent"
                 style={{ border: '1px solid var(--color-border)', color: 'var(--color-text-3)' }}
               >
@@ -589,11 +603,14 @@ export default function TeacherPanel() {
               </button>
               <button
                 type="button"
-                disabled={deletingAccount}
+                disabled={deletingAccount || !deletePassword}
                 onClick={async () => {
                   setDeletingAccount(true)
                   try {
-                    await authFetch('/api/account', { method: 'DELETE' })
+                    await authFetch('/api/account', {
+                      method: 'DELETE',
+                      body: JSON.stringify({ password: deletePassword }),
+                    })
                     addToast('Account deleted', 'info')
                     await logout()
                     navigate('/')
@@ -607,7 +624,7 @@ export default function TeacherPanel() {
                     setDeletingAccount(false)
                   }
                 }}
-                className="px-4 py-1.5 rounded text-xs font-semibold cursor-pointer border-none"
+                className="px-4 py-1.5 rounded text-xs font-semibold cursor-pointer border-none disabled:opacity-50"
                 style={{ background: '#ef4444', color: '#ffffff' }}
               >
                 {deletingAccount ? 'Deleting...' : 'Confirm Delete Account'}

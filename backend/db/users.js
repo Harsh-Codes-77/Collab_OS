@@ -49,11 +49,21 @@ export function validateProductionConfig() {
   if (process.env.NODE_ENV === 'production') {
     const jwtSecret = process.env.JWT_SECRET
     const adminPassword = process.env.ADMIN_PASSWORD
+    const appBaseUrl = (process.env.APP_BASE_URL || '').trim()
+    let parsedBase = null
+    try {
+      parsedBase = new URL(appBaseUrl)
+    } catch {
+      parsedBase = null
+    }
     if (!jwtSecret || String(jwtSecret).length < 32) {
       throw new Error('FATAL: In production, JWT_SECRET must be set and at least 32 characters long.')
     }
     if (!adminPassword || !String(adminPassword).trim()) {
       throw new Error('FATAL: In production, ADMIN_PASSWORD must be set.')
+    }
+    if (!appBaseUrl || !parsedBase || !['http:', 'https:'].includes(parsedBase.protocol)) {
+      throw new Error('FATAL: In production, APP_BASE_URL must be set to a valid http(s) URL.')
     }
   }
 
@@ -234,7 +244,7 @@ export async function registerUser({ username, email, password, role = 'student'
   const dup = db.prepare('SELECT id FROM users WHERE lower(username) = lower(?) OR lower(email) = lower(?)').get(cleanName, cleanEmail)
   const retired = db.prepare('SELECT 1 FROM retired_usernames WHERE username_lower = lower(?) LIMIT 1').get(cleanName)
   if (dup || retired) {
-    throw new Error('An account with that username or email already exists')
+    throw new Error('Unable to register with those details. Please choose a different username or sign in.')
   }
 
   const hash = await bcrypt.hash(rawPassword, 10)
@@ -251,7 +261,7 @@ export async function registerUser({ username, email, password, role = 'student'
     `).run(id, cleanName, cleanEmail, hash, safeRole, initialStatus, verifyHash, verifyExpiresAt)
   } catch (err) {
     if (String(err?.code || '').includes('SQLITE_CONSTRAINT')) {
-      throw new Error('An account with that username or email already exists')
+      throw new Error('Unable to register with those details. Please choose a different username or sign in.')
     }
     throw err
   }
@@ -274,6 +284,19 @@ export function issueEmailVerificationToken(userId) {
   db.prepare('UPDATE users SET email_verify_token_hash = ?, email_verify_expires_at = ? WHERE id = ?')
     .run(verifyHash, verifyExpiresAt, userId)
   return { alreadyVerified: false, verifyToken, email: row.email, username: row.username }
+}
+
+export function checkEmailVerificationToken(rawToken) {
+  const clean = String(rawToken || '').trim()
+  if (!clean || clean.length < 16) return { valid: false }
+  const db = getDb()
+  const tokenHash = hashSecretToken(clean)
+  const row = db.prepare(`
+    SELECT id FROM users
+    WHERE email_verify_token_hash = ? AND email_verify_expires_at > ?
+    LIMIT 1
+  `).get(tokenHash, Date.now())
+  return { valid: Boolean(row) }
 }
 
 export function verifyEmailByToken(rawToken) {
@@ -308,7 +331,7 @@ export function createPasswordResetToken(email) {
     WHERE lower(email) = lower(?)
     LIMIT 1
   `).get(cleanEmail)
-  if (!row || row.status !== 'active' || !row.email_verified) {
+  if (!row || row.status !== 'active') {
     return null
   }
   const resetToken = crypto.randomBytes(32).toString('hex')
@@ -344,7 +367,13 @@ export async function resetPasswordWithToken(rawToken, newPassword) {
   const hash = await bcrypt.hash(pw, 10)
   db.prepare(`
     UPDATE users
-    SET password_hash = ?, reset_token_hash = NULL, reset_expires_at = NULL
+    SET password_hash = ?,
+        reset_token_hash = NULL,
+        reset_expires_at = NULL,
+        email_verified = 1,
+        email_verified_at = COALESCE(email_verified_at, CURRENT_TIMESTAMP),
+        email_verify_token_hash = NULL,
+        email_verify_expires_at = NULL
     WHERE id = ?
   `).run(hash, row.id)
   revokeUserTokens(row.id)
@@ -713,10 +742,17 @@ export function deleteUserById(userId) {
  * - Deletes exam/assignment submissions, grade requests/audit logs & proctor events in rooms where keep_records = 0;
  *   anonymizes them where teacher marked keep_records = 1.
  */
-export function deleteOwnAccount(userId) {
+export async function deleteOwnAccount(userId, currentPassword) {
   const db = getDb()
-  const existing = db.prepare('SELECT id, username, role FROM users WHERE id = ?').get(userId)
+  if (typeof currentPassword !== 'string' || !currentPassword.length) {
+    return { deleted: false, status: 400, reason: 'Current password is required to delete your account' }
+  }
+  const existing = db.prepare('SELECT id, username, role, password_hash FROM users WHERE id = ?').get(userId)
   if (!existing) return { deleted: false, status: 404, reason: 'User not found' }
+  const validPw = await bcrypt.compare(currentPassword, existing.password_hash)
+  if (!validPw) {
+    return { deleted: false, status: 403, reason: 'Incorrect current password' }
+  }
   if (existing.role === 'admin') {
     return { deleted: false, status: 400, reason: 'Admin accounts cannot be self-deleted' }
   }

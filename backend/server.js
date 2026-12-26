@@ -46,7 +46,8 @@ import {
   ensureSeedUsers, registerUser, authenticateUser, signAuthToken, verifyAuthToken,
   signGuestToken, verifyGuestToken, revokeToken, revokeUserTokens, isRegisteredUsername,
   getUserById, acceptUserAiPrivacy, hasValidAiPrivacyConsent,
-  issueEmailVerificationToken, verifyEmailByToken, createPasswordResetToken, resetPasswordWithToken,
+  issueEmailVerificationToken, checkEmailVerificationToken, verifyEmailByToken,
+  createPasswordResetToken, resetPasswordWithToken, hashSecretToken,
   deleteOwnAccount, transferTeacherRooms, deleteTeacherOwnedRooms,
   listAllUsers, updateUserAdmin, deleteUserById, validateProductionConfig,
   countActiveAdmins
@@ -248,7 +249,7 @@ const groupsJoinLimiter = createJsonLimiter({
 
 const forgotIpLimiter = createJsonLimiter({
   windowMs: 60 * 60 * 1000,
-  max: 5,
+  max: Math.max(1, Number(process.env.RATE_LIMIT_FORGOT_IP_MAX) || 30),
   keyGenerator: clientIpKey,
   message: 'Too many password reset requests from this IP.',
 })
@@ -256,8 +257,36 @@ const forgotIpLimiter = createJsonLimiter({
 const forgotEmailLimiter = createJsonLimiter({
   windowMs: 60 * 60 * 1000,
   max: 5,
-  keyGenerator: (req) => `${clientIpKey(req)}:${String(req.body?.email || '').trim().toLowerCase()}`,
+  keyGenerator: (req) => `forgot:${String(req.body?.email || '').trim().toLowerCase() || clientIpKey(req)}`,
   message: 'Too many password reset requests for this email.',
+})
+
+const resetIpLimiter = createJsonLimiter({
+  windowMs: 60 * 60 * 1000,
+  max: 60,
+  keyGenerator: clientIpKey,
+  message: 'Too many password reset submissions from this IP.',
+})
+
+const resetTokenLimiter = createJsonLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 10,
+  keyGenerator: (req) => req.body?.token ? `rst:${hashSecretToken(String(req.body.token))}` : `rstip:${clientIpKey(req)}`,
+  message: 'Too many password reset attempts for this token.',
+})
+
+const resendVerifyLimiter = createJsonLimiter({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+  keyGenerator: (req) => req.user?.id || clientIpKey(req),
+  message: 'Too many verification email requests.',
+})
+
+const deleteAccountLimiter = createJsonLimiter({
+  windowMs: 60 * 60 * 1000,
+  max: 5,
+  keyGenerator: (req) => req.user?.id || clientIpKey(req),
+  message: 'Too many account deletion attempts.',
 })
 
 const rawApiRateMax = process.env.RATE_LIMIT_API_MAX !== undefined && process.env.RATE_LIMIT_API_MAX !== ''
@@ -4225,14 +4254,14 @@ app.post('/api/auth/verify-email', async (req, res) => {
 
 app.get('/api/auth/verify-email', (req, res) => {
   const token = String(req.query?.token || '').trim()
-  const result = verifyEmailByToken(token)
-  if (!result.verified) {
-    return res.status(400).json({ error: 'Invalid or expired verification token' })
+  const status = checkEmailVerificationToken(token)
+  if (!status.valid) {
+    return res.status(400).json({ valid: false, error: 'Invalid or expired verification token' })
   }
-  res.json({ ok: true, message: 'Email verified successfully', user: result.user })
+  res.json({ ok: true, valid: true, requiresPost: true })
 })
 
-app.post('/api/auth/resend-verification', requireAuth, forgotIpLimiter, async (req, res) => {
+app.post('/api/auth/resend-verification', requireAuth, resendVerifyLimiter, async (req, res) => {
   if (!isMailerConfigured()) {
     return res.status(503).json({ error: 'Email delivery is not configured on this server.' })
   }
@@ -4274,21 +4303,21 @@ app.post('/api/auth/forgot', forgotIpLimiter, forgotEmailLimiter, async (req, re
   }
   const genericResponse = {
     ok: true,
-    message: 'If a verified account matches that email, a password reset link has been sent.',
+    message: 'If an active account matches that email, a password reset link has been sent.',
   }
   const issued = createPasswordResetToken(parsed.data.email)
-  if (!issued) {
-    return res.json(genericResponse)
-  }
-  const resetUrl = `${getAppBaseUrl(req)}/reset-password?token=${encodeURIComponent(issued.resetToken)}`
-  try {
-    await sendMail({
+  if (issued) {
+    const resetUrl = `${getAppBaseUrl(req)}/reset-password?token=${encodeURIComponent(issued.resetToken)}`
+    void sendMail({
       to: issued.user.email,
       subject: 'Reset your CollabOS password',
       text: `Hi ${issued.user.username},\n\nOpen this one-time link within 30 minutes to reset your password:\n${resetUrl}\n\nIf you did not request this, ignore this email.`,
+    }).catch((err) => {
+      console.error('Password reset email send failed:', err?.message || err)
     })
-  } catch (err) {
-    console.error('Password reset email send failed:', err?.message || err)
+  } else {
+    // Perform equivalent token hashing work so DB/crypto path stays balanced
+    hashSecretToken(parsed.data.email)
   }
   res.json(genericResponse)
 })
@@ -4298,7 +4327,7 @@ const resetSchema = z.object({
   password: z.string().min(6).max(128),
 })
 
-app.post('/api/auth/reset', forgotIpLimiter, async (req, res) => {
+app.post('/api/auth/reset', resetIpLimiter, resetTokenLimiter, async (req, res) => {
   if (!isMailerConfigured()) {
     return res.status(503).json({
       error: 'Ask your teacher or admin to reset your password',
@@ -4394,9 +4423,9 @@ app.delete('/api/student/ai-history', requireAuth, (req, res) => {
   }
 })
 
-app.delete('/api/account', requireAuth, (req, res) => {
+app.delete('/api/account', requireAuth, deleteAccountLimiter, async (req, res) => {
   try {
-    const del = deleteOwnAccount(req.user.id)
+    const del = await deleteOwnAccount(req.user.id, req.body?.password)
     if (!del.deleted) {
       const payload = { error: del.reason || 'Unable to delete account' }
       if (del.ownedRooms) payload.ownedRooms = del.ownedRooms

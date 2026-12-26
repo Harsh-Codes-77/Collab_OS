@@ -189,5 +189,9 @@ export function parseRoomInput(raw) {
   return { roomId: str, valid }
 }
 
-export const BACKEND_URL = (import.meta.env.VITE_BACKEND_URL || '').trim()
+const rawBackendUrl = (import.meta.env.VITE_BACKEND_URL || '').trim().replace(/\/+$/, '')
+if (import.meta.env.PROD && !rawBackendUrl && typeof window !== 'undefined') {
+  console.warn('CollabOS: VITE_BACKEND_URL is not set; defaulting API/Socket requests to', window.location.origin)
+}
+export const BACKEND_URL = rawBackendUrl
   || (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:5000')

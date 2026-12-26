@@ -184,8 +184,8 @@ Copy `.env.example` to `backend/.env` before starting locally:
 | `AI_PROVIDER` / `OPENROUTER_API_KEY` / `AI_API_KEY` / `AI_BASE_URL` / `ANTHROPIC_API_KEY` / `AI_MODEL` | Enables AI Help using OpenRouter, OpenAI-compatible/Groq endpoints, or Anthropic Claude. Leave `AI_MODEL` empty to use each provider's built-in default. |
 | `AI_EMBED_MODEL` / `AI_EMBED_PROVIDER` / `TRANSFORMERS_CACHE` | Embedding model (`Xenova/all-MiniLM-L6-v2`) or `local-hash` for tests, plus local HuggingFace cache folder. |
 | `AI_DAILY_TOKEN_CAP` / `AI_USER_DAILY_TOKENS` / `AI_ROOM_DAILY_TOKENS` / `AI_HOURLY_LIMIT` / `AI_DAILY_LIMIT` / `AI_NOTICE_VERSION` | Global, room, and user token/question budgets plus privacy notice version tracking. |
-| `APP_BASE_URL` / `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | Optional SMTP configuration for email verification and password reset emails. |
-| `VITE_BACKEND_URL` | Frontend build/dev API URL configured in `frontend/.env` (default `http://localhost:5000`). |
+| `APP_BASE_URL` / `SMTP_HOST` / `SMTP_PORT` / `SMTP_USER` / `SMTP_PASS` / `SMTP_FROM` | Public app URL (`APP_BASE_URL` required in `production`) and optional SMTP configuration for email verification and password reset emails. |
+| `VITE_BACKEND_URL` | Frontend build/dev API URL configured in `frontend/.env` (default `http://localhost:5000`; set explicitly for separate frontend hosting). |
 
 ### Running Locally
 
