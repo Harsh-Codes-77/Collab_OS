@@ -161,6 +161,23 @@ export function finalizeAiUsage({ reservationId, status = 'completed', tokensIn 
 }
 
 /**
+ * Mark stale in-flight 'reserved' ai_usage rows (e.g. from a crash/restart) as 'error'
+ * while preserving their estimated tokens so budgets stay accurate.
+ */
+export function cleanupStaleAiReservations(maxAgeMinutes = 2) {
+  const db = getDb()
+  const mins = Math.max(1, Math.floor(Number(maxAgeMinutes) || 2))
+  const cutoff = `-${mins} minutes`
+  const info = db.prepare(`
+    UPDATE ai_usage
+    SET status = 'error'
+    WHERE status = 'reserved'
+      AND created_at <= datetime('now', ?)
+  `).run(cutoff)
+  return info.changes || 0
+}
+
+/**
  * Record AI token usage directly when no prior reservation exists.
  */
 export function recordAiUsage({ userId, roomId, tokensIn = 0, tokensOut = 0, status = 'completed' }) {

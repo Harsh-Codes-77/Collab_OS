@@ -384,6 +384,15 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
       window.dispatchEvent(new CustomEvent('toast', { detail: { message, type: 'error' } }))
     })
 
+    sock.on('session-replaced', ({ reason, message }) => {
+      if (reason === 'replaced-by-newer-connection') {
+        sock.io.opts.reconnection = false
+        try { newProvider.disconnect() } catch { /* ignore disconnect cleanup */ }
+        try { sock.disconnect() } catch { /* ignore disconnect cleanup */ }
+      }
+      setRoomError(message || 'This room is open in another tab')
+    })
+
     sock.on('kicked', ({ message }) => {
       setKickedMessage(message || 'You have been removed from the room')
     })

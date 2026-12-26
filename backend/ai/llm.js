@@ -114,7 +114,7 @@ export function isAiConfigured() {
   return Boolean(resolveAiConfig()?.apiKey)
 }
 
-async function askAnthropic(cfg, { system, messages, maxTokens, signal, onChunk }) {
+async function askAnthropic(cfg, { system, messages, maxTokens, signal, onChunk, onActivity }) {
   const client = new Anthropic({
     apiKey: cfg.apiKey,
     ...(cfg.baseURL ? { baseURL: cfg.baseURL } : {}),
@@ -131,7 +131,12 @@ async function askAnthropic(cfg, { system, messages, maxTokens, signal, onChunk 
     signal ? { signal } : undefined
   )
 
+  stream.on?.('streamEvent', () => {
+    if (typeof onActivity === 'function') onActivity()
+  })
+
   stream.on('text', (delta) => {
+    if (typeof onActivity === 'function') onActivity()
     if (typeof delta === 'string' && delta.length > 0) {
       fullText += delta
       if (typeof onChunk === 'function') onChunk(delta)
@@ -139,6 +144,7 @@ async function askAnthropic(cfg, { system, messages, maxTokens, signal, onChunk 
   })
 
   const finalMsg = await stream.finalMessage()
+  if (typeof onActivity === 'function') onActivity()
   return {
     text: fullText,
     usage: {
@@ -148,7 +154,7 @@ async function askAnthropic(cfg, { system, messages, maxTokens, signal, onChunk 
   }
 }
 
-async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, onChunk }) {
+async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, onChunk, onActivity }) {
   const formattedMessages = [
     ...(system ? [{ role: 'system', content: system }] : []),
     ...messages,
@@ -194,6 +200,7 @@ async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, o
   const contentType = res.headers.get('content-type') || ''
   if (!contentType.includes('text/event-stream') && res.body) {
     const data = await res.json().catch(() => ({}))
+    if (typeof onActivity === 'function') onActivity()
     const text = String(data?.choices?.[0]?.message?.content || '')
     if (text && typeof onChunk === 'function') onChunk(text)
     return {
@@ -229,6 +236,7 @@ async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, o
       }
       const { done, value } = await reader.read()
       if (done) break
+      if (typeof onActivity === 'function') onActivity()
       buffer += decoder.decode(value, { stream: true })
       const lines = buffer.split(/\r?\n/)
       buffer = lines.pop() || ''
@@ -268,7 +276,7 @@ async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, o
 /**
  * Ask the configured AI provider (OpenRouter, OpenAI-compatible, or Anthropic).
  * Reads provider keys, base URLs, and model names strictly from environment variables.
- * Enforces a 60-second provider timeout on every call including stream reads.
+ * Enforces 3-stage timeouts: 20s first-byte, 30s chunk-idle, and 120s total.
  */
 export async function askModel({ system, messages, maxTokens = 1024, signal, onChunk }) {
   const cfg = resolveAiConfig()
@@ -278,15 +286,48 @@ export async function askModel({ system, messages, maxTokens = 1024, signal, onC
     throw err
   }
 
-  const timeoutMs = Math.max(100, Number(process.env.AI_PROVIDER_TIMEOUT_MS) || 60_000)
-  const timeoutSignal = AbortSignal.timeout(timeoutMs)
-  const combinedSignal = signal ? AbortSignal.any([signal, timeoutSignal]) : timeoutSignal
+  const overrideMs = Number(process.env.AI_PROVIDER_TIMEOUT_MS) || 0
+  const firstByteMs = Math.max(50, Number(process.env.AI_FIRST_BYTE_TIMEOUT_MS) || overrideMs || 20_000)
+  const idleMs = Math.max(50, Number(process.env.AI_CHUNK_IDLE_TIMEOUT_MS) || overrideMs || 30_000)
+  const totalMs = Math.max(50, Number(process.env.AI_TOTAL_TIMEOUT_MS) || overrideMs || 120_000)
+
+  const timeoutCtrl = new AbortController()
+  let timeoutReason = ''
+  let hasFirstByte = false
+  let firstByteTimer = null
+  let idleTimer = null
+  let totalTimer = null
+
+  const triggerTimeout = (label, ms) => {
+    if (timeoutCtrl.signal.aborted) return
+    timeoutReason = `${label} (${ms}ms)`
+    timeoutCtrl.abort(new DOMException(timeoutReason, 'TimeoutError'))
+  }
+
+  totalTimer = setTimeout(() => triggerTimeout('total timeout', totalMs), totalMs)
+  firstByteTimer = setTimeout(() => triggerTimeout('first-byte timeout', firstByteMs), firstByteMs)
+
+  const onActivity = () => {
+    if (!hasFirstByte) {
+      hasFirstByte = true
+      if (firstByteTimer) {
+        clearTimeout(firstByteTimer)
+        firstByteTimer = null
+      }
+    }
+    if (idleTimer) clearTimeout(idleTimer)
+    if (!timeoutCtrl.signal.aborted) {
+      idleTimer = setTimeout(() => triggerTimeout('chunk-idle timeout', idleMs), idleMs)
+    }
+  }
+
+  const combinedSignal = signal ? AbortSignal.any([signal, timeoutCtrl.signal]) : timeoutCtrl.signal
 
   try {
     if (cfg.provider === 'anthropic') {
-      return await askAnthropic(cfg, { system, messages, maxTokens, signal: combinedSignal, onChunk })
+      return await askAnthropic(cfg, { system, messages, maxTokens, signal: combinedSignal, onChunk, onActivity })
     }
-    return await askOpenAiCompatible(cfg, { system, messages, maxTokens, signal: combinedSignal, onChunk })
+    return await askOpenAiCompatible(cfg, { system, messages, maxTokens, signal: combinedSignal, onChunk, onActivity })
   } catch (err) {
     if (signal?.aborted) {
       const abortErr = new Error('AI request cancelled')
@@ -294,8 +335,8 @@ export async function askModel({ system, messages, maxTokens = 1024, signal, onC
       abortErr.code = 'AI_CANCELLED'
       throw abortErr
     }
-    if (timeoutSignal.aborted || err?.name === 'TimeoutError') {
-      const toErr = new Error(`AI provider timed out after ${timeoutMs}ms`)
+    if (timeoutCtrl.signal.aborted || err?.name === 'TimeoutError') {
+      const toErr = new Error(`AI provider timed out: ${timeoutReason || 'timeout'}`)
       toErr.code = 'AI_TIMEOUT'
       toErr.status = 504
       throw toErr
@@ -303,5 +344,9 @@ export async function askModel({ system, messages, maxTokens = 1024, signal, onC
     const clean = new Error(sanitizeProviderError(err))
     clean.status = err?.status || 502
     throw clean
+  } finally {
+    if (firstByteTimer) clearTimeout(firstByteTimer)
+    if (idleTimer) clearTimeout(idleTimer)
+    if (totalTimer) clearTimeout(totalTimer)
   }
 }

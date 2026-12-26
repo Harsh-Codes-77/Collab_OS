@@ -63,7 +63,7 @@ import { askModel, isAiConfigured, getPublicProviderName, getAiNoticeVersion } f
 import { checkEmbeddingStartup, getEmbeddingStatus } from './ai/embed.js'
 import { isMailerConfigured, sendMail } from './mailer.js'
 import {
-  checkAiLimits, recordAiUsage, reserveAiUsage, finalizeAiUsage,
+  checkAiLimits, recordAiUsage, reserveAiUsage, finalizeAiUsage, cleanupStaleAiReservations,
   recordAiQuestionLog, getTeacherAiQuestionDetail, deleteTeacherAiHistory, deleteStudentAiHistory, purgeOldAiHistory
 } from './db/ai.js'
 import {
@@ -1473,8 +1473,12 @@ io.on('connection', (socket) => {
         if (oldSock) {
           oldSock.data.roomId = null
           oldSock.leave(roomId)
-          oldSock.emit('room-error', { message: 'Disconnected: maximum 3 active connections per room reached.' })
-          try { oldSock.disconnect(true) } catch {}
+          oldSock.emit('session-replaced', {
+            reason: 'replaced-by-newer-connection',
+            message: 'This room is open in another tab',
+          })
+          oldSock.emit('room-error', { message: 'This room is open in another tab' })
+          setTimeout(() => { try { oldSock.disconnect(true) } catch {} }, 25)
         }
         if (roomHosts.get(roomId) === oldSid) {
           roomHosts.set(roomId, socket.id)
@@ -2893,6 +2897,8 @@ io.on('connection', (socket) => {
     activeAiStreams.set(identity.userId, { requestId, controller, socketId: socket.id, userId: identity.userId })
 
     let streamedChars = 0
+    let emittedBody = ''
+    let abortReason = ''
     try {
       let system
       let messages
@@ -2979,9 +2985,14 @@ io.on('connection', (socket) => {
         messages = [{ role: 'user', content }]
       }
 
-      const maxLines = (mode === 'class' && access.hintsOnly) ? 8 : 0
+      const maxLines = access.hintsOnly ? 8 : 0
+      const maxChars = access.hintsOnly ? 800 : 0
       let emittedLines = 1
-      let lineCapHit = false
+      let emittedChars = 0
+      let hintsCapHit = false
+      let hintsNoticeEmitted = false
+      const HINTS_SHORTENED_NOTICE = ' (answer shortened in hints-only mode)'
+
       const result = await askModel({
         system,
         messages,
@@ -2989,29 +3000,47 @@ io.on('connection', (socket) => {
         signal: controller.signal,
         onChunk: (delta) => {
           if (typeof delta !== 'string' || !delta) return
-          streamedChars += delta.length
-          if (controller.signal.aborted || !socket.connected || lineCapHit) return
-          if (maxLines > 0) {
+          if (controller.signal.aborted || !socket.connected || hintsCapHit) return
+          if (access.hintsOnly) {
             let allowed = ''
             for (const ch of delta) {
+              if (maxChars > 0 && emittedChars >= maxChars) {
+                hintsCapHit = true
+                break
+              }
               if (ch === '\n') {
-                if (emittedLines >= maxLines) {
-                  lineCapHit = true
+                if (maxLines > 0 && emittedLines >= maxLines) {
+                  hintsCapHit = true
                   break
                 }
                 emittedLines++
               }
               allowed += ch
+              emittedChars++
             }
-            if (allowed) socket.emit('ai:chunk', { requestId, delta: allowed })
+            if (allowed) {
+              streamedChars += allowed.length
+              emittedBody += allowed
+              socket.emit('ai:chunk', { requestId, delta: allowed })
+            }
+            if (hintsCapHit && !hintsNoticeEmitted) {
+              hintsNoticeEmitted = true
+              socket.emit('ai:chunk', { requestId, delta: HINTS_SHORTENED_NOTICE })
+              abortReason = 'hints-cap'
+              controller.abort(new DOMException('Hints-only cap reached', 'AbortError'))
+            }
             return
           }
+          streamedChars += delta.length
+          emittedBody += delta
           socket.emit('ai:chunk', { requestId, delta })
         },
       })
 
-      const tokensIn = Number(result.usage?.tokensIn || 0)
-      const tokensOut = Number(result.usage?.tokensOut || 0) || Math.ceil(streamedChars / 4)
+      const tokensIn = Number(result.usage?.tokensIn || 0) || estimatedTokensIn
+      const tokensOut = hintsCapHit
+        ? Math.max(1, Math.ceil(streamedChars / 4))
+        : (Number(result.usage?.tokensOut || 0) || Math.ceil(streamedChars / 4))
       finalizeAiUsage({
         reservationId: reservation.reservationId,
         status: 'completed',
@@ -3025,7 +3054,7 @@ io.on('connection', (socket) => {
         username: socket.data.username || '',
         mode,
         question,
-        answerPreview: String(result.text || '').slice(0, 400),
+        answerPreview: String(emittedBody || result.text || '').slice(0, 400),
         notCovered: modelNotCovered,
         sourceIds: sources.map((s) => s.itemId),
         tokensIn,
@@ -3035,14 +3064,45 @@ io.on('connection', (socket) => {
         socket.emit('ai:done', {
           requestId,
           cancelled: false,
+          shortened: hintsCapHit,
           notCovered: modelNotCovered,
           sources,
           usage: { tokensIn, tokensOut },
         })
       }
     } catch (err) {
-      const partialOutTokens = Math.ceil(streamedChars / 4)
-      if (err?.code === 'AI_CANCELLED' || controller.signal.aborted) {
+      const partialOutTokens = Math.max(0, Math.ceil(streamedChars / 4))
+      if (abortReason === 'hints-cap') {
+        const finalOut = Math.max(1, partialOutTokens)
+        finalizeAiUsage({
+          reservationId: reservation.reservationId,
+          status: 'completed',
+          tokensIn: estimatedTokensIn,
+          tokensOut: finalOut,
+        })
+        recordAiQuestionLog({
+          userId: identity.userId,
+          roomId,
+          username: socket.data.username || '',
+          mode,
+          question,
+          answerPreview: String(emittedBody || '').slice(0, 400),
+          notCovered: false,
+          sourceIds: [],
+          tokensIn: estimatedTokensIn,
+          tokensOut: finalOut,
+        })
+        if (socket.connected) {
+          socket.emit('ai:done', {
+            requestId,
+            cancelled: false,
+            shortened: true,
+            notCovered: false,
+            sources: [],
+            usage: { tokensIn: estimatedTokensIn, tokensOut: finalOut },
+          })
+        }
+      } else if (err?.code === 'AI_CANCELLED' || controller.signal.aborted) {
         finalizeAiUsage({
           reservationId: reservation.reservationId,
           status: 'cancelled',
@@ -4715,6 +4775,7 @@ httpServer.on('error', (err) => {
 
 // ── Start ──
 try { purgeOldAiHistory(90) } catch {}
+try { cleanupStaleAiReservations(2) } catch {}
 const embStatus = await checkEmbeddingStartup({ isAiConfigured: isAiConfigured() })
 if (embStatus.ready) {
   try {

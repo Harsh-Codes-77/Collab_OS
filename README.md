@@ -222,7 +222,7 @@ docker compose up -d --build
 - Pass `--build-arg PRELOAD_MODEL=0` for lightweight builds when Class Memory AI is disabled.
 - Configures `restart: unless-stopped` and mounts persistent storage at `/data` for SQLite.
 
-### Safe Code Execution in Production
+### Running code execution safely
 
 1. **Dedicated Runner Host (Recommended)**: Deploy `node backend/runner/server.js` on a separate VM with Docker installed and a private network route, setting `RUNNER_URL` and matching `RUNNER_SECRET`.
 2. **Execution Disabled**: Omit Docker and `RUNNER_URL` — `GET /api/capabilities` reports `executionAvailable: false` and the UI displays **"Code execution is not available"**.
