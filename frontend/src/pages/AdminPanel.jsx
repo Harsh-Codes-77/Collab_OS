@@ -4,7 +4,7 @@ import { useAuth } from '../context/AuthContext'
 import { useToast } from '../components/Toast'
 import {
   ShieldCheck, LogOut, Users, Code2, Award, FileCheck2,
-  Trash2, Check, X, Edit3, ArrowRight, Ban, CheckCircle2
+  Trash2, Check, X, Edit3, ArrowRight, Ban, CheckCircle2, HardDrive
 } from 'lucide-react'
 
 export default function AdminPanel() {
@@ -15,6 +15,8 @@ export default function AdminPanel() {
   const [tab, setTab] = useState('requests') // 'requests' | 'marks' | 'rooms' | 'users' | 'audit'
   const [overview, setOverview] = useState(null)
   const [fetching, setFetching] = useState(true)
+  const [backingUp, setBackingUp] = useState(false)
+  const [lastBackup, setLastBackup] = useState(null)
 
   // Direct Admin Override Modal
   const [overrideTarget, setOverrideTarget] = useState(null)
@@ -112,6 +114,20 @@ export default function AdminPanel() {
     }
   }
 
+  const handleBackupNow = async () => {
+    setBackingUp(true)
+    try {
+      const res = await authFetch('/api/admin/backup', { method: 'POST' })
+      setLastBackup(res)
+      addToast(`Backup created: ${res.filename} (${res.retainedCount} kept)`, 'info')
+      loadData()
+    } catch (err) {
+      addToast(err.message || 'Backup failed', 'error')
+    } finally {
+      setBackingUp(false)
+    }
+  }
+
   if (loading || !user || user.role !== 'admin') return null
 
   const stats = overview?.stats || {}
@@ -127,6 +143,15 @@ export default function AdminPanel() {
           <span className="pill pill--success" style={{ fontSize: '10px' }}>FULL AUTHORITY</span>
         </div>
         <div className="flex items-center gap-2 sm:gap-3 flex-wrap">
+          <button
+            onClick={handleBackupNow}
+            disabled={backingUp}
+            className="px-2.5 py-1 rounded text-xs cursor-pointer flex items-center gap-1.5 font-medium disabled:opacity-50"
+            style={{ background: 'var(--color-teal-muted, rgba(45, 212, 191, 0.14))', border: '1px solid var(--color-teal)', color: 'var(--color-teal)' }}
+            title={lastBackup ? `Last backup: ${lastBackup.filename}` : 'Create SQLite VACUUM INTO snapshot now'}
+          >
+            <HardDrive size={12} /> {backingUp ? 'Backing up...' : 'Backup now'}
+          </button>
           <button onClick={() => navigate('/teacher')} className="px-2.5 py-1 rounded text-xs cursor-pointer" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text-4)' }}>Teacher View</button>
           <button onClick={() => navigate('/friends')} className="px-2.5 py-1 rounded text-xs cursor-pointer" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text-4)' }}>Friends Squads</button>
           <span className="text-xs px-2.5 py-1 rounded" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)' }}>{user.username}</span>
@@ -160,7 +185,7 @@ export default function AdminPanel() {
             { id: 'marks', label: 'All Marks & Overrides' },
             { id: 'rooms', label: `All Sessions (${overview?.rooms?.length || 0})` },
             { id: 'users', label: `Users (${overview?.users?.length || 0})` },
-            { id: 'audit', label: `Audit Logs (${overview?.auditLogs?.length || 0})` },
+            { id: 'audit', label: `Audit Logs (${(overview?.adminAuditLogs?.length || 0) + (overview?.auditLogs?.length || 0)})` },
           ].map(t => (
             <button
               key={t.id}
@@ -336,22 +361,46 @@ export default function AdminPanel() {
 
             {/* AUDIT LOGS TAB */}
             {tab === 'audit' && (
-              <div className="space-y-2">
-                {overview?.auditLogs?.length === 0 ? (
-                  <div className="p-8 text-center rounded-lg text-xs" style={{ border: '1px dashed var(--color-border)', color: 'var(--color-text-3)' }}>
-                    No mark overrides logged yet.
-                  </div>
-                ) : (
-                  overview?.auditLogs.map(log => (
-                    <div key={log.id} className="p-3 rounded-lg text-xs space-y-1" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
-                      <div className="flex items-center justify-between">
-                        <span><strong>{log.actor_username}</strong> ({log.actor_role}) changed <strong>{log.student_username}</strong>'s {log.target_type} mark: <span className="font-mono">{log.old_score} → {log.new_score}</span></span>
-                        <span className="text-[10px]" style={{ color: 'var(--color-text-3)' }}>{new Date(log.created_at_iso).toLocaleString()}</span>
-                      </div>
-                      <div style={{ color: 'var(--color-text-4)' }}>Reason: {log.reason}</div>
+              <div className="space-y-4">
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--color-text-3)' }}>System & Security Audit Log</h3>
+                  {(!overview?.adminAuditLogs || overview.adminAuditLogs.length === 0) ? (
+                    <div className="p-6 text-center rounded-lg text-xs" style={{ border: '1px dashed var(--color-border)', color: 'var(--color-text-3)' }}>
+                      No administrative or security actions logged yet.
                     </div>
-                  ))
-                )}
+                  ) : (
+                    overview.adminAuditLogs.map(log => (
+                      <div key={`adm-${log.id}`} className="p-3 rounded-lg text-xs space-y-1" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <span>
+                            <strong>{log.who}</strong> ({log.actor_role}) · <code className="px-1.5 py-0.5 rounded" style={{ background: 'var(--color-bg)', color: 'var(--color-accent)' }}>{log.what}</code> → <span className="font-mono">{log.target}</span>
+                          </span>
+                          <span className="text-[10px]" style={{ color: 'var(--color-text-3)' }}>{new Date(log.when_iso || log.when_at).toLocaleString()}</span>
+                        </div>
+                        {log.details && <div style={{ color: 'var(--color-text-4)' }}>{log.details}</div>}
+                      </div>
+                    ))
+                  )}
+                </div>
+
+                <div className="space-y-2">
+                  <h3 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--color-text-3)' }}>Grade Override History</h3>
+                  {(!overview?.auditLogs || overview.auditLogs.length === 0) ? (
+                    <div className="p-6 text-center rounded-lg text-xs" style={{ border: '1px dashed var(--color-border)', color: 'var(--color-text-3)' }}>
+                      No mark overrides logged yet.
+                    </div>
+                  ) : (
+                    overview.auditLogs.map(log => (
+                      <div key={log.id} className="p-3 rounded-lg text-xs space-y-1" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+                        <div className="flex items-center justify-between">
+                          <span><strong>{log.actor_username}</strong> ({log.actor_role}) changed <strong>{log.student_username}</strong>'s {log.target_type} mark: <span className="font-mono">{log.old_score} → {log.new_score}</span></span>
+                          <span className="text-[10px]" style={{ color: 'var(--color-text-3)' }}>{new Date(log.created_at_iso).toLocaleString()}</span>
+                        </div>
+                        <div style={{ color: 'var(--color-text-4)' }}>Reason: {log.reason}</div>
+                      </div>
+                    ))
+                  )}
+                </div>
               </div>
             )}
           </>

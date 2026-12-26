@@ -36,7 +36,22 @@ export function createGradeChangeRequest({ roomId, targetType, submissionId, req
   return db.prepare(`SELECT *, strftime('%Y-%m-%dT%H:%M:%SZ', created_at) as created_at_iso FROM grade_change_requests WHERE id = ?`).get(id)
 }
 
-export function overrideGradeAsAdmin({ roomId, targetType, submissionId, newScore, reason, adminUsername }) {
+export function recordAdminAudit({ who, actorUserId = '', actorRole = 'admin', what, target, details = '' }) {
+  const db = getDb()
+  db.prepare(`
+    INSERT INTO admin_audit_logs (who, actor_user_id, actor_role, what, target, details)
+    VALUES (?, ?, ?, ?, ?, ?)
+  `).run(
+    String(who || 'system').slice(0, 100),
+    String(actorUserId || '').slice(0, 100),
+    String(actorRole || 'admin').slice(0, 40),
+    String(what || '').slice(0, 80),
+    String(target || '').slice(0, 200),
+    String(details || '').slice(0, 1000)
+  )
+}
+
+export function overrideGradeAsAdmin({ roomId, targetType, submissionId, newScore, reason, adminUsername, adminUserId = '' }) {
   const db = getDb()
   if (!reason || !String(reason).trim()) throw new Error('Audit reason is required')
 
@@ -54,6 +69,14 @@ export function overrideGradeAsAdmin({ roomId, targetType, submissionId, newScor
       const clamped = clampDecimalScore(newScore, maxScore)
       db.prepare('UPDATE exam_submissions SET score = ?, is_admin_override = 1 WHERE id = ?').run(clamped, submissionId)
       logAudit(db, { roomId, targetType, submissionId, studentUsername, oldScore, newScore: clamped, actorUsername: adminUsername, actorRole: 'admin', reason })
+      recordAdminAudit({
+        who: adminUsername,
+        actorUserId: adminUserId,
+        actorRole: 'admin',
+        what: 'grade:override',
+        target: `exam_submission:${submissionId} (${studentUsername})`,
+        details: `${oldScore} -> ${clamped} (${String(reason).trim().slice(0, 200)})`,
+      })
       return clamped
     } else {
       const sub = db.prepare('SELECT * FROM assignment_submissions WHERE id = ? AND room_id = ?').get(submissionId, roomId)
@@ -64,6 +87,14 @@ export function overrideGradeAsAdmin({ roomId, targetType, submissionId, newScor
       const clamped = clampDecimalScore(newScore, maxScore)
       db.prepare(`UPDATE assignment_submissions SET score = ?, status = 'graded', graded_by = ?, graded_at = CURRENT_TIMESTAMP WHERE id = ?`).run(clamped, `${adminUsername} (Admin Override)`, submissionId)
       logAudit(db, { roomId, targetType, submissionId, studentUsername, oldScore, newScore: clamped, actorUsername: adminUsername, actorRole: 'admin', reason })
+      recordAdminAudit({
+        who: adminUsername,
+        actorUserId: adminUserId,
+        actorRole: 'admin',
+        what: 'grade:override',
+        target: `assignment_submission:${submissionId} (${studentUsername})`,
+        details: `${oldScore} -> ${clamped} (${String(reason).trim().slice(0, 200)})`,
+      })
       return clamped
     }
   })
@@ -168,7 +199,14 @@ export function getAdminDashboardOverview() {
     LIMIT 100
   `).all()
 
-  return { stats, rooms, examMarks, assignmentMarks, gradeRequests, auditLogs }
+  const adminAuditLogs = db.prepare(`
+    SELECT *, strftime('%Y-%m-%dT%H:%M:%SZ', when_at) as when_iso
+    FROM admin_audit_logs
+    ORDER BY id DESC
+    LIMIT 200
+  `).all()
+
+  return { stats, rooms, examMarks, assignmentMarks, gradeRequests, auditLogs, adminAuditLogs }
 }
 
 export function getTeacherDashboardOverview(userId, username) {

@@ -53,8 +53,10 @@ import {
 import { safeOn } from './socketValidation.js'
 import {
   createGradeChangeRequest, overrideGradeAsAdmin, resolveGradeChangeRequest,
-  getAdminDashboardOverview, getTeacherDashboardOverview, getStudentDashboardOverview, exportStudentData
+  getAdminDashboardOverview, getTeacherDashboardOverview, getStudentDashboardOverview, exportStudentData,
+  recordAdminAudit
 } from './db/governance.js'
+import { createBackupSnapshot, listBackups, getBackupDir } from './db/backup.js'
 import {
   createStudyGroup, joinStudyGroupByCode, listUserStudyGroups, getStudyGroupById,
   getStudyGroupByRoomId, addGroupProblem, updateGroupProblem, deleteGroupProblem, isGroupMember
@@ -1838,6 +1840,14 @@ io.on('connection', (socket) => {
     hostOwnerMeta.delete(roomId)
     clearVoiceBuffer(roomId)
     deleteRoom(roomId)
+    recordAdminAudit({
+      who: socket.data.username || 'host',
+      actorUserId: socket.data.userId || '',
+      actorRole: socket.data.userRole || 'user',
+      what: 'room:delete',
+      target: `room:${roomId}`,
+      details: 'Host deleted room',
+    })
   })
 
   // ── Spotlight request (non-host) ──
@@ -2831,6 +2841,14 @@ io.on('connection', (socket) => {
     const nextEnabled = !!enabled
     const nextHintsOnly = !!hintsOnly
     updateRoom(roomId, { ai_enabled: nextEnabled, ai_hints_only: nextHintsOnly })
+    recordAdminAudit({
+      who: socket.data.username || 'host',
+      actorUserId: socket.data.userId || '',
+      actorRole: socket.data.userRole || 'user',
+      what: 'ai:settings-change',
+      target: `room:${roomId}`,
+      details: `ai:set-policy enabled=${nextEnabled} hintsOnly=${nextHintsOnly}`,
+    })
     io.to(roomId).emit('ai:policy-changed', { enabled: nextEnabled, hintsOnly: nextHintsOnly })
   })
 
@@ -3166,7 +3184,17 @@ io.on('connection', (socket) => {
       socket.emit('ai:error', { message: access.reason })
       return
     }
-    deleteKbItem(roomId, itemId)
+    const deleted = deleteKbItem(roomId, itemId)
+    if (deleted) {
+      recordAdminAudit({
+        who: socket.data.username || 'host',
+        actorUserId: socket.data.userId || '',
+        actorRole: socket.data.userRole || 'user',
+        what: 'kb:delete',
+        target: `kb_item:${itemId} (room:${roomId})`,
+        details: 'Deleted via kb:delete socket',
+      })
+    }
     io.to(roomId).emit('kb:updated', { roomId })
     emitHostKbList(socket, roomId)
   })
@@ -3180,6 +3208,14 @@ io.on('connection', (socket) => {
     }
     const nextEnabled = !!enabled
     updateRoom(roomId, { ai_learn_enabled: nextEnabled })
+    recordAdminAudit({
+      who: socket.data.username || 'host',
+      actorUserId: socket.data.userId || '',
+      actorRole: socket.data.userRole || 'user',
+      what: 'ai:settings-change',
+      target: `room:${roomId}`,
+      details: `kb:set-learn enabled=${nextEnabled}`,
+    })
     io.to(roomId).emit('kb:learn-changed', { enabled: nextEnabled })
   })
 
@@ -3192,6 +3228,14 @@ io.on('connection', (socket) => {
     }
     const nextEnabled = !!enabled
     updateRoom(roomId, { ai_code_index_enabled: nextEnabled })
+    recordAdminAudit({
+      who: socket.data.username || 'host',
+      actorUserId: socket.data.userId || '',
+      actorRole: socket.data.userRole || 'user',
+      what: 'ai:settings-change',
+      target: `room:${roomId}`,
+      details: `kb:set-code-index enabled=${nextEnabled}`,
+    })
     io.to(roomId).emit('kb:code-index-changed', { enabled: nextEnabled })
     emitHostKbList(socket, roomId)
   })
@@ -3216,6 +3260,14 @@ io.on('connection', (socket) => {
     }
     const list = Array.from(set).slice(0, 200)
     updateRoom(roomId, { ai_code_excluded_files: list })
+    recordAdminAudit({
+      who: socket.data.username || 'host',
+      actorUserId: socket.data.userId || '',
+      actorRole: socket.data.userRole || 'user',
+      what: 'ai:settings-change',
+      target: `room:${roomId}`,
+      details: `kb:set-file-excluded fileId=${fileId} excluded=${!!excluded}`,
+    })
     io.to(roomId).emit('kb:file-excluded-changed', { excludedCodeFiles: list })
     emitHostKbList(socket, roomId)
   })
@@ -3616,7 +3668,17 @@ app.delete('/api/rooms/:roomId/kb/:itemId', requireAuth, kbApiLimiter, (req, res
   const access = canAccessRoom(resolveHttpIdentity(req), roomId, 'kb:manage')
   if (!access.ok) return res.status(access.status).json({ error: access.reason })
   const deleted = deleteKbItem(roomId, itemId)
-  if (deleted) io.to(roomId).emit('kb:updated', { roomId })
+  if (deleted) {
+    recordAdminAudit({
+      who: req.user?.username || 'host',
+      actorUserId: req.user?.id || '',
+      actorRole: req.user?.role || 'user',
+      what: 'kb:delete',
+      target: `kb_item:${itemId} (room:${roomId})`,
+      details: 'Deleted via REST /api/rooms/:roomId/kb/:itemId',
+    })
+    io.to(roomId).emit('kb:updated', { roomId })
+  }
   res.json({ deleted })
 })
 
@@ -4435,6 +4497,31 @@ app.patch('/api/admin/users/:userId', requireRole('admin'), (req, res) => {
 
     const updated = updateUserAdmin(userId, req.body || {})
     if (!updated) return res.status(404).json({ error: 'User not found' })
+    if (role !== undefined && updated.role !== target.role) {
+      recordAdminAudit({
+        who: req.user.username,
+        actorUserId: req.user.id,
+        actorRole: 'admin',
+        what: 'user:role-change',
+        target: `user:${userId} (${updated.username})`,
+        details: `${target.role} -> ${updated.role}`,
+      })
+    }
+    if (status !== undefined && updated.status !== target.status) {
+      const actionWhat = (target.status === 'pending' && updated.status === 'active')
+        ? 'user:approve'
+        : updated.status === 'suspended'
+          ? 'user:suspend'
+          : `user:${updated.status}`
+      recordAdminAudit({
+        who: req.user.username,
+        actorUserId: req.user.id,
+        actorRole: 'admin',
+        what: actionWhat,
+        target: `user:${userId} (${updated.username})`,
+        details: `${target.status} -> ${updated.status}`,
+      })
+    }
     if (updated.status !== 'active') {
       disconnectUserSockets(userId, `Your account is currently ${updated.status}`)
     }
@@ -4454,12 +4541,21 @@ app.delete('/api/admin/users/:userId', requireRole('admin'), (req, res) => {
   }
   const deleted = deleteUserById(userId)
   if (!deleted) return res.status(404).json({ error: 'User not found' })
+  recordAdminAudit({
+    who: req.user.username,
+    actorUserId: req.user.id,
+    actorRole: 'admin',
+    what: 'user:delete',
+    target: `user:${userId} (${target.username})`,
+    details: `Deleted ${target.role} user`,
+  })
   disconnectUserSockets(userId, 'Your account has been deleted by an administrator')
   res.json({ success: true })
 })
 
 app.delete('/api/admin/rooms/:roomId', requireRole('admin'), (req, res) => {
   const { roomId } = req.params
+  const existingRoom = getRoom(roomId)
   const active = activeRooms.get(roomId)
   if (active?.saveTimer) clearTimeout(active.saveTimer)
   activeRooms.delete(roomId)
@@ -4486,6 +4582,14 @@ app.delete('/api/admin/rooms/:roomId', requireRole('admin'), (req, res) => {
   hostOwnerMeta.delete(roomId)
   clearVoiceBuffer(roomId)
   deleteRoom(roomId)
+  recordAdminAudit({
+    who: req.user.username,
+    actorUserId: req.user.id,
+    actorRole: 'admin',
+    what: 'room:delete',
+    target: `room:${roomId}`,
+    details: `Admin force-deleted room${existingRoom?.name ? ` (${existingRoom.name})` : ''}`,
+  })
   res.json({ success: true })
 })
 
@@ -4499,6 +4603,7 @@ app.post('/api/admin/marks/override', requireRole('admin'), (req, res) => {
       newScore,
       reason,
       adminUsername: req.user.username,
+      adminUserId: req.user.id,
     })
     broadcastExamState(roomId)
     res.json(resObj)
@@ -4524,6 +4629,35 @@ app.post('/api/admin/grade-requests/:requestId/resolve', requireRole('admin'), (
     res.json({ request: resolved })
   } catch (err) {
     res.status(400).json({ error: err.message })
+  }
+})
+
+app.get('/api/admin/backups', requireRole('admin'), (req, res) => {
+  try {
+    res.json({
+      backupDir: getBackupDir(),
+      backups: listBackups(),
+    })
+  } catch (err) {
+    res.status(500).json({ error: err.message })
+  }
+})
+
+app.post('/api/admin/backup', requireRole('admin'), (req, res) => {
+  try {
+    const backup = createBackupSnapshot()
+    recordAdminAudit({
+      who: req.user.username,
+      actorUserId: req.user.id,
+      actorRole: 'admin',
+      what: 'db:backup',
+      target: `backup:${backup.filename}`,
+      details: `VACUUM INTO (${backup.sizeBytes} bytes, retained=${backup.retainedCount}, pruned=${backup.prunedCount})`,
+    })
+    res.json(backup)
+  } catch (err) {
+    console.error('Manual backup failed:', err?.message || err)
+    res.status(500).json({ error: err.message || 'Backup failed' })
   }
 })
 
@@ -4694,6 +4828,17 @@ function flushAllYjsSnapshots() {
   }
 }
 
+const NIGHTLY_BACKUP_MS = 24 * 60 * 60 * 1000
+const nightlyBackupInterval = setInterval(() => {
+  try {
+    const snap = createBackupSnapshot()
+    console.log(`💾 Nightly SQLite backup created: ${snap.filename} (${snap.retainedCount} retained)`)
+  } catch (err) {
+    console.error('Nightly SQLite backup failed:', err?.message || err)
+  }
+}, NIGHTLY_BACKUP_MS)
+nightlyBackupInterval.unref?.()
+
 async function gracefulShutdown(reason = 'SIGTERM', exitCode = 0) {
   if (isShuttingDown) return
   isShuttingDown = true
@@ -4710,6 +4855,7 @@ async function gracefulShutdown(reason = 'SIGTERM', exitCode = 0) {
   clearInterval(autoCheckpointInterval)
   clearInterval(examExpiryInterval)
   clearInterval(transientCleanupInterval)
+  clearInterval(nightlyBackupInterval)
 
   // Flush all Yjs room documents and any buffered voice notes synchronously before closing DB
   flushAllYjsSnapshots()

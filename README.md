@@ -227,6 +227,16 @@ docker compose up -d --build
 1. **Dedicated Runner Host (Recommended)**: Deploy `node backend/runner/server.js` on a separate VM with Docker installed and a private network route, setting `RUNNER_URL` and matching `RUNNER_SECRET`.
 2. **Execution Disabled**: Omit Docker and `RUNNER_URL` — `GET /api/capabilities` reports `executionAvailable: false` and the UI displays **"Code execution is not available"**.
 
+### Database Backups (`VACUUM INTO`) & Offsite Recovery
+
+- CollabOS runs an automated **nightly SQLite backup** using SQLite `VACUUM INTO` (producing a clean, self-contained snapshot rather than copying live database/WAL files) stored at `/data/backups/collabos-YYYY-MM-DD.db` (configurable via `DB_BACKUP_DIR`), keeping the **14 most recent** snapshots.
+- Administrators can also trigger an on-demand snapshot from the Admin Portal using the **"Backup now"** button (`POST /api/admin/backup`).
+- **Copy backups off the server!** Storing backups on the same disk is not enough — if the host disk fails or the container volume is corrupted, both the database and `/data/backups` are lost together. Regularly replicate `/data/backups/*.db` off-server (for example via encrypted `rsync`/`scp` over SSH or syncing to S3/Backblaze B2 object storage):
+  ```bash
+  rsync -avz /var/lib/docker/volumes/collabos_data/_data/backups/ backup-user@offsite-host:/backups/collabos/
+  ```
+- **Restore**: stop the CollabOS server, remove stale `-wal`/`-shm` sidecars, copy the chosen `collabos-YYYY-MM-DD.db` snapshot over `DB_PATH`, and restart.
+
 ### Current Scaling Boundaries
 
 - **Single-Instance Stateful Node Process**: Active `Y.Doc` memory rooms, Socket.IO room/call maps, execution semaphores, and default rate-limit counters live in process memory alongside local WAL SQLite. Do **not** scale across multiple load-balanced replicas without externalizing session/CRDT pub-sub state and database storage.

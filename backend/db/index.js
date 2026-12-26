@@ -409,6 +409,17 @@ function runMigrations(db) {
       FOREIGN KEY (item_id) REFERENCES kb_items(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS admin_audit_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      who TEXT NOT NULL,
+      actor_user_id TEXT DEFAULT '',
+      actor_role TEXT DEFAULT 'admin',
+      what TEXT NOT NULL,
+      target TEXT NOT NULL,
+      details TEXT DEFAULT '',
+      when_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+
     CREATE VIRTUAL TABLE IF NOT EXISTS kb_chunks_fts USING fts5(
       chunk_id UNINDEXED,
       room_id UNINDEXED,
@@ -438,6 +449,8 @@ function runMigrations(db) {
     CREATE INDEX IF NOT EXISTS idx_kb_items_room ON kb_items(room_id, deleted_at);
     CREATE INDEX IF NOT EXISTS idx_kb_items_source ON kb_items(room_id, source_type, source_id);
     CREATE INDEX IF NOT EXISTS idx_kb_chunks_room ON kb_chunks(room_id, item_id);
+    CREATE INDEX IF NOT EXISTS idx_admin_audit_when ON admin_audit_logs(when_at);
+    CREATE INDEX IF NOT EXISTS idx_admin_audit_what ON admin_audit_logs(what);
   `)
 
   // Safe migrations for existing collabos.db files
