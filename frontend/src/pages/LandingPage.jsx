@@ -162,7 +162,7 @@ export default function LandingPage() {
           username,
         }),
       })
-      const data = await res.json()
+      const data = await res.json().catch(() => ({}))
       if (!res.ok) throw new Error(data.error || 'Failed to create room')
       if (password) sessionStorage.setItem(`collabos-pw-${data.roomId}`, password)
       navigate(`/room/${encodeURIComponent(data.roomId)}?username=${encodeURIComponent(username)}&mode=${mode}`)

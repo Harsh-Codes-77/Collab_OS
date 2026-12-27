@@ -76,8 +76,8 @@ export function AuthProvider({ children }) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ identifier, password, portalRole }),
     })
-    const data = await res.json()
-    if (!res.ok) throw new Error(data.error || 'Login failed')
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.error || (res.status >= 500 ? 'Authentication service unavailable. Please try again.' : 'Login failed'))
     persistUser(data.user, data.csrfToken || getCsrfToken())
     return data.user
   }, [persistUser])
@@ -89,8 +89,8 @@ export function AuthProvider({ children }) {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ username, email, password, role }),
     })
-    const data = await res.json()
-    if (!res.ok) throw new Error(data.error || 'Registration failed')
+    const data = await res.json().catch(() => ({}))
+    if (!res.ok) throw new Error(data.error || (res.status >= 500 ? 'Registration service unavailable. Please try again.' : 'Registration failed'))
     if (data.pendingApproval) {
       return { user: data.user, pendingApproval: true }
     }
