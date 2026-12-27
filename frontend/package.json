@@ -5,7 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && cp worker/index.js dist/_worker.js",
     "pages:build": "vite build && cp worker/index.js dist/_worker.js",
     "lint": "eslint .",
     "preview": "vite preview"
