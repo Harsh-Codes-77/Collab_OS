@@ -135,6 +135,7 @@ export function spawnExpectExit(extraEnv = {}, timeoutMs = 6000) {
     Object.assign(env, {
       PORT: String(port),
       DB_PATH: dbPath,
+      COLLABOS_SKIP_DOTENV: '1',
       ...extraEnv,
     })
 

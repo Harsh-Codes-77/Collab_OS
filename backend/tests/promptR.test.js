@@ -109,7 +109,7 @@ function spawnExpectExit(extraEnv) {
     const dbPath = createTempDbPath('collabos-r7-prod')
     const env = { ...process.env }
     for (const k of ['JWT_SECRET', 'ADMIN_PASSWORD', 'NODE_ENV', 'APP_BASE_URL']) delete env[k]
-    Object.assign(env, { PORT: '0', DB_PATH: dbPath, ...extraEnv })
+    Object.assign(env, { PORT: '0', DB_PATH: dbPath, COLLABOS_SKIP_DOTENV: '1', ...extraEnv })
     const child = spawn(process.execPath, ['server.js'], {
       cwd: BACKEND_DIR,
       env,

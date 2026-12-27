@@ -46,13 +46,20 @@ export function escapeCssString(str) {
   return String(str || '').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/\n/g, ' ')
 }
 
+let runtimeCsrfToken = ''
+
+export function setRuntimeCsrfToken(token) {
+  runtimeCsrfToken = typeof token === 'string' ? token : ''
+}
+
 export function getCsrfToken() {
-  if (typeof document === 'undefined') return ''
-  const match = document.cookie.match(/(?:^|;\s*)collabos_csrf=([^;]+)/)
-  if (match?.[1]) {
-    try { return decodeURIComponent(match[1]) } catch { return match[1] }
+  if (typeof document !== 'undefined') {
+    const match = document.cookie.match(/(?:^|;\s*)collabos_csrf=([^;]+)/)
+    if (match?.[1]) {
+      try { return decodeURIComponent(match[1]) } catch { return match[1] }
+    }
   }
-  return ''
+  return runtimeCsrfToken
 }
 
 export function authHeaders(extra = {}) {

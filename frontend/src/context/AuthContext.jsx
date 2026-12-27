@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, useEffect, useCallback } from 'react'
-import { getCsrfToken, BACKEND_URL } from '../utils/helpers'
+import { getCsrfToken, setRuntimeCsrfToken, BACKEND_URL } from '../utils/helpers'
 
 const AuthContext = createContext(null)
 
@@ -25,7 +25,10 @@ export function AuthProvider({ children }) {
       localStorage.removeItem('collabos-auth-user')
       setUser(null)
     }
-    if (nextCsrf) setCsrfToken(nextCsrf)
+    if (nextCsrf) {
+      setRuntimeCsrfToken(nextCsrf)
+      setCsrfToken(nextCsrf)
+    }
   }, [])
 
   useEffect(() => {
@@ -107,6 +110,7 @@ export function AuthProvider({ children }) {
       void err
     }
     persistUser(null)
+    setRuntimeCsrfToken('')
     setCsrfToken('')
   }, [csrfToken, persistUser])
 

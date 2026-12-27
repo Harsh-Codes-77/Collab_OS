@@ -1,8 +1,11 @@
 import dotenv from 'dotenv'
-if (process.env.NODE_ENV !== 'test') {
+if (process.env.NODE_ENV !== 'test' && process.env.COLLABOS_SKIP_DOTENV !== '1') {
   dotenv.config()
 }
 import crypto from 'crypto'
+import fs from 'fs'
+import path from 'path'
+import { fileURLToPath } from 'url'
 import express from 'express'
 import cookieParser from 'cookie-parser'
 import { createServer } from 'http'
@@ -102,6 +105,20 @@ function isOriginAllowed(origin) {
 }
 
 // ── Middleware ──
+app.disable('x-powered-by')
+app.use((req, res, next) => {
+  res.setHeader('X-Content-Type-Options', 'nosniff')
+  res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin')
+  res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=()')
+  if (!req.path.startsWith('/embed/')) {
+    res.setHeader('X-Frame-Options', 'DENY')
+    res.setHeader('Content-Security-Policy', "frame-ancestors 'self'")
+  }
+  if (shouldUseSecureCookie(req)) {
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
+  }
+  next()
+})
 app.use(cookieParser())
 app.use(cors({
   origin: (origin, callback) => {
@@ -132,45 +149,35 @@ function shouldUseSecureCookie(req) {
   return Boolean(isProd && (req?.secure || xfProto === 'https'))
 }
 
+function getCookieOptions(req = null, { httpOnly = false, includeMaxAge = true } = {}) {
+  const secure = shouldUseSecureCookie(req)
+  const rawSameSite = String(process.env.COOKIE_SAMESITE || '').trim().toLowerCase()
+  let sameSite = 'lax'
+  if (rawSameSite === 'strict') sameSite = 'strict'
+  else if (rawSameSite === 'none' && secure) sameSite = 'none'
+  const opts = {
+    httpOnly,
+    sameSite,
+    secure,
+    path: '/',
+  }
+  if (includeMaxAge) opts.maxAge = AUTH_COOKIE_MAX_AGE_MS
+  return opts
+}
+
 function setAuthCookies(res, authToken, csrfToken, req = null) {
-  const secureCookie = shouldUseSecureCookie(req)
-  res.cookie('collabos_auth', authToken, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: secureCookie,
-    maxAge: AUTH_COOKIE_MAX_AGE_MS,
-    path: '/',
-  })
-  res.cookie('collabos_csrf', csrfToken, {
-    httpOnly: false,
-    sameSite: 'lax',
-    secure: secureCookie,
-    maxAge: AUTH_COOKIE_MAX_AGE_MS,
-    path: '/',
-  })
+  res.cookie('collabos_auth', authToken, getCookieOptions(req, { httpOnly: true }))
+  res.cookie('collabos_csrf', csrfToken, getCookieOptions(req, { httpOnly: false }))
 }
 
 function setGuestCookies(res, guestToken, csrfToken, req = null) {
-  const secureCookie = shouldUseSecureCookie(req)
-  res.cookie('collabos_guest', guestToken, {
-    httpOnly: true,
-    sameSite: 'lax',
-    secure: secureCookie,
-    maxAge: AUTH_COOKIE_MAX_AGE_MS,
-    path: '/',
-  })
-  res.cookie('collabos_csrf', csrfToken, {
-    httpOnly: false,
-    sameSite: 'lax',
-    secure: secureCookie,
-    maxAge: AUTH_COOKIE_MAX_AGE_MS,
-    path: '/',
-  })
+  res.cookie('collabos_guest', guestToken, getCookieOptions(req, { httpOnly: true }))
+  res.cookie('collabos_csrf', csrfToken, getCookieOptions(req, { httpOnly: false }))
 }
 
-function clearAuthCookies(res) {
-  res.clearCookie('collabos_auth', { path: '/' })
-  res.clearCookie('collabos_csrf', { path: '/' })
+function clearAuthCookies(res, req = null) {
+  res.clearCookie('collabos_auth', getCookieOptions(req, { httpOnly: true, includeMaxAge: false }))
+  res.clearCookie('collabos_csrf', getCookieOptions(req, { httpOnly: false, includeMaxAge: false }))
 }
 
 app.use('/api', (req, res, next) => {
@@ -3789,7 +3796,7 @@ app.post('/api/rooms', guestCreateLimiter, async (req, res) => {
       const guestName = requestedName || `Guest-${guestId.slice(-4)}`
       const guestToken = signGuestToken({ guestId, username: guestName })
       const csrfToken = req.cookies?.collabos_csrf || crypto.randomBytes(24).toString('hex')
-      setGuestCookies(res, guestToken, csrfToken)
+      setGuestCookies(res, guestToken, csrfToken, req)
       ownerIdentity = { kind: 'guest', userId: guestId, username: guestName, role: 'guest', guestToken }
     }
 
@@ -4203,13 +4210,7 @@ function requireRole(...roles) {
 app.get('/api/auth/csrf', (req, res) => {
   const csrfToken = req.cookies?.collabos_csrf || crypto.randomBytes(24).toString('hex')
   if (!req.cookies?.collabos_csrf) {
-    res.cookie('collabos_csrf', csrfToken, {
-      httpOnly: false,
-      sameSite: 'lax',
-      secure: shouldUseSecureCookie(req),
-      maxAge: AUTH_COOKIE_MAX_AGE_MS,
-      path: '/',
-    })
+    res.cookie('collabos_csrf', csrfToken, getCookieOptions(req, { httpOnly: false }))
   }
   res.json({ csrfToken })
 })
@@ -4366,7 +4367,7 @@ app.post('/api/auth/reset', resetIpLimiter, resetTokenLimiter, async (req, res) 
       return res.status(400).json({ error: result.reason || 'Invalid or expired reset link' })
     }
     disconnectUserSockets(result.userId, 'Your password was reset. Please sign in again.')
-    clearAuthCookies(res)
+    clearAuthCookies(res, req)
     res.json({ ok: true, message: 'Password updated. Please sign in with your new password.' })
   } catch (err) {
     res.status(400).json({ error: err.message })
@@ -4392,7 +4393,7 @@ app.post('/api/auth/logout', (req, res) => {
   const tok = req.cookies?.collabos_auth || rawBearer
   const decoded = verifyAuthToken(tok)
   if (tok) revokeToken(tok)
-  clearAuthCookies(res)
+  clearAuthCookies(res, req)
   if (decoded?.id) {
     disconnectUserSockets(decoded.id, 'You have been signed out')
   }
@@ -4405,13 +4406,7 @@ app.get('/api/auth/me', requireAuth, (req, res) => {
     const refreshedToken = signAuthToken(req.user)
     setAuthCookies(res, refreshedToken, csrfToken, req)
   } else if (!req.cookies?.collabos_csrf) {
-    res.cookie('collabos_csrf', csrfToken, {
-      httpOnly: false,
-      sameSite: 'lax',
-      secure: shouldUseSecureCookie(req),
-      maxAge: AUTH_COOKIE_MAX_AGE_MS,
-      path: '/',
-    })
+    res.cookie('collabos_csrf', csrfToken, getCookieOptions(req, { httpOnly: false }))
   }
   res.json({ user: req.user, csrfToken })
 })
@@ -4454,7 +4449,7 @@ app.delete('/api/account', requireAuth, deleteAccountLimiter, async (req, res) =
       return res.status(del.status || 400).json(payload)
     }
     disconnectUserSockets(req.user.id, 'Your account has been deleted.')
-    clearAuthCookies(res)
+    clearAuthCookies(res, req)
     res.json({ ok: true, deleted: true })
   } catch (err) {
     res.status(500).json({ error: err.message })
@@ -4872,6 +4867,32 @@ app.delete('/api/groups/:groupId/problems/:problemId', requireAuth, (req, res) =
   } catch (err) {
     res.status(400).json({ error: err.message })
   }
+})
+
+// ── Optional static SPA serving (used in Docker / single-origin deployments) ──
+const FRONTEND_DIST_DIR = process.env.FRONTEND_DIST_DIR
+  || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'frontend', 'dist')
+if (process.env.SERVE_FRONTEND !== '0' && fs.existsSync(path.join(FRONTEND_DIST_DIR, 'index.html'))) {
+  app.use(express.static(FRONTEND_DIST_DIR, { maxAge: '1d', index: false }))
+  app.use((req, res, next) => {
+    if (req.method !== 'GET' || req.path.startsWith('/api') || req.path.startsWith('/socket.io')) {
+      return next()
+    }
+    return res.sendFile(path.join(FRONTEND_DIST_DIR, 'index.html'))
+  })
+}
+
+// ── Centralized JSON Error Handler ──
+app.use((err, req, res, _next) => {
+  if (res.headersSent) return
+  if (err?.code === 'LIMIT_FILE_SIZE') {
+    return res.status(413).json({ error: 'Uploaded file exceeds the 5 MB size limit.' })
+  }
+  if (err?.type === 'entity.parse.failed') {
+    return res.status(400).json({ error: 'Malformed JSON request body.' })
+  }
+  console.error('Unhandled HTTP error:', err?.message || err)
+  return res.status(err?.status || 500).json({ error: 'Internal server error' })
 })
 
 // ── Room cleanup cron (every hour) ──

@@ -34,9 +34,7 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks(id) {
-          if (id.includes('node_modules/monaco-editor/esm/vs/basic-languages')) return 'monaco-basic-langs'
-          if (id.includes('node_modules/monaco-editor/esm/vs/language')) return 'monaco-lang-services'
-          if (id.includes('node_modules/monaco-editor')) return 'monaco-core'
+          if (id.includes('node_modules/monaco-editor')) return 'monaco-editor'
         },
       },
     },
