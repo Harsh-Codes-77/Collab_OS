@@ -2,6 +2,11 @@ import Anthropic from '@anthropic-ai/sdk'
 
 const DEFAULT_ANTHROPIC_MODEL = 'claude-haiku-4-5-20251001'
 const DEFAULT_OPENROUTER_MODEL = 'openrouter/free'
+const OPENROUTER_FAST_FREE_MODELS = [
+  'nvidia/nemotron-3.5-super-vl:free',
+  'google/gemma-4-26b-a4b-it:free',
+  'openrouter/free',
+]
 const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini'
 const DEFAULT_GROQ_MODEL = 'llama-3.1-8b-instant'
 
@@ -171,23 +176,128 @@ async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, o
       : {}),
   }
 
-  const sendChatRequest = (modelName) => fetch(`${cfg.baseURL}/chat/completions`, {
-    method: 'POST',
-    headers,
-    signal,
-    body: JSON.stringify({
+  const sendChatRequest = (modelName, { disableReasoning = true, useFastModels = false } = {}) => {
+    const bodyPayload = {
       model: modelName,
       messages: formattedMessages,
       max_tokens: maxTokens,
       stream: true,
       stream_options: { include_usage: true },
-    }),
-  })
+    }
+    if (cfg.provider === 'openrouter') {
+      if (useFastModels && modelName === 'openrouter/free') {
+        bodyPayload.models = OPENROUTER_FAST_FREE_MODELS
+      }
+      if (disableReasoning) {
+        bodyPayload.reasoning = { effort: 'none', exclude: true }
+      }
+    }
+    return fetch(`${cfg.baseURL}/chat/completions`, {
+      method: 'POST',
+      headers,
+      signal,
+      body: JSON.stringify(bodyPayload),
+    })
+  }
 
-  let res = await sendChatRequest(cfg.model)
+  const readProviderStream = async (res, { emitChunks = true } = {}) => {
+    const contentType = res.headers.get('content-type') || ''
+    if (!contentType.includes('text/event-stream') && res.body) {
+      const data = await res.json().catch(() => ({}))
+      if (typeof onActivity === 'function') onActivity()
+      const text = String(data?.choices?.[0]?.message?.content || '')
+      if (text && emitChunks && typeof onChunk === 'function') onChunk(text)
+      return {
+        text,
+        usage: {
+          tokensIn: Number(data?.usage?.prompt_tokens || 0),
+          tokensOut: Number(data?.usage?.completion_tokens || 0),
+        },
+      }
+    }
+
+    let fullText = ''
+    let tokensIn = 0
+    let tokensOut = 0
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    const onAbort = () => {
+      try { reader.cancel().catch(() => {}) } catch {}
+    }
+    if (signal) {
+      if (signal.aborted) {
+        onAbort()
+        throw signal.reason || new DOMException('Aborted', 'AbortError')
+      }
+      signal.addEventListener('abort', onAbort, { once: true })
+    }
+
+    try {
+      while (true) {
+        if (signal?.aborted) {
+          throw signal.reason || new DOMException('Aborted', 'AbortError')
+        }
+        const { done, value } = await reader.read()
+        if (done) break
+        if (typeof onActivity === 'function') onActivity()
+        buffer += decoder.decode(value, { stream: true })
+        const lines = buffer.split(/\r?\n/)
+        buffer = lines.pop() || ''
+
+        for (const rawLine of lines) {
+          const line = rawLine.trim()
+          if (!line.startsWith('data:')) continue
+          const payload = line.slice(5).trim()
+          if (!payload || payload === '[DONE]') continue
+          let parsed
+          try {
+            parsed = JSON.parse(payload)
+          } catch {
+            continue
+          }
+          const delta = parsed?.choices?.[0]?.delta?.content
+          if (typeof delta === 'string' && delta.length > 0) {
+            fullText += delta
+            if (emitChunks && typeof onChunk === 'function') onChunk(delta)
+          }
+          if (parsed?.usage) {
+            if (parsed.usage.prompt_tokens != null) tokensIn = Number(parsed.usage.prompt_tokens) || 0
+            if (parsed.usage.completion_tokens != null) tokensOut = Number(parsed.usage.completion_tokens) || 0
+          }
+        }
+      }
+    } finally {
+      if (signal) signal.removeEventListener('abort', onAbort)
+    }
+
+    return {
+      text: fullText,
+      usage: { tokensIn, tokensOut },
+    }
+  }
+
+  const executeAttempt = async (modelName, opts) => {
+    let res = await sendChatRequest(modelName, opts)
+    if (!res.ok && res.status === 400 && opts.disableReasoning) {
+      const errBody = await res.text().catch(() => '')
+      if (/reasoning/i.test(errBody)) {
+        res = await sendChatRequest(modelName, { ...opts, disableReasoning: false })
+      } else {
+        const err = new Error(errBody || `AI provider returned HTTP ${res.status}`)
+        err.status = res.status
+        throw err
+      }
+    }
+    return res
+  }
+
+  const isFreeAuto = cfg.provider === 'openrouter' && cfg.model === 'openrouter/free'
+  let res = await executeAttempt(cfg.model, { disableReasoning: cfg.provider === 'openrouter', useFastModels: isFreeAuto })
+
   if (!res.ok && cfg.provider === 'openrouter' && (res.status === 404 || res.status === 429) && cfg.model !== 'openrouter/free') {
     await res.body?.cancel?.().catch(() => {})
-    res = await sendChatRequest('openrouter/free')
+    res = await executeAttempt('openrouter/free', { disableReasoning: true, useFastModels: true })
   }
 
   if (!res.ok) {
@@ -197,80 +307,16 @@ async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, o
     throw err
   }
 
-  const contentType = res.headers.get('content-type') || ''
-  if (!contentType.includes('text/event-stream') && res.body) {
-    const data = await res.json().catch(() => ({}))
-    if (typeof onActivity === 'function') onActivity()
-    const text = String(data?.choices?.[0]?.message?.content || '')
-    if (text && typeof onChunk === 'function') onChunk(text)
-    return {
-      text,
-      usage: {
-        tokensIn: Number(data?.usage?.prompt_tokens || 0),
-        tokensOut: Number(data?.usage?.completion_tokens || 0),
-      },
+  let out = await readProviderStream(res)
+  if (!out.text.trim() && cfg.provider === 'openrouter' && !signal?.aborted) {
+    const fallbackRes = await executeAttempt('openrouter/free', { disableReasoning: false, useFastModels: false })
+    if (fallbackRes.ok) {
+      out = await readProviderStream(fallbackRes)
+    } else {
+      await fallbackRes.body?.cancel?.().catch(() => {})
     }
   }
-
-  let fullText = ''
-  let tokensIn = 0
-  let tokensOut = 0
-  const reader = res.body.getReader()
-  const decoder = new TextDecoder()
-  let buffer = ''
-  const onAbort = () => {
-    try { reader.cancel().catch(() => {}) } catch {}
-  }
-  if (signal) {
-    if (signal.aborted) {
-      onAbort()
-      throw signal.reason || new DOMException('Aborted', 'AbortError')
-    }
-    signal.addEventListener('abort', onAbort, { once: true })
-  }
-
-  try {
-    while (true) {
-      if (signal?.aborted) {
-        throw signal.reason || new DOMException('Aborted', 'AbortError')
-      }
-      const { done, value } = await reader.read()
-      if (done) break
-      if (typeof onActivity === 'function') onActivity()
-      buffer += decoder.decode(value, { stream: true })
-      const lines = buffer.split(/\r?\n/)
-      buffer = lines.pop() || ''
-
-      for (const rawLine of lines) {
-        const line = rawLine.trim()
-        if (!line.startsWith('data:')) continue
-        const payload = line.slice(5).trim()
-        if (!payload || payload === '[DONE]') continue
-        let parsed
-        try {
-          parsed = JSON.parse(payload)
-        } catch {
-          continue
-        }
-        const delta = parsed?.choices?.[0]?.delta?.content
-        if (typeof delta === 'string' && delta.length > 0) {
-          fullText += delta
-          if (typeof onChunk === 'function') onChunk(delta)
-        }
-        if (parsed?.usage) {
-          if (parsed.usage.prompt_tokens != null) tokensIn = Number(parsed.usage.prompt_tokens) || 0
-          if (parsed.usage.completion_tokens != null) tokensOut = Number(parsed.usage.completion_tokens) || 0
-        }
-      }
-    }
-  } finally {
-    if (signal) signal.removeEventListener('abort', onAbort)
-  }
-
-  return {
-    text: fullText,
-    usage: { tokensIn, tokensOut },
-  }
+  return out
 }
 
 /**

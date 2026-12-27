@@ -21,6 +21,8 @@ export default function NotesHubPanel({ isOpen, onClose }) {
   const [uploading, setUploading] = useState(false)
   const [cursorLine, setCursorLine] = useState(1)
   const [extractModalOpen, setExtractModalOpen] = useState(false)
+  const activeNoteIdRef = useRef(activeNoteId)
+  activeNoteIdRef.current = activeNoteId
 
   useEffect(() => {
     const onCursor = (e) => {
@@ -32,7 +34,8 @@ export default function NotesHubPanel({ isOpen, onClose }) {
 
   useEffect(() => {
     if (!mainSocket || !isOpen) return
-    mainSocket.emit('notes:list')
+    const fetchList = () => mainSocket.emit('notes:list')
+    fetchList()
 
     const onList = (data) => {
       setNotesData(data || { shared: [], personal: [], hostPrivate: [] })
@@ -55,7 +58,7 @@ export default function NotesHubPanel({ isOpen, onClose }) {
         ...prev,
         [key]: (prev[key] || []).filter(n => n.id !== id),
       }))
-      if (activeNoteId === id) {
+      if (activeNoteIdRef.current === id) {
         setActiveNoteId(null)
         setTitle('')
         setContent('')
@@ -65,12 +68,16 @@ export default function NotesHubPanel({ isOpen, onClose }) {
     mainSocket.on('notes:list', onList)
     mainSocket.on('notes:updated', onUpdated)
     mainSocket.on('notes:deleted', onDeleted)
+    mainSocket.on('room-joined', fetchList)
+    mainSocket.on('connect', fetchList)
     return () => {
       mainSocket.off('notes:list', onList)
       mainSocket.off('notes:updated', onUpdated)
       mainSocket.off('notes:deleted', onDeleted)
+      mainSocket.off('room-joined', fetchList)
+      mainSocket.off('connect', fetchList)
     }
-  }, [mainSocket, isOpen, activeNoteId])
+  }, [mainSocket, isOpen])
 
   const currentList = useMemo(
     () => (scope === 'host_private' ? notesData.hostPrivate : (notesData[scope] || [])),

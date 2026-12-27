@@ -36,77 +36,93 @@ export function cleanupDbFiles(dbPath) {
 }
 
 export async function startTestServer(extraEnv = {}) {
-  const port = await getFreePort()
+  const maxAttempts = extraEnv.PORT ? 1 : 3
   const dbPath = extraEnv.DB_PATH || createTempDbPath()
-  const env = {
-    ...process.env,
-    PORT: String(port),
-    DB_PATH: dbPath,
-    NODE_ENV: 'test',
-    ...extraEnv,
-  }
-  if (!('JWT_SECRET' in extraEnv) && env.NODE_ENV !== 'production') {
-    env.JWT_SECRET = 'test-jwt-secret-that-is-at-least-32-chars-long'
-  }
-  if (!('ADMIN_PASSWORD' in extraEnv) && env.NODE_ENV !== 'production') {
-    env.ADMIN_PASSWORD = 'TestAdminPassword!123'
-  }
 
-  const logs = []
-  const child = spawn(process.execPath, [path.join(BACKEND_DIR, 'server.js')], {
-    cwd: BACKEND_DIR,
-    env,
-    stdio: ['ignore', 'pipe', 'pipe'],
-  })
-
-  child.stdout.on('data', (d) => logs.push(d.toString()))
-  child.stderr.on('data', (d) => logs.push(d.toString()))
-
-  const baseUrl = `http://127.0.0.1:${port}`
-  const deadline = Date.now() + 10000
-  let ready = false
-
-  while (Date.now() < deadline) {
-    if (child.exitCode !== null) {
-      throw new Error(`Server exited early with code ${child.exitCode}:\n${logs.join('')}`)
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
+    const port = Number(extraEnv.PORT) || (await getFreePort())
+    const env = {
+      ...process.env,
+      PORT: String(port),
+      DB_PATH: dbPath,
+      NODE_ENV: 'test',
+      ...extraEnv,
     }
-    try {
-      const res = await fetch(`${baseUrl}/health`)
-      if (res.ok) {
-        ready = true
+    if (!('JWT_SECRET' in extraEnv) && env.NODE_ENV !== 'production') {
+      env.JWT_SECRET = 'test-jwt-secret-that-is-at-least-32-chars-long'
+    }
+    if (!('ADMIN_PASSWORD' in extraEnv) && env.NODE_ENV !== 'production') {
+      env.ADMIN_PASSWORD = 'TestAdminPassword!123'
+    }
+    if (!('AI_EMBED_PROVIDER' in extraEnv) && !('AI_EMBED_MOCK_URL' in extraEnv)) {
+      env.AI_EMBED_PROVIDER = 'local-hash'
+    }
+
+    const logs = []
+    const child = spawn(process.execPath, [path.join(BACKEND_DIR, 'server.js')], {
+      cwd: BACKEND_DIR,
+      env,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+
+    child.stdout.on('data', (d) => logs.push(d.toString()))
+    child.stderr.on('data', (d) => logs.push(d.toString()))
+
+    const baseUrl = `http://127.0.0.1:${port}`
+    const deadline = Date.now() + 10000
+    let ready = false
+    let earlyExitCode = null
+
+    while (Date.now() < deadline) {
+      if (child.exitCode !== null) {
+        earlyExitCode = child.exitCode
         break
       }
-    } catch {}
-    await new Promise((r) => setTimeout(r, 100))
-  }
+      try {
+        const res = await fetch(`${baseUrl}/health`)
+        if (res.ok) {
+          ready = true
+          break
+        }
+      } catch {}
+      await new Promise((r) => setTimeout(r, 100))
+    }
 
-  if (!ready) {
-    child.kill('SIGKILL')
-    throw new Error(`Server failed to become healthy within 10s:\n${logs.join('')}`)
-  }
-
-  return {
-    port,
-    baseUrl,
-    dbPath,
-    child,
-    getLogs: () => logs.join(''),
-    async stop() {
-      if (child.exitCode === null) {
-        child.kill('SIGTERM')
-        await new Promise((resolve) => {
-          const timer = setTimeout(() => {
-            if (child.exitCode === null) child.kill('SIGKILL')
-            resolve()
-          }, 2000)
-          child.once('exit', () => {
-            clearTimeout(timer)
-            resolve()
-          })
-        })
+    if (ready) {
+      return {
+        port,
+        baseUrl,
+        dbPath,
+        child,
+        getLogs: () => logs.join(''),
+        async stop() {
+          if (child.exitCode === null) {
+            child.kill('SIGTERM')
+            await new Promise((resolve) => {
+              const timer = setTimeout(() => {
+                if (child.exitCode === null) child.kill('SIGKILL')
+                resolve()
+              }, 2000)
+              child.once('exit', () => {
+                clearTimeout(timer)
+                resolve()
+              })
+            })
+          }
+          if (!extraEnv.DB_PATH) cleanupDbFiles(dbPath)
+        },
       }
-      if (!extraEnv.DB_PATH) cleanupDbFiles(dbPath)
-    },
+    }
+
+    const logText = logs.join('')
+    if (earlyExitCode !== null && /EADDRINUSE/.test(logText) && attempt < maxAttempts) {
+      continue
+    }
+    if (earlyExitCode !== null) {
+      throw new Error(`Server exited early with code ${earlyExitCode}:\n${logText}`)
+    }
+    try { child.kill('SIGKILL') } catch {}
+    throw new Error(`Server failed to become healthy within 10s:\n${logText}`)
   }
 }
 

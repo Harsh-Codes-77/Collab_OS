@@ -743,11 +743,14 @@ export function canAccessRoom(identity, roomId, action, ctx = {}) {
     case 'yjs:write':
     case 'checkpoint:save':
     case 'execute':
-    case 'chat:send':
       if (!hasJoinedSocket) return { ok: false, status: 403, reason: 'Not joined to room' }
       if (ctx.socket && isUserReadOnly(roomId, ctx.socket)) {
         return { ok: false, status: 403, reason: 'Read-only access' }
       }
+      return { ok: true, isHost }
+
+    case 'chat:send':
+      if (!hasJoinedSocket) return { ok: false, status: 403, reason: 'Not joined to room' }
       return { ok: true, isHost }
 
     case 'checkpoint:restore':
@@ -1633,7 +1636,11 @@ io.on('connection', (socket) => {
   // ── Chat ──
   safeOn(socket, 'chat:send', ({ message }) => {
     const roomId = socket.data.roomId
-    if (!canAccessRoom(getIdentityFromSocket(socket), roomId, 'chat:send', { socket }).ok) return
+    const access = canAccessRoom(getIdentityFromSocket(socket), roomId, 'chat:send', { socket })
+    if (!access.ok) {
+      socket.emit('chat:error', { message: access.reason || 'Unable to send chat message' })
+      return
+    }
     if (!message || typeof message !== 'string') return
     const sanitized = message.slice(0, 2000).trim()
     if (!sanitized) return
@@ -1646,7 +1653,7 @@ io.on('connection', (socket) => {
       socket.data.chatReset = now + 60000
     }
     if (socket.data.chatCount >= 30) {
-      socket.emit('room-error', { message: 'Chat rate limit exceeded' })
+      socket.emit('chat:error', { message: 'Chat rate limit exceeded. Wait a moment before sending again.' })
       return
     }
     socket.data.chatCount++
@@ -1682,7 +1689,7 @@ io.on('connection', (socket) => {
 
   safeOn(socket, 'chat:history', ({ roomId }) => {
     if (!roomId || socket.data.roomId !== roomId) return
-    if (!canAccessRoom(getIdentityFromSocket(socket), roomId, 'chat:read').ok) return
+    if (!canAccessRoom(getIdentityFromSocket(socket), roomId, 'chat:read', { socket }).ok) return
     const messages = loadMessages(roomId, 200)
     socket.emit('chat:history', { messages })
   })
@@ -1773,6 +1780,14 @@ io.on('connection', (socket) => {
     }
     roomSpotlights.set(roomId, clientId)
     io.to(roomId).emit('force-spotlight', { clientId, fromUsername: socket.data.username })
+  })
+
+  safeOn(socket, 'host:focus-panel', ({ panel }) => {
+    const roomId = socket.data.roomId
+    if (!roomId || !isSocketHost(socket)) return
+    const dbRoom = getRoom(roomId)
+    if (!dbRoom || dbRoom.mode !== 'teaching') return
+    io.to(roomId).emit('room:focus-panel', { panel, fromUsername: socket.data.username })
   })
 
   safeOn(socket, 'host:set-mode', ({ mode }) => {
@@ -2942,7 +2957,7 @@ io.on('connection', (socket) => {
       1,
       Math.ceil((String(question || '').length + String(codeContext?.code || '').length) / 4)
     )
-    const maxTokens = 1024
+    const maxTokens = Math.min(1024, Math.max(256, Number(process.env.AI_MAX_TOKENS) || 768))
 
     const reservation = reserveAiUsage({
       userId: identity.userId,

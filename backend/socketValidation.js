@@ -56,6 +56,10 @@ export const SOCKET_SCHEMAS = {
     clientId: clientIdSchema.nullable(),
   }),
 
+  'host:focus-panel': z.object({
+    panel: z.enum(['whiteboard', 'code', 'notes']).nullable(),
+  }),
+
   'host:set-mode': z.object({
     mode: z.string().min(1).max(32),
   }),

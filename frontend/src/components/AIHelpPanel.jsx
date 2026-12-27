@@ -255,14 +255,25 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
       setErrorMsg(message || 'AI request failed')
     }
 
+    const onDisconnect = () => {
+      setLoading((wasLoading) => {
+        if (wasLoading) {
+          setErrorMsg('Connection interrupted while waiting for AI response. Please try again.')
+        }
+        return false
+      })
+    }
+
     mainSocket.on('ai:chunk', onChunk)
     mainSocket.on('ai:done', onDone)
     mainSocket.on('ai:error', onError)
+    mainSocket.on('disconnect', onDisconnect)
 
     return () => {
       mainSocket.off('ai:chunk', onChunk)
       mainSocket.off('ai:done', onDone)
       mainSocket.off('ai:error', onError)
+      mainSocket.off('disconnect', onDisconnect)
     }
   }, [mainSocket])
 

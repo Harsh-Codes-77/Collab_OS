@@ -1,5 +1,17 @@
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_EMBED_MODEL = 'Xenova/all-MiniLM-L6-v2'
 const LOCAL_HASH_DIM = 384
+
+function resolveCacheDir() {
+  const configured = (process.env.TRANSFORMERS_CACHE || '').trim()
+  if (configured) return configured
+  if (fs.existsSync('/app/.transformers-cache')) return '/app/.transformers-cache'
+  return path.resolve(__dirname, '../.transformers-cache')
+}
 
 let cachedExtractorPromise = null
 let embeddingStatus = {
@@ -33,8 +45,8 @@ export async function checkEmbeddingStartup({ isAiConfigured = false } = {}) {
 
   try {
     const mod = await import('@huggingface/transformers')
-    if (process.env.TRANSFORMERS_CACHE && mod.env) {
-      mod.env.cacheDir = process.env.TRANSFORMERS_CACHE
+    if (mod.env) {
+      mod.env.cacheDir = resolveCacheDir()
     }
     const prevAllowRemote = mod.env?.allowRemoteModels
     if (mod.env) mod.env.allowRemoteModels = false
@@ -105,10 +117,12 @@ async function getTransformersExtractor() {
   cachedExtractorPromise = (async () => {
     try {
       const mod = await import('@huggingface/transformers')
-      if (process.env.TRANSFORMERS_CACHE && mod.env) {
-        mod.env.cacheDir = process.env.TRANSFORMERS_CACHE
+      if (mod.env) {
+        mod.env.cacheDir = resolveCacheDir()
       }
-      return await mod.pipeline('feature-extraction', modelName)
+      const extractor = await mod.pipeline('feature-extraction', modelName)
+      embeddingStatus = { ready: true, checked: true, model: modelName, reason: '' }
+      return extractor
     } catch (err) {
       cachedExtractorPromise = null
       throw err

@@ -76,7 +76,7 @@ export default function AuthPage({ adminOnly = false }) {
         if (!res.ok) {
           throw new Error(data.error || 'Ask your teacher or admin to reset your password')
         }
-        setNotice(data.message || 'If a verified account matches that email, a reset link has been sent.')
+        setNotice(data.message || 'If an active account matches that email, a reset link has been sent.')
         return
       }
       if (mode === 'register' && currentPortal.canRegister) {

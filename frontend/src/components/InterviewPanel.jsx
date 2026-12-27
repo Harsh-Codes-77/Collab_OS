@@ -119,11 +119,16 @@ export default function InterviewPanel({ isOpen, onClose }) {
       addToast(`Paste attempt by ${alert.username} in ${alert.fileName}`, 'error')
     }
 
+    const fetchInterview = () => mainSocket.emit('interview:get')
+    fetchInterview()
+
     mainSocket.on('interview:state', onState)
     mainSocket.on('interview:prompt-updated', onPromptUpdated)
     mainSocket.on('interview:timer-updated', onTimerUpdated)
     mainSocket.on('interview:test-results', onTestResults)
     mainSocket.on('interview:paste-alert', onPasteAlert)
+    mainSocket.on('room-joined', fetchInterview)
+    mainSocket.on('connect', fetchInterview)
 
     return () => {
       mainSocket.off('interview:state', onState)
@@ -131,6 +136,8 @@ export default function InterviewPanel({ isOpen, onClose }) {
       mainSocket.off('interview:timer-updated', onTimerUpdated)
       mainSocket.off('interview:test-results', onTestResults)
       mainSocket.off('interview:paste-alert', onPasteAlert)
+      mainSocket.off('room-joined', fetchInterview)
+      mainSocket.off('connect', fetchInterview)
     }
   }, [mainSocket, addToast])
 

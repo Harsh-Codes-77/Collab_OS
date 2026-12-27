@@ -266,6 +266,19 @@ function EditorLayout() {
     return () => window.removeEventListener('collabos-add-comment', handler)
   }, [])
 
+  // Host-directed panel focus in Teaching broadcast mode (e.g. "Show Board to Class")
+  useEffect(() => {
+    if (!room.focusedPanel) return
+    if (!isHost) {
+      if (room.focusedPanel === 'code') setActivePanel(null)
+      else setActivePanel(room.focusedPanel)
+      if (room.focusedPanel === 'whiteboard') {
+        addToast('Host opened the live Whiteboard', 'info')
+      }
+    }
+    room.clearFocusedPanel?.()
+  }, [room.focusedPanel, isHost, room, addToast])
+
   // Room Socket notifications
   useEffect(() => {
     if (!room.mainSocket) return
@@ -496,7 +509,7 @@ function EditorLayout() {
 
   const toolButtons = [
     ...(canShowAiHelp ? [{ id: 'ai', label: 'AI Help', icon: Sparkles }] : []),
-    { id: 'chat', label: 'Chat', icon: MessageSquare },
+    { id: 'chat', label: 'Chat', icon: MessageSquare, count: room.unreadChatCount || 0 },
     { id: 'notes', label: 'Notes', icon: FileText },
     { id: 'exam', label: 'Exam', icon: GraduationCap, badge: roomMode === 'exam' },
     { id: 'assignments', label: 'Tasks', icon: ClipboardList },

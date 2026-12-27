@@ -170,8 +170,14 @@ export default function ExamPanel({ isOpen, onClose }) {
   }, [isHost, activeTab])
 
   useEffect(() => {
-    if (isOpen && mainSocket) {
-      mainSocket.emit('exam:get')
+    if (!isOpen || !mainSocket) return
+    const fetchExam = () => mainSocket.emit('exam:get')
+    fetchExam()
+    mainSocket.on('room-joined', fetchExam)
+    mainSocket.on('connect', fetchExam)
+    return () => {
+      mainSocket.off('room-joined', fetchExam)
+      mainSocket.off('connect', fetchExam)
     }
   }, [isOpen, mainSocket])
 

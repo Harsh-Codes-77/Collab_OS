@@ -5,7 +5,7 @@ import {
   ClipboardList, X, Plus, Trash2, Upload, Send, CheckCircle2,
   Code2, Eye, Award, Loader2, Calendar
 } from 'lucide-react'
-import { BACKEND_URL } from '../utils/helpers'
+import { authHeaders, BACKEND_URL } from '../utils/helpers'
 
 export default function AssignmentsPanel({ isOpen, onClose }) {
   const {
@@ -66,8 +66,14 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
   }, [mainSocket, addToast])
 
   useEffect(() => {
-    if (isOpen && mainSocket) {
-      mainSocket.emit('assignments:list')
+    if (!isOpen || !mainSocket) return
+    const fetchList = () => mainSocket.emit('assignments:list')
+    fetchList()
+    mainSocket.on('room-joined', fetchList)
+    mainSocket.on('connect', fetchList)
+    return () => {
+      mainSocket.off('room-joined', fetchList)
+      mainSocket.off('connect', fetchList)
     }
   }, [isOpen, mainSocket])
 
@@ -79,6 +85,8 @@ export default function AssignmentsPanel({ isOpen, onClose }) {
       fd.append('file', file)
       const res = await fetch(`${BACKEND_URL}/api/rooms/${encodeURIComponent(roomId)}/extract-document`, {
         method: 'POST',
+        credentials: 'include',
+        headers: authHeaders(),
         body: fd,
       })
       const data = await res.json()

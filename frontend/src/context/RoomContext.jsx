@@ -129,6 +129,10 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
 
   const [serverUsers, setServerUsers] = useState([])
   const [comments, setComments] = useState([])
+  const [chatMessages, setChatMessages] = useState([])
+  const [unreadChatCount, setUnreadChatCount] = useState(0)
+  const [focusedPanel, setFocusedPanel] = useState(null)
+  const isChatOpenRef = useRef(false)
   const [unsyncedTabs, setUnsyncedTabs] = useState(new Set())
   const [fontSize, setFontSizeState] = useState(() => parseInt(localStorage.getItem('collabos-font-size') || '15', 10))
 
@@ -454,6 +458,32 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
         }
       }
       newProvider.connect()
+      sock.emit('chat:history', { roomId })
+    })
+
+    sock.on('chat:history', ({ messages }) => {
+      setChatMessages(Array.isArray(messages) ? messages : [])
+    })
+
+    sock.on('chat:message', (msg) => {
+      if (!msg) return
+      setChatMessages((prev) => {
+        if (msg.id && prev.some((m) => m.id === msg.id)) return prev
+        return [...prev, msg]
+      })
+      if (!isChatOpenRef.current) {
+        setUnreadChatCount((c) => c + 1)
+      }
+    })
+
+    sock.on('chat:error', ({ message }) => {
+      window.dispatchEvent(new CustomEvent('toast', {
+        detail: { message: message || 'Unable to send chat message', type: 'error' },
+      }))
+    })
+
+    sock.on('room:focus-panel', ({ panel }) => {
+      if (panel) setFocusedPanel(panel)
     })
 
     sock.on('room:mode-changed', ({ mode }) => {
@@ -996,6 +1026,39 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
     mainSocket.emit('host:transfer', { targetSocketId })
   }, [isHost, mainSocket])
 
+  const sendChatMessage = useCallback((text) => {
+    const clean = String(text || '').trim()
+    if (!clean) return false
+    if (!mainSocket || !mainSocket.connected) {
+      window.dispatchEvent(new CustomEvent('toast', {
+        detail: { message: 'Chat is reconnecting to server. Please try again in a moment.', type: 'error' },
+      }))
+      return false
+    }
+    mainSocket.emit('chat:send', { message: clean })
+    return true
+  }, [mainSocket])
+
+  const refreshChatHistory = useCallback(() => {
+    if (mainSocket && mainSocket.connected && roomId) {
+      mainSocket.emit('chat:history', { roomId })
+    }
+  }, [mainSocket, roomId])
+
+  const setChatPanelOpen = useCallback((open) => {
+    isChatOpenRef.current = !!open
+    if (open) setUnreadChatCount(0)
+  }, [])
+
+  const focusRoomPanel = useCallback((panel) => {
+    if (!isHost || !mainSocket || !mainSocket.connected) return
+    mainSocket.emit('host:focus-panel', { panel })
+  }, [isHost, mainSocket])
+
+  const clearFocusedPanel = useCallback(() => {
+    setFocusedPanel(null)
+  }, [])
+
   const value = useMemo(() => ({
     ...state,
     users: mergedUsers,
@@ -1008,6 +1071,14 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
     yComments,
     yWhiteboard,
     comments,
+    chatMessages,
+    unreadChatCount,
+    sendChatMessage,
+    refreshChatHistory,
+    setChatPanelOpen,
+    focusedPanel,
+    focusRoomPanel,
+    clearFocusedPanel,
     roomId,
     userName,
     sessionToken,
@@ -1070,6 +1141,7 @@ export function RoomProvider({ roomId, userName, initialModeFromUrl = null, isAu
     deleteComment,
   }), [
     state, mergedUsers, provider, mainSocket, ydoc, yFiles, yFileTree, yMeta, yComments, yWhiteboard, comments,
+    chatMessages, unreadChatCount, sendChatMessage, refreshChatHistory, setChatPanelOpen, focusedPanel, focusRoomPanel, clearFocusedPanel,
     roomId, userName, sessionToken, isHost, userRole, isReadOnly, serverReadOnly, hasWriteAccess,
     roomMode, modeConfig, publicEmbedEnabled, requireLogin, keepRecords, aiEnabled, aiHintsOnly, aiLearnEnabled, aiCodeIndexEnabled, excludedCodeFiles, forkedFrom, awaySummary, unsyncedTabs, fontSize, setFontSize,
     passwordRequired, passwordError, submitPassword, roomError, kickedMessage, roomDeletedMessage, examStatus, executionAvailable,

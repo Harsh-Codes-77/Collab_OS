@@ -3,39 +3,37 @@ import { useRoom } from '../context/RoomContext'
 import { Send, MessageSquare, X } from 'lucide-react'
 
 export default function ChatPanel({ isOpen, onClose }) {
-  const { mainSocket, roomId } = useRoom()
-  const [messages, setMessages] = useState([])
+  const {
+    chatMessages = [],
+    sendChatMessage,
+    refreshChatHistory,
+    setChatPanelOpen,
+    connected,
+  } = useRoom()
   const [input, setInput] = useState('')
   const messagesEndRef = useRef(null)
 
-  // Listen for chat events on the main socket
   useEffect(() => {
-    if (!mainSocket) return
-    mainSocket.emit('chat:history', { roomId })
-
-    const handleHistory = ({ messages: msgs }) => setMessages(msgs || [])
-    const handleMessage = (msg) => setMessages(prev => [...prev, msg])
-
-    mainSocket.on('chat:history', handleHistory)
-    mainSocket.on('chat:message', handleMessage)
-
-    return () => {
-      mainSocket.off('chat:history', handleHistory)
-      mainSocket.off('chat:message', handleMessage)
+    setChatPanelOpen?.(!!isOpen)
+    if (isOpen) {
+      refreshChatHistory?.()
     }
-  }, [mainSocket, roomId])
+    return () => setChatPanelOpen?.(false)
+  }, [isOpen, setChatPanelOpen, refreshChatHistory])
 
-  // Auto-scroll
+  // Auto-scroll on incoming messages
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
+    if (isOpen) {
+      messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
+    }
+  }, [isOpen, chatMessages])
 
   const handleSend = useCallback((e) => {
     e?.preventDefault()
-    if (!input.trim() || !mainSocket) return
-    mainSocket.emit('chat:send', { message: input.trim() })
-    setInput('')
-  }, [input, mainSocket])
+    if (!input.trim()) return
+    const ok = sendChatMessage?.(input.trim())
+    if (ok) setInput('')
+  }, [input, sendChatMessage])
 
   const handleKeyDown = (e) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -60,45 +58,45 @@ export default function ChatPanel({ isOpen, onClose }) {
         <div className="flex items-center gap-2">
           <MessageSquare size={13} style={{ color: 'var(--color-accent)' }} />
           <span style={{ fontSize: '13px', fontWeight: 500, color: 'var(--color-text)' }}>Chat</span>
-          <span className="pill" style={{ fontSize: '9px', padding: '1px 5px' }}>{messages.length}</span>
+          <span className="pill" style={{ fontSize: '9px', padding: '1px 5px' }}>{chatMessages.length}</span>
         </div>
         <button onClick={onClose} className="p-1 rounded cursor-pointer" style={{ color: 'var(--color-text-3)', background: 'none', border: 'none' }} aria-label="Close chat">
           <X size={14} />
         </button>
       </div>
 
-      {/* Messages — flat, dashboard-like cards, no bubbles */}
+      {/* Messages — flat, dashboard-like cards */}
       <div className="flex-1 overflow-y-auto px-2.5 py-2 space-y-1.5">
-        {messages.length === 0 && (
+        {chatMessages.length === 0 && (
           <div className="text-center py-8" style={{ color: 'var(--color-text-3)', fontSize: '12px' }}>
             <MessageSquare size={28} className="mx-auto mb-2 opacity-20" />
             <p>No messages yet</p>
-            <p className="mt-1" style={{ fontSize: '11px', color: 'var(--color-text-2)' }}>Start the conversation</p>
+            <p className="mt-1" style={{ fontSize: '11px', color: 'var(--color-text-2)' }}>
+              {connected ? 'Start the conversation' : 'Connecting to room chat...'}
+            </p>
           </div>
         )}
-        {messages.map((msg, i) => (
-            <div
-              key={msg.id || i}
-              className="rounded-md px-2.5 py-2"
-              style={{
-                background: 'var(--color-surface)',
-                border: '1px solid var(--color-border)',
-              }}
-            >
-              {/* Author + time */}
-              <div className="flex items-center gap-2 mb-1" style={{ fontSize: '11px' }}>
-                <span style={{ color: msg.user_color || 'var(--color-accent)', fontWeight: 500 }}>
-                  {msg.username}
-                </span>
-                <span style={{ color: 'var(--color-text-2)', marginLeft: 'auto' }}>
-                  {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
-                </span>
-              </div>
-              {/* Content */}
-              <div style={{ fontSize: '12px', color: 'var(--color-text-4)', lineHeight: 1.5, wordBreak: 'break-word' }}>
-                {renderMessageContent(msg.message)}
-              </div>
+        {chatMessages.map((msg, i) => (
+          <div
+            key={msg.id || i}
+            className="rounded-md px-2.5 py-2"
+            style={{
+              background: 'var(--color-surface)',
+              border: '1px solid var(--color-border)',
+            }}
+          >
+            <div className="flex items-center gap-2 mb-1" style={{ fontSize: '11px' }}>
+              <span style={{ color: msg.user_color || 'var(--color-accent)', fontWeight: 500 }}>
+                {msg.username}
+              </span>
+              <span style={{ color: 'var(--color-text-2)', marginLeft: 'auto' }}>
+                {new Date(msg.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
+              </span>
             </div>
+            <div style={{ fontSize: '12px', color: 'var(--color-text-4)', lineHeight: 1.5, wordBreak: 'break-word' }}>
+              {renderMessageContent(msg.message)}
+            </div>
+          </div>
         ))}
         <div ref={messagesEndRef} />
       </div>

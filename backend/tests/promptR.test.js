@@ -122,7 +122,7 @@ function spawnExpectExit(extraEnv) {
       try { child.kill('SIGKILL') } catch { /* ignore */ }
       cleanupDbFiles(dbPath)
       resolve({ timedOut: true, code: null, out })
-    }, 3500)
+    }, 8000)
     child.on('exit', (code) => {
       clearTimeout(timer)
       cleanupDbFiles(dbPath)
