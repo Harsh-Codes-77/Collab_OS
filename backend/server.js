@@ -4,6 +4,7 @@ if (process.env.NODE_ENV !== 'test' && process.env.COLLABOS_SKIP_DOTENV !== '1')
 }
 import crypto from 'crypto'
 import fs from 'fs'
+import net from 'net'
 import path from 'path'
 import { fileURLToPath } from 'url'
 import express from 'express'
@@ -69,9 +70,10 @@ import {
   createStudyGroup, joinStudyGroupByCode, listUserStudyGroups, getStudyGroupById,
   getStudyGroupByRoomId, addGroupProblem, updateGroupProblem, deleteGroupProblem, isGroupMember
 } from './db/groups.js'
-import { askModel, isAiConfigured, getPublicProviderName, getAiNoticeVersion } from './ai/llm.js'
+import { askModel, isAiConfigured, getPublicProviderName, getPublicAiDetails, getAiNoticeVersion } from './ai/llm.js'
 import { checkEmbeddingStartup, getEmbeddingStatus } from './ai/embed.js'
 import { isMailerConfigured, sendMail } from './mailer.js'
+import { reportBackendError } from './errorReporter.js'
 import {
   checkAiLimits, recordAiUsage, reserveAiUsage, finalizeAiUsage, cleanupStaleAiReservations,
   recordAiQuestionLog, getTeacherAiQuestionDetail, deleteTeacherAiHistory, deleteStudentAiHistory, purgeOldAiHistory
@@ -105,6 +107,57 @@ function isOriginAllowed(origin) {
 }
 
 // ── Middleware ──
+const EDGE_SHARED_SECRET = (process.env.EDGE_SHARED_SECRET || '').trim()
+const STATIC_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+  "img-src 'self' data: blob:",
+  "font-src 'self' data: https://fonts.gstatic.com https://cdn.jsdelivr.net",
+  "worker-src 'self' blob:",
+  "connect-src 'self' wss: ws:",
+  "frame-ancestors 'self'",
+  "base-uri 'self'",
+  "object-src 'none'",
+].join('; ')
+
+function hasValidEdgeSecret(headers) {
+  if (!EDGE_SHARED_SECRET) return false
+  const raw = headers?.['x-collabos-edge']
+  const provided = Array.isArray(raw) ? String(raw[0] || '') : String(raw || '')
+  return safeEqualStr(provided, EDGE_SHARED_SECRET)
+}
+
+function getTrustedClientIp(reqOrSocket) {
+  const headers = reqOrSocket?.headers || reqOrSocket?.handshake?.headers || reqOrSocket?.request?.headers || {}
+  const remoteAddress = reqOrSocket?.socket?.remoteAddress
+    || reqOrSocket?.handshake?.address
+    || reqOrSocket?.conn?.remoteAddress
+    || '127.0.0.1'
+
+  if (EDGE_SHARED_SECRET) {
+    if (hasValidEdgeSecret(headers)) {
+      const rawRealIp = headers['x-real-ip']
+      const candidate = (Array.isArray(rawRealIp) ? String(rawRealIp[0] || '') : String(rawRealIp || '')).trim()
+      if (candidate && net.isIP(candidate)) {
+        return candidate
+      }
+    }
+    return remoteAddress
+  }
+
+  if (typeof reqOrSocket?.ip === 'string' && reqOrSocket.ip) {
+    return reqOrSocket.ip
+  }
+  const trustFn = app.get('trust proxy fn')
+  const reqLike = { headers, socket: { remoteAddress } }
+  try {
+    return proxyAddr(reqLike, trustFn) || remoteAddress
+  } catch {
+    return remoteAddress
+  }
+}
+
 app.disable('x-powered-by')
 app.use((req, res, next) => {
   res.setHeader('X-Content-Type-Options', 'nosniff')
@@ -112,7 +165,10 @@ app.use((req, res, next) => {
   res.setHeader('Permissions-Policy', 'camera=(self), microphone=(self), display-capture=(self), geolocation=(), payment=(), usb=()')
   if (!req.path.startsWith('/embed/')) {
     res.setHeader('X-Frame-Options', 'DENY')
-    res.setHeader('Content-Security-Policy', "frame-ancestors 'self'")
+    const cspHeader = process.env.CSP_REPORT_ONLY === '1'
+      ? 'Content-Security-Policy-Report-Only'
+      : 'Content-Security-Policy'
+    res.setHeader(cspHeader, STATIC_CSP)
   }
   if (shouldUseSecureCookie(req)) {
     res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains')
@@ -132,6 +188,12 @@ app.use(cors({
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   allowedHeaders: ['Content-Type', 'Authorization', 'X-CSRF-Token', 'X-Guest-Token'],
 }))
+app.use('/api', (req, res, next) => {
+  if (EDGE_SHARED_SECRET && process.env.NODE_ENV === 'production' && !hasValidEdgeSecret(req.headers)) {
+    return res.status(403).json({ error: 'Forbidden: direct backend access requires edge secret' })
+  }
+  next()
+})
 app.use(express.json({ limit: '1mb' }))
 
 function safeEqualStr(a, b) {
@@ -218,7 +280,7 @@ function createJsonLimiter({ windowMs, max, keyGenerator, skip, message = 'Too m
 }
 
 function clientIpKey(req) {
-  return ipKeyGenerator(req.ip || req.socket?.remoteAddress || '127.0.0.1')
+  return ipKeyGenerator(getTrustedClientIp(req))
 }
 
 const loginIpLimiter = createJsonLimiter({
@@ -360,6 +422,15 @@ const io = new Server(httpServer, {
   },
 })
 
+io.engine.use((req, res, next) => {
+  if (EDGE_SHARED_SECRET && process.env.NODE_ENV === 'production' && !hasValidEdgeSecret(req.headers)) {
+    res.writeHead(403, { 'Content-Type': 'application/json' })
+    res.end(JSON.stringify({ error: 'Forbidden: direct backend access requires edge secret' }))
+    return
+  }
+  next()
+})
+
 const passwordAttemptBuckets = new Map() // `${ip}|${roomId}` -> { count, resetTime }
 
 function checkPasswordRateLimit(ip, roomId) {
@@ -411,17 +482,7 @@ function sanitizeUserColor(input) {
 }
 
 function getSocketClientIp(socket) {
-  const trustFn = app.get('trust proxy fn')
-  const remoteAddress = socket?.handshake?.address || socket?.conn?.remoteAddress || '127.0.0.1'
-  const reqLike = {
-    headers: socket?.handshake?.headers || socket?.request?.headers || {},
-    socket: { remoteAddress },
-  }
-  try {
-    return proxyAddr(reqLike, trustFn) || remoteAddress
-  } catch {
-    return remoteAddress
-  }
+  return getTrustedClientIp(socket)
 }
 
 const userRunBuckets = new Map()   // userIdKey -> { count, resetTime }
@@ -429,12 +490,26 @@ const userConcurrentRuns = new Map() // userIdKey -> number
 const interviewTestLastRun = new Map() // userId -> timestampMs
 const proctorEventBuckets = new Map() // userId -> { count, resetTime }
 const voiceRateBuckets = new Map() // userId -> { count, resetTime }
+const chatRateBuckets = new Map() // userId -> { count, resetTime }
 const voiceLineBuffers = new Map() // roomId -> { startedAt, lastLineAt, createdBy, role, lines, minTimer, maxTimer }
 const VOICE_RATE_LIMIT_MAX = Math.max(1, Number(process.env.AI_VOICE_RATE_LIMIT_MAX) || 30)
 const VOICE_MIN_WINDOW_MS = Math.max(80, Number(process.env.AI_VOICE_CHUNK_WINDOW_MS) || 30_000)
 const VOICE_MAX_WINDOW_MS = Math.max(VOICE_MIN_WINDOW_MS, Number(process.env.AI_VOICE_CHUNK_MAX_WINDOW_MS) || 60_000)
 let globalConcurrentRuns = 0
 let globalRunBucket = { count: 0, resetTime: Date.now() + 60000 }
+
+function checkChatRateLimit(userId) {
+  if (!userId) return false
+  const now = Date.now()
+  let bucket = chatRateBuckets.get(userId)
+  if (!bucket || now > bucket.resetTime) {
+    bucket = { count: 0, resetTime: now + 60_000 }
+    chatRateBuckets.set(userId, bucket)
+  }
+  if (bucket.count >= 30) return false
+  bucket.count++
+  return true
+}
 
 function checkProctorRateLimit(userId) {
   if (!userId) return false
@@ -1652,18 +1727,11 @@ io.on('connection', (socket) => {
     const sanitized = message.slice(0, 2000).trim()
     if (!sanitized) return
 
-    const now = Date.now()
-    socket.data.chatCount = socket.data.chatCount || 0
-    socket.data.chatReset = socket.data.chatReset || now + 60000
-    if (now > socket.data.chatReset) {
-      socket.data.chatCount = 0
-      socket.data.chatReset = now + 60000
-    }
-    if (socket.data.chatCount >= 30) {
+    const chatRateKey = getIdentityFromSocket(socket).userId || socket.data.userId || socket.id
+    if (!checkChatRateLimit(chatRateKey)) {
       socket.emit('chat:error', { message: 'Chat rate limit exceeded. Wait a moment before sending again.' })
       return
     }
-    socket.data.chatCount++
 
     const username = socket.data.username
     const color = socket.data.color
@@ -2987,6 +3055,7 @@ io.on('connection', (socket) => {
     let streamedChars = 0
     let emittedBody = ''
     let abortReason = ''
+    let modelMeta = { modelUsed: getPublicAiDetails().model || '', fallbackUsed: false }
     try {
       let system
       let messages
@@ -3086,6 +3155,14 @@ io.on('connection', (socket) => {
         messages,
         maxTokens,
         signal: controller.signal,
+        onMeta: (m) => {
+          if (m && typeof m === 'object') {
+            modelMeta = {
+              modelUsed: String(m.modelUsed || modelMeta.modelUsed || ''),
+              fallbackUsed: Boolean(m.fallbackUsed),
+            }
+          }
+        },
         onChunk: (delta) => {
           if (typeof delta !== 'string' || !delta) return
           if (controller.signal.aborted || !socket.connected || hintsCapHit) return
@@ -3145,6 +3222,8 @@ io.on('connection', (socket) => {
         answerPreview: String(emittedBody || result.text || '').slice(0, 400),
         notCovered: modelNotCovered,
         sourceIds: sources.map((s) => s.itemId),
+        modelUsed: result.modelUsed || modelMeta.modelUsed || '',
+        fallbackUsed: Boolean(result.fallbackUsed || modelMeta.fallbackUsed),
         tokensIn,
         tokensOut,
       })
@@ -3177,6 +3256,8 @@ io.on('connection', (socket) => {
           answerPreview: String(emittedBody || '').slice(0, 400),
           notCovered: false,
           sourceIds: [],
+          modelUsed: modelMeta.modelUsed || '',
+          fallbackUsed: Boolean(modelMeta.fallbackUsed),
           tokensIn: estimatedTokensIn,
           tokensOut: finalOut,
         })
@@ -3560,20 +3641,78 @@ io.on('connection', (socket) => {
 })
 
 // ── REST API ──
-app.get('/', (req, res) => {
-  res.status(200).json({ message: 'CollabOS server is running', success: true })
-})
+const FRONTEND_DIST_DIR = process.env.FRONTEND_DIST_DIR
+  || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'frontend', 'dist')
+const SHOULD_SERVE_FRONTEND = process.env.SERVE_FRONTEND === '1'
+  && fs.existsSync(path.join(FRONTEND_DIST_DIR, 'index.html'))
 
-app.get(['/health', '/api/health'], (req, res) => {
+if (!SHOULD_SERVE_FRONTEND) {
+  app.get('/', (req, res) => {
+    res.status(200).json({ message: 'CollabOS server is running', success: true })
+  })
+}
+
+const BACKEND_VERSION = (() => {
+  try {
+    const pkgPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), 'package.json')
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'))
+    return pkg?.version || '1.0.0'
+  } catch {
+    return '1.0.0'
+  }
+})()
+
+function buildAdminHealthPayload() {
   const emb = getEmbeddingStatus()
-  const sandboxImages = getSandboxImagesStatus()
-  res.status(200).json({
+  return {
+    ok: true,
     message: 'OK',
     success: true,
+    version: BACKEND_VERSION,
     aiEmbeddingsReady: !!emb.ready,
     embeddingModel: emb.model,
-    sandboxImages,
+    sandboxImages: getSandboxImagesStatus(),
+    lastBackup: getBackupStatus(),
+    ai: {
+      ...getPublicAiDetails(),
+      configured: isAiConfigured(),
+    },
+    mailerConfigured: isMailerConfigured(),
+  }
+}
+
+app.get('/health', (req, res) => {
+  const identity = resolveHttpIdentity(req)
+  if (identity?.kind === 'user' && identity?.role === 'admin') {
+    return res.status(200).json(buildAdminHealthPayload())
+  }
+  return res.status(200).json({
+    ok: true,
+    message: 'OK',
+    success: true,
+    version: BACKEND_VERSION,
   })
+})
+
+app.get('/api/health', (req, res) => {
+  const identity = resolveHttpIdentity(req)
+  if (identity?.kind === 'user' && identity?.role === 'admin') {
+    return res.status(200).json(buildAdminHealthPayload())
+  }
+  const emb = getEmbeddingStatus()
+  return res.status(200).json({
+    ok: true,
+    message: 'OK',
+    success: true,
+    version: BACKEND_VERSION,
+    aiEmbeddingsReady: !!emb.ready,
+    embeddingModel: emb.model,
+    sandboxImages: getSandboxImagesStatus(),
+  })
+})
+
+app.get('/api/admin/health', requireRole('admin'), (req, res) => {
+  res.status(200).json(buildAdminHealthPayload())
 })
 
 const CAPABILITIES_CACHE_TTL_MS = 30_000
@@ -3606,9 +3745,13 @@ const aiStatusQuerySchema = z.object({
 })
 
 app.get('/api/ai/privacy-info', (req, res) => {
+  const details = getPublicAiDetails()
   res.json({
     enabled: isAiConfigured(),
-    providerName: getPublicProviderName(),
+    provider: details.provider,
+    providerName: details.providerName,
+    model: details.model,
+    freeFallbackEnabled: details.freeFallbackEnabled,
     noticeVersion: getAiNoticeVersion(),
     retentionDays: 90,
     backupRetentionDays: getBackupRetentionCount(),
@@ -3643,7 +3786,8 @@ app.get('/api/ai/status', requireAuth, aiStatusLimiter, (req, res) => {
     return res.status(400).json({ error: 'Invalid roomId parameter' })
   }
   const hasKey = isAiConfigured()
-  const providerName = getPublicProviderName()
+  const details = getPublicAiDetails()
+  const providerName = details.providerName
   const noticeVersion = getAiNoticeVersion()
   const dbUser = req.user?.id ? getUserById(req.user.id) : null
   const privacyAccepted = hasValidAiPrivacyConsent(dbUser, providerName, noticeVersion)
@@ -3653,7 +3797,10 @@ app.get('/api/ai/status', requireAuth, aiStatusLimiter, (req, res) => {
     return res.json({
       enabled: hasKey,
       configured: hasKey,
+      provider: details.provider,
       providerName,
+      model: details.model,
+      freeFallbackEnabled: details.freeFallbackEnabled,
       noticeVersion,
       privacyAccepted,
       aiEmbeddingsReady: !!emb.ready,
@@ -3671,7 +3818,10 @@ app.get('/api/ai/status', requireAuth, aiStatusLimiter, (req, res) => {
   return res.json({
     enabled: hasKey && roomEnabled,
     configured: hasKey,
+    provider: details.provider,
     providerName,
+    model: details.model,
+    freeFallbackEnabled: details.freeFallbackEnabled,
     noticeVersion,
     privacyAccepted,
     privacyAcceptedAt: privacyAccepted ? (dbUser?.ai_privacy_accepted_at || null) : null,
@@ -3884,7 +4034,7 @@ app.post('/api/rooms/:roomId/verify-password', async (req, res) => {
   if (identity?.userId && (room.owner_user_id === identity.userId || getRoomMemberState(room.id, identity.userId).isPasswordAuthorized)) {
     return res.json({ valid: true })
   }
-  const rate = checkPasswordRateLimit(req.ip, room.id)
+  const rate = checkPasswordRateLimit(getTrustedClientIp(req), room.id)
   if (!rate.allowed) {
     const retryAfterSeconds = Math.max(1, Math.ceil((rate.retryAfterMs || 60_000) / 1000))
     return res.status(429).json({
@@ -4870,9 +5020,7 @@ app.delete('/api/groups/:groupId/problems/:problemId', requireAuth, (req, res) =
 })
 
 // ── Optional static SPA serving (used in Docker / single-origin deployments) ──
-const FRONTEND_DIST_DIR = process.env.FRONTEND_DIST_DIR
-  || path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'frontend', 'dist')
-if (process.env.SERVE_FRONTEND !== '0' && fs.existsSync(path.join(FRONTEND_DIST_DIR, 'index.html'))) {
+if (SHOULD_SERVE_FRONTEND) {
   app.use(express.static(FRONTEND_DIST_DIR, { maxAge: '1d', index: false }))
   app.use((req, res, next) => {
     if (req.method !== 'GET' || req.path.startsWith('/api') || req.path.startsWith('/socket.io')) {
@@ -4892,7 +5040,11 @@ app.use((err, req, res, _next) => {
     return res.status(400).json({ error: 'Malformed JSON request body.' })
   }
   console.error('Unhandled HTTP error:', err?.message || err)
-  return res.status(err?.status || 500).json({ error: 'Internal server error' })
+  const status = err?.status || 500
+  if (status >= 500) {
+    void reportBackendError('http_error', err, { route: req.originalUrl, method: req.method, status })
+  }
+  return res.status(status).json({ error: 'Internal server error' })
 })
 
 // ── Room cleanup cron (every hour) ──
@@ -4965,6 +5117,11 @@ function cleanupTransientBuckets(now = Date.now()) {
   for (const [key, bucket] of voiceRateBuckets) {
     if (!bucket || now > bucket.resetTime) {
       voiceRateBuckets.delete(key)
+    }
+  }
+  for (const [key, bucket] of chatRateBuckets) {
+    if (!bucket || now > bucket.resetTime) {
+      chatRateBuckets.delete(key)
     }
   }
 }
@@ -5067,10 +5224,12 @@ process.on('SIGTERM', () => { gracefulShutdown('SIGTERM', 0) })
 process.on('unhandledRejection', (reason) => {
   const roomId = reason?.roomId ? ` [room=${reason.roomId}]` : ''
   console.error(`Unhandled Promise Rejection${roomId}:`, reason)
+  void reportBackendError('unhandled_rejection', reason instanceof Error ? reason : new Error(String(reason || 'Unhandled rejection')), { roomId: reason?.roomId })
 })
 process.on('uncaughtException', (err) => {
   const roomId = err?.roomId ? ` [room=${err.roomId}]` : ''
   console.error(`Uncaught Exception${roomId}:`, err)
+  void reportBackendError('uncaught_exception', err, { roomId: err?.roomId })
   if (err?.code === 'EADDRINUSE' || err?.fatalStartup) {
     gracefulShutdown('fatalStartup', 1)
   }

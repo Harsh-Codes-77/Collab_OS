@@ -235,6 +235,7 @@ describe('Audit fixes: Chat in Teaching mode, Live Whiteboard preview/broadcast,
     process.env.OPENROUTER_API_KEY = 'sk-or-v1-test-key'
     process.env.AI_BASE_URL = `http://127.0.0.1:${port}/v1`
     process.env.AI_MODEL = 'openrouter/free'
+    process.env.AI_ALLOW_FREE_FALLBACK = '1'
 
     const { askModel } = await import('../ai/llm.js')
 

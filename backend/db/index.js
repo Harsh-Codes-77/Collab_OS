@@ -377,6 +377,8 @@ function runMigrations(db) {
       answer_preview TEXT DEFAULT '',
       not_covered INTEGER DEFAULT 0,
       source_ids_json TEXT DEFAULT '[]',
+      model_used TEXT DEFAULT '',
+      fallback_used INTEGER DEFAULT 0,
       tokens_in INTEGER DEFAULT 0,
       tokens_out INTEGER DEFAULT 0,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
@@ -499,6 +501,8 @@ function runMigrations(db) {
   addColumnIfMissing(db, 'users', 'reset_token_hash', 'TEXT')
   addColumnIfMissing(db, 'users', 'reset_expires_at', 'INTEGER')
   addColumnIfMissing(db, 'ai_usage', 'status', "TEXT NOT NULL DEFAULT 'completed'")
+  addColumnIfMissing(db, 'ai_question_logs', 'model_used', "TEXT DEFAULT ''")
+  addColumnIfMissing(db, 'ai_question_logs', 'fallback_used', 'INTEGER DEFAULT 0')
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_users_verify_hash ON users(email_verify_token_hash);
     CREATE INDEX IF NOT EXISTS idx_users_reset_hash ON users(reset_token_hash);

@@ -140,6 +140,8 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
           configured: body.configured !== false,
           reason: body.reason || '',
           providerName: body.providerName || '',
+          model: body.model || '',
+          freeFallbackEnabled: !!body.freeFallbackEnabled,
           noticeVersion: body.noticeVersion || '',
           privacyAccepted: body.privacyAccepted !== false,
           aiEmbeddingsReady: body.aiEmbeddingsReady !== false,
@@ -709,8 +711,12 @@ export default function AIHelpPanel({ isOpen, onClose, initialHostTab = 'chat' }
               </div>
               <p className="m-0 leading-relaxed" style={{ color: 'var(--color-text-4)', fontSize: '11px' }}>
                 Your question and, if you tick it, your code are sent to{' '}
-                <strong style={{ color: 'var(--color-text-6)' }}>{statusState.providerName || 'the configured AI provider'}</strong>{' '}
-                (Notice v{statusState.noticeVersion || '2026-12'}).{' '}
+                <strong style={{ color: 'var(--color-text-6)' }}>{statusState.providerName || 'the configured AI provider'}</strong>
+                {statusState.model ? <> (model <code className="font-mono">{statusState.model}</code>)</> : null}{' '}
+                (Notice v{statusState.noticeVersion || '2026-12-v2'}).{' '}
+                {statusState.freeFallbackEnabled && (
+                  <span>Your questions and class notes may be processed by one of several third-party free models. </span>
+                )}
                 <Link to="/privacy" className="underline" style={{ color: 'var(--color-accent)' }}>Read privacy details</Link>
               </p>
               <button

@@ -202,6 +202,8 @@ export function recordAiQuestionLog({
   answerPreview = '',
   notCovered = false,
   sourceIds = [],
+  modelUsed = '',
+  fallbackUsed = false,
   tokensIn = 0,
   tokensOut = 0,
 }) {
@@ -220,9 +222,9 @@ export function recordAiQuestionLog({
   db.prepare(`
     INSERT INTO ai_question_logs (
       id, room_id, user_id, username, mode, question, answer_preview,
-      not_covered, source_ids_json, tokens_in, tokens_out
+      not_covered, source_ids_json, model_used, fallback_used, tokens_in, tokens_out
     )
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     String(roomId),
@@ -233,6 +235,8 @@ export function recordAiQuestionLog({
     String(answerPreview || '').slice(0, 500),
     notCovered ? 1 : 0,
     JSON.stringify(Array.isArray(sourceIds) ? sourceIds.slice(0, 20) : []),
+    String(modelUsed || '').slice(0, 200),
+    fallbackUsed ? 1 : 0,
     Math.max(0, Math.floor(tokensIn)),
     Math.max(0, Math.floor(tokensOut))
   )
@@ -250,6 +254,8 @@ export function getTeacherAiInsights(ownerUserId) {
            COALESCE(r.name, l.room_id) as roomName,
            COUNT(*) as count,
            MAX(l.not_covered) as hasGap,
+           MAX(COALESCE(l.model_used, '')) as lastModelUsed,
+           MAX(COALESCE(l.fallback_used, 0)) as fallbackUsed,
            MAX(strftime('%Y-%m-%dT%H:%M:%SZ', l.created_at)) as lastAskedAt
     FROM ai_question_logs l
     JOIN rooms r ON r.id = l.room_id
@@ -265,6 +271,8 @@ export function getTeacherAiInsights(ownerUserId) {
     roomName: row.roomName,
     count: Number(row.count || 0),
     hasGap: !!row.hasGap,
+    modelUsed: row.lastModelUsed || '',
+    fallbackUsed: !!row.fallbackUsed,
     lastAskedAt: row.lastAskedAt,
   }))
 
@@ -350,6 +358,8 @@ export function getTeacherAiQuestionDetail({ ownerUserId, isAdmin = false, roomI
     SELECT l.id, l.room_id as roomId, COALESCE(r.name, l.room_id) as roomName,
            COALESCE(u.username, l.username, 'User') as username,
            l.mode, l.not_covered as notCovered, l.answer_preview as answerPreview,
+           COALESCE(l.model_used, '') as modelUsed,
+           COALESCE(l.fallback_used, 0) as fallbackUsed,
            strftime('%Y-%m-%dT%H:%M:%SZ', l.created_at) as createdAt
     FROM ai_question_logs l
     JOIN rooms r ON r.id = l.room_id
@@ -357,7 +367,7 @@ export function getTeacherAiQuestionDetail({ ownerUserId, isAdmin = false, roomI
     WHERE ${filterSql}
     ORDER BY l.created_at DESC
     LIMIT 50
-  `).all(...params).map((row) => ({ ...row, notCovered: !!row.notCovered }))
+  `).all(...params).map((row) => ({ ...row, notCovered: !!row.notCovered, fallbackUsed: !!row.fallbackUsed }))
 
   return { forbidden: false, entries }
 }

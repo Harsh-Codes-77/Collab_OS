@@ -674,6 +674,7 @@ describe('Prompt AI-1: AI Help tab, server-side Yjs code context, policy enforce
       OPENROUTER_API_KEY: FAKE_OPENROUTER_KEY,
       AI_BASE_URL: `http://127.0.0.1:${port}/api/v1`,
       AI_MODEL: 'retired/model:free',
+      AI_ALLOW_FREE_FALLBACK: '1',
     })
     t.after(() => srv.stop())
 

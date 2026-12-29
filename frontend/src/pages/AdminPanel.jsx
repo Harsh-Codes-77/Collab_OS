@@ -216,6 +216,7 @@ export default function AdminPanel() {
             { id: 'rooms', label: `All Sessions (${overview?.rooms?.length || 0})` },
             { id: 'users', label: `Users (${overview?.users?.length || 0})` },
             { id: 'audit', label: `Audit Logs (${(overview?.adminAuditLogs?.length || 0) + (overview?.auditLogs?.length || 0)})` },
+            { id: 'ai', label: `AI Usage (${overview?.aiLogs?.length || 0})` },
           ].map(t => (
             <button
               key={t.id}
@@ -431,6 +432,34 @@ export default function AdminPanel() {
                     ))
                   )}
                 </div>
+              </div>
+            )}
+            {/* AI USAGE & MODEL ATTRIBUTION TAB */}
+            {tab === 'ai' && (
+              <div className="space-y-2">
+                <h3 className="text-xs font-semibold uppercase tracking-wider" style={{ color: 'var(--color-text-3)' }}>Recent AI Requests &amp; Model Attribution</h3>
+                {(!overview?.aiLogs || overview.aiLogs.length === 0) ? (
+                  <div className="p-6 text-center rounded-lg text-xs" style={{ border: '1px dashed var(--color-border)', color: 'var(--color-text-3)' }}>
+                    No AI requests logged yet.
+                  </div>
+                ) : (
+                  overview.aiLogs.map(log => (
+                    <div key={log.id} className="p-3 rounded-lg text-xs flex flex-wrap items-center justify-between gap-2" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+                      <div className="space-y-0.5">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <strong>{log.username}</strong>
+                          <span className="pill" style={{ fontSize: '10px' }}>{log.mode}</span>
+                          {log.modelUsed && <code className="font-mono text-[11px] px-1.5 py-0.5 rounded" style={{ background: 'var(--color-bg)', color: 'var(--color-accent)' }}>{log.modelUsed}</code>}
+                          {log.fallbackUsed && <span className="pill pill--danger" style={{ fontSize: '10px' }}>Fallback</span>}
+                        </div>
+                        <div className="text-[11px]" style={{ color: 'var(--color-text-3)' }}>
+                          Room: {log.roomName} · Tokens: {log.tokensIn} in / {log.tokensOut} out
+                        </div>
+                      </div>
+                      <span className="text-[10px]" style={{ color: 'var(--color-text-3)' }}>{new Date(log.createdAt).toLocaleString()}</span>
+                    </div>
+                  ))
+                )}
               </div>
             )}
           </>

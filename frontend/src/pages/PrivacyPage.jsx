@@ -6,8 +6,11 @@ import { BACKEND_URL } from '../utils/helpers'
 export default function PrivacyPage() {
   const [info, setInfo] = useState({
     enabled: false,
+    provider: null,
     providerName: 'the configured AI provider',
-    noticeVersion: '2026-12',
+    model: null,
+    freeFallbackEnabled: false,
+    noticeVersion: '2026-12-v2',
     retentionDays: 90,
     dataSent: [
       'Your question text submitted in the AI Help panel',
@@ -57,7 +60,15 @@ export default function PrivacyPage() {
             <p className="text-xs leading-relaxed" style={{ color: 'var(--color-text-4)' }}>
               Active provider configured on this server:{' '}
               <strong style={{ color: 'var(--color-text-6)' }}>{info.providerName}</strong>
+              {info.model ? (
+                <> · Model: <code className="font-mono">{info.model}</code></>
+              ) : null}
             </p>
+            {info.freeFallbackEnabled && (
+              <p className="text-xs leading-relaxed p-2.5 rounded" style={{ background: 'rgba(240, 195, 90, 0.1)', border: '1px solid rgba(240, 195, 90, 0.3)', color: '#f0c35a' }}>
+                Your questions and class notes may be processed by one of several third-party free models.
+              </p>
+            )}
             <ul className="space-y-2 list-disc pl-4 m-0 text-xs" style={{ color: 'var(--color-text-4)' }}>
               {(info.dataSent || []).map((item, i) => (
                 <li key={i}>{item}</li>

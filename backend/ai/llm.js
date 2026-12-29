@@ -2,6 +2,7 @@ import Anthropic from '@anthropic-ai/sdk'
 
 const DEFAULT_ANTHROPIC_MODEL = 'claude-haiku-4-5-20251001'
 const DEFAULT_OPENROUTER_MODEL = 'openrouter/free'
+const DEFAULT_TEST_OPENROUTER_MODEL = 'meta-llama/llama-3.3-70b-instruct'
 const OPENROUTER_FAST_FREE_MODELS = [
   'nvidia/nemotron-3.5-super-vl:free',
   'google/gemma-4-26b-a4b-it:free',
@@ -9,6 +10,11 @@ const OPENROUTER_FAST_FREE_MODELS = [
 ]
 const DEFAULT_OPENAI_MODEL = 'gpt-4o-mini'
 const DEFAULT_GROQ_MODEL = 'llama-3.1-8b-instant'
+
+export function isFreeFallbackEnabled() {
+  const v = String(process.env.AI_ALLOW_FREE_FALLBACK || '').trim().toLowerCase()
+  return v === '1' || v === 'true'
+}
 
 function sanitizeProviderError(err) {
   let raw = String(err?.message || 'AI provider error')
@@ -40,12 +46,23 @@ export function resolveAiConfig() {
   if (provider === 'openrouter') {
     const apiKey = openRouterKey || openAiCompatKey
     if (!apiKey) return null
+    const envModel = (process.env.AI_MODEL || '').trim()
+    let resolvedModel = envModel
+    if (!resolvedModel) {
+      if (isFreeFallbackEnabled()) {
+        resolvedModel = DEFAULT_OPENROUTER_MODEL
+      } else if (process.env.NODE_ENV === 'test') {
+        resolvedModel = DEFAULT_TEST_OPENROUTER_MODEL
+      } else {
+        return null
+      }
+    }
     return {
       provider: 'openrouter',
       displayName: (process.env.AI_PROVIDER_NAME || '').trim() || 'OpenRouter',
       apiKey,
       baseURL: customBaseUrl || 'https://openrouter.ai/api/v1',
-      model: (process.env.AI_MODEL || DEFAULT_OPENROUTER_MODEL).trim() || DEFAULT_OPENROUTER_MODEL,
+      model: resolvedModel,
     }
   }
 
@@ -78,7 +95,7 @@ export function resolveAiConfig() {
 }
 
 export function getAiNoticeVersion() {
-  return (process.env.AI_NOTICE_VERSION || '2026-12').trim() || '2026-12'
+  return (process.env.AI_NOTICE_VERSION || '2026-12-v2').trim() || '2026-12-v2'
 }
 
 export function getPublicProviderName() {
@@ -92,6 +109,18 @@ export function getPublicProviderName() {
   if (explicit === 'groq') return 'Groq'
   if (explicit === 'openai' || explicit === 'openai-compatible') return 'OpenAI-compatible provider'
   return 'Not configured'
+}
+
+export function getPublicAiDetails() {
+  const cfg = resolveAiConfig()
+  const explicit = (process.env.AI_PROVIDER || '').trim().toLowerCase()
+  const envModel = (process.env.AI_MODEL || '').trim()
+  return {
+    provider: cfg?.provider || explicit || null,
+    providerName: getPublicProviderName(),
+    model: cfg?.model || envModel || null,
+    freeFallbackEnabled: isFreeFallbackEnabled(),
+  }
 }
 
 export function validateAiConfig() {
@@ -152,6 +181,8 @@ async function askAnthropic(cfg, { system, messages, maxTokens, signal, onChunk,
   if (typeof onActivity === 'function') onActivity()
   return {
     text: fullText,
+    modelUsed: String(finalMsg?.model || cfg.model || ''),
+    fallbackUsed: false,
     usage: {
       tokensIn: Number(finalMsg?.usage?.input_tokens || 0),
       tokensOut: Number(finalMsg?.usage?.output_tokens || 0),
@@ -159,11 +190,12 @@ async function askAnthropic(cfg, { system, messages, maxTokens, signal, onChunk,
   }
 }
 
-async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, onChunk, onActivity }) {
+async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, onChunk, onActivity, onMeta }) {
   const formattedMessages = [
     ...(system ? [{ role: 'system', content: system }] : []),
     ...messages,
   ]
+  const allowFreeFallback = isFreeFallbackEnabled()
 
   const headers = {
     'Content-Type': 'application/json',
@@ -185,7 +217,7 @@ async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, o
       stream_options: { include_usage: true },
     }
     if (cfg.provider === 'openrouter') {
-      if (useFastModels && modelName === 'openrouter/free') {
+      if (allowFreeFallback && useFastModels && modelName === 'openrouter/free') {
         bodyPayload.models = OPENROUTER_FAST_FREE_MODELS
       }
       if (disableReasoning) {
@@ -200,15 +232,25 @@ async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, o
     })
   }
 
-  const readProviderStream = async (res, { emitChunks = true } = {}) => {
+  const readProviderStream = async (res, requestedModel, fallbackUsed, { emitChunks = true } = {}) => {
+    let actualModel = requestedModel
+    const reportMeta = (m) => {
+      if (m && typeof m === 'string') actualModel = m
+      if (typeof onMeta === 'function') onMeta({ modelUsed: actualModel, fallbackUsed })
+    }
+    reportMeta(actualModel)
+
     const contentType = res.headers.get('content-type') || ''
     if (!contentType.includes('text/event-stream') && res.body) {
       const data = await res.json().catch(() => ({}))
       if (typeof onActivity === 'function') onActivity()
+      if (data?.model) reportMeta(String(data.model))
       const text = String(data?.choices?.[0]?.message?.content || '')
       if (text && emitChunks && typeof onChunk === 'function') onChunk(text)
       return {
         text,
+        modelUsed: actualModel,
+        fallbackUsed,
         usage: {
           tokensIn: Number(data?.usage?.prompt_tokens || 0),
           tokensOut: Number(data?.usage?.completion_tokens || 0),
@@ -256,6 +298,7 @@ async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, o
           } catch {
             continue
           }
+          if (parsed?.model) reportMeta(String(parsed.model))
           const delta = parsed?.choices?.[0]?.delta?.content
           if (typeof delta === 'string' && delta.length > 0) {
             fullText += delta
@@ -273,6 +316,8 @@ async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, o
 
     return {
       text: fullText,
+      modelUsed: actualModel,
+      fallbackUsed,
       usage: { tokensIn, tokensOut },
     }
   }
@@ -292,12 +337,18 @@ async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, o
     return res
   }
 
-  const isFreeAuto = cfg.provider === 'openrouter' && cfg.model === 'openrouter/free'
-  let res = await executeAttempt(cfg.model, { disableReasoning: cfg.provider === 'openrouter', useFastModels: isFreeAuto })
+  const isFreeAuto = allowFreeFallback && cfg.provider === 'openrouter' && cfg.model === 'openrouter/free'
+  let requestedModel = cfg.model
+  let fallbackUsed = false
+  let res = await executeAttempt(requestedModel, { disableReasoning: cfg.provider === 'openrouter', useFastModels: isFreeAuto })
 
-  if (!res.ok && cfg.provider === 'openrouter' && (res.status === 404 || res.status === 429) && cfg.model !== 'openrouter/free') {
+  if (!res.ok && allowFreeFallback && cfg.provider === 'openrouter' && (res.status === 404 || res.status === 429) && cfg.model !== 'openrouter/free') {
+    const failStatus = res.status
     await res.body?.cancel?.().catch(() => {})
-    res = await executeAttempt('openrouter/free', { disableReasoning: true, useFastModels: true })
+    console.warn(`[AI] Model "${cfg.model}" returned HTTP ${failStatus}; using free-model fallback (${DEFAULT_OPENROUTER_MODEL}).`)
+    requestedModel = DEFAULT_OPENROUTER_MODEL
+    fallbackUsed = true
+    res = await executeAttempt(requestedModel, { disableReasoning: true, useFastModels: true })
   }
 
   if (!res.ok) {
@@ -307,11 +358,12 @@ async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, o
     throw err
   }
 
-  let out = await readProviderStream(res)
-  if (!out.text.trim() && cfg.provider === 'openrouter' && !signal?.aborted) {
-    const fallbackRes = await executeAttempt('openrouter/free', { disableReasoning: false, useFastModels: false })
+  let out = await readProviderStream(res, requestedModel, fallbackUsed)
+  if (!out.text.trim() && allowFreeFallback && cfg.provider === 'openrouter' && !signal?.aborted) {
+    console.warn(`[AI] Model "${requestedModel}" returned empty visible text; using free-model fallback (${DEFAULT_OPENROUTER_MODEL}).`)
+    const fallbackRes = await executeAttempt(DEFAULT_OPENROUTER_MODEL, { disableReasoning: false, useFastModels: false })
     if (fallbackRes.ok) {
-      out = await readProviderStream(fallbackRes)
+      out = await readProviderStream(fallbackRes, DEFAULT_OPENROUTER_MODEL, true)
     } else {
       await fallbackRes.body?.cancel?.().catch(() => {})
     }
@@ -324,7 +376,7 @@ async function askOpenAiCompatible(cfg, { system, messages, maxTokens, signal, o
  * Reads provider keys, base URLs, and model names strictly from environment variables.
  * Enforces 3-stage timeouts: 20s first-byte, 30s chunk-idle, and 120s total.
  */
-export async function askModel({ system, messages, maxTokens = 1024, signal, onChunk }) {
+export async function askModel({ system, messages, maxTokens = 1024, signal, onChunk, onMeta }) {
   const cfg = resolveAiConfig()
   if (!cfg) {
     const err = new Error('AI is not enabled')
@@ -371,9 +423,11 @@ export async function askModel({ system, messages, maxTokens = 1024, signal, onC
 
   try {
     if (cfg.provider === 'anthropic') {
-      return await askAnthropic(cfg, { system, messages, maxTokens, signal: combinedSignal, onChunk, onActivity })
+      const out = await askAnthropic(cfg, { system, messages, maxTokens, signal: combinedSignal, onChunk, onActivity })
+      if (typeof onMeta === 'function') onMeta({ modelUsed: out.modelUsed, fallbackUsed: out.fallbackUsed })
+      return out
     }
-    return await askOpenAiCompatible(cfg, { system, messages, maxTokens, signal: combinedSignal, onChunk, onActivity })
+    return await askOpenAiCompatible(cfg, { system, messages, maxTokens, signal: combinedSignal, onChunk, onActivity, onMeta })
   } catch (err) {
     if (signal?.aborted) {
       const abortErr = new Error('AI request cancelled')

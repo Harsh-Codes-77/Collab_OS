@@ -1,4 +1,5 @@
 import { Component } from 'react'
+import { reportFrontendError } from '../utils/errorReporter.js'
 
 export default class ErrorBoundary extends Component {
   constructor(props) {
@@ -8,6 +9,15 @@ export default class ErrorBoundary extends Component {
 
   static getDerivedStateFromError(error) {
     return { hasError: true, error }
+  }
+
+  componentDidCatch(error, info) {
+    void reportFrontendError(error, {
+      context: {
+        source: 'error-boundary',
+        componentStack: info?.componentStack,
+      },
+    })
   }
 
   handleReset = () => {

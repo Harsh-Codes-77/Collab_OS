@@ -206,7 +206,22 @@ export function getAdminDashboardOverview() {
     LIMIT 200
   `).all()
 
-  return { stats, rooms, examMarks, assignmentMarks, gradeRequests, auditLogs, adminAuditLogs }
+  const aiLogs = db.prepare(`
+    SELECT l.id, l.room_id as roomId, COALESCE(r.name, l.room_id) as roomName,
+           COALESCE(u.username, l.username, 'User') as username,
+           l.mode, l.not_covered as notCovered,
+           COALESCE(l.model_used, '') as modelUsed,
+           COALESCE(l.fallback_used, 0) as fallbackUsed,
+           l.tokens_in as tokensIn, l.tokens_out as tokensOut,
+           strftime('%Y-%m-%dT%H:%M:%SZ', l.created_at) as createdAt
+    FROM ai_question_logs l
+    LEFT JOIN rooms r ON r.id = l.room_id
+    LEFT JOIN users u ON u.id = l.user_id
+    ORDER BY l.created_at DESC
+    LIMIT 100
+  `).all().map((row) => ({ ...row, notCovered: !!row.notCovered, fallbackUsed: !!row.fallbackUsed }))
+
+  return { stats, rooms, examMarks, assignmentMarks, gradeRequests, auditLogs, adminAuditLogs, aiLogs }
 }
 
 export function getTeacherDashboardOverview(userId, username) {

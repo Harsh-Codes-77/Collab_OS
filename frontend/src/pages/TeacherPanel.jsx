@@ -467,7 +467,9 @@ export default function TeacherPanel() {
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold">{entry.username}</span>
                       <span className="text-[10px]" style={{ color: 'var(--color-text-3)' }}>
-                        {entry.roomName} · {entry.mode} · {entry.createdAt}
+                        {entry.roomName} · {entry.mode}
+                        {entry.modelUsed ? ` · ${entry.modelUsed}` : ''}
+                        {entry.fallbackUsed ? ' (fallback)' : ''} · {entry.createdAt}
                       </span>
                     </div>
                     {entry.answerPreview && (
