@@ -11,6 +11,7 @@ import {
 import { parseRoomInput, BACKEND_URL } from '../utils/helpers'
 import { useAuth } from '../context/AuthContext'
 import PublicShell, { GithubIcon } from '../components/PublicShell'
+import VenomButton from '../components/originkit/ui/venom-button-custom-style'
 
 gsap.registerPlugin(ScrollTrigger)
 
@@ -297,9 +298,43 @@ export default function LandingPage() {
                   </div>
                 )}
 
-                <button type="submit" disabled={creating} className="w-full py-2.5 rounded-md font-semibold flex items-center justify-center gap-2 cursor-pointer" style={{ background: 'var(--color-accent)', color: 'var(--color-text-8)', fontSize: '13px', fontFamily: 'var(--font-ui)', border: 'none', opacity: creating ? 0.6 : 1 }}>
-                  {creating ? 'Creating Room...' : 'Enter Workspace'} <ArrowRight size={14} />
-                </button>
+                <div className="pt-1">
+                  <VenomButton
+                    type="submit"
+                    disabled={creating}
+                    label={creating ? 'Creating Room...' : 'Enter Workspace'}
+                    background="transparent"
+                    gooColor="#040507"
+                    textColor="#F5F5F4"
+                    size={50}
+                    reach={115}
+                    strands={5}
+                    cursor="native"
+                    autoplay
+                    advanced={{
+                      shine: '#D2E0FF',
+                      rim: 135,
+                      glint: 120,
+                      shadow: 35,
+                    }}
+                    font={{
+                      fontFamily: 'var(--font-ui)',
+                      fontSize: '15px',
+                      fontWeight: 600,
+                      letterSpacing: '0.01em',
+                      lineHeight: 1,
+                      padding: '0 40px',
+                    }}
+                    style={{
+                      width: '100%',
+                      minWidth: 0,
+                      height: 100,
+                      minHeight: 100,
+                      marginTop: -10,
+                      marginBottom: -12,
+                    }}
+                  />
+                </div>
               </form>
             </div>
           </div>
