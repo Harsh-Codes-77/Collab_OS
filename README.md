@@ -185,6 +185,7 @@ Copy `.env.example` to `backend/.env` before starting locally:
 | `DB_BACKUP_DIR` / `BACKUP_COPY_DIR` / `DB_BACKUP_KEEP` | Primary backup directory (`/data/backups`), optional secondary off-disk backup directory, and retained snapshot count (`14`). |
 | `JWT_SECRET` / `ADMIN_PASSWORD` / `APP_BASE_URL` | Required in `production`: strong `JWT_SECRET` (32+ chars), `ADMIN_PASSWORD` (no default admin password), and valid `http(s)://` `APP_BASE_URL`. |
 | `ALLOWED_ORIGINS` / `TRUST_PROXY` | Strict comma-separated CORS & Socket.IO allowlist and reverse-proxy hop count (default `0`). |
+| `EDGE_SHARED_SECRET` | Shared secret between Cloudflare Pages `_worker.js` and the backend (`x-collabos-edge`). When set, real client IPs come from `x-real-ip` only when `x-collabos-edge` matches (ignoring spoofed forwarding headers), and in `production` direct `/api` & `/socket.io` traffic without it returns `403`. Set the exact same secret in `backend/.env` and as a Cloudflare Pages secret (`EDGE_SHARED_SECRET`). |
 | `RUNNER_URL` / `RUNNER_SECRET` | Optional remote sandbox runner endpoint (`https://` required off-localhost) and Bearer secret. `RUNNER_HOST`, `RUNNER_MAX_CONCURRENT`, `RUNNER_REQUIRE_HEALTH_AUTH` configure the runner process. |
 | `RATE_LIMIT_API_MAX` / `RATE_LIMIT_LOGIN_IP_MAX` / `RATE_LIMIT_FORGOT_IP_MAX` | General per-user API limit (`600/min`), per-IP login spray cap (`50/15m`), and per-IP forgot-password ceiling (`30/hr`; paired with `5/hr` per email). |
 | `EXEC_IMAGE_NODE` / `EXEC_IMAGE_PYTHON` / `EXEC_IMAGE_CPP` / `EXEC_MEMORY_LIMIT` / `EXEC_CPU_LIMIT` / `EXEC_PIDS_LIMIT` | Sandbox container images (`node:22-alpine`, `python:3.12-slim`, `collabos-sandbox-cpp:latest`) and cgroup resource limits (`128m`, `0.5`, `64`). |
@@ -252,3 +253,19 @@ docker compose up -d --build
 
 - **Single-Instance Stateful Node Process**: Active `Y.Doc` memory rooms, Socket.IO room/call maps, execution semaphores, and default rate-limit counters live in process memory alongside local WAL SQLite. Do **not** scale across multiple load-balanced replicas without externalizing session/CRDT pub-sub state and database storage.
 - **WebRTC NAT Traversal**: Live calls configure public STUN servers (`iceServers`), so restrictive symmetric corporate/campus firewalls require adding a TURN relay in production.
+
+---
+
+## Contributing & Open Source Governance
+
+Contributions are welcome! Before opening an issue or pull request, please review:
+
+- [Contributing Guide](CONTRIBUTING.md) — Local setup, coding & security invariants (`canAccessRoom`, `safeOn`, AI/exam protections), and required checks (`npm test`, ESLint, Vite build)
+- [Code of Conduct](CODE_OF_CONDUCT.md) — Community standards for respectful collaboration
+- [Security Policy](SECURITY.md) — Private responsible disclosure instructions for security vulnerabilities
+
+---
+
+## License
+
+CollabOS is open-source software licensed under the [MIT License](LICENSE).

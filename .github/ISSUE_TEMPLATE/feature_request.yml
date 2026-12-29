@@ -1,0 +1,35 @@
+name: Feature Request
+description: Propose a new capability or workflow improvement for CollabOS
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What classroom, interview, exam, or developer collaboration problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      description: Describe the server behavior, permissions, and UI experience you envision.
+    validations:
+      required: true
+  - type: dropdown
+    id: scope
+    attributes:
+      label: Affected Area
+      options:
+        - Collaboration / Yjs Editor
+        - Teaching & Notes Hub
+        - Exam & Grading
+        - Assignments
+        - Live Interview & WebRTC
+        - AI Help & Class Memory (RAG)
+        - Sandbox Code Execution
+        - Auth, RBAC & Admin
+        - Documentation / DevEx
+    validations:
+      required: true

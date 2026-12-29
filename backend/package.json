@@ -10,9 +10,18 @@
     "start": "node server.js",
     "build:sandbox": "docker build -t collabos-sandbox-cpp:latest ../sandbox/cpp"
   },
-  "keywords": [],
-  "author": "",
-  "license": "ISC",
+  "keywords": ["collaborative-ide", "yjs", "monaco-editor", "education", "exam", "rag"],
+  "author": "Harsh Pathak",
+  "license": "MIT",
+  "homepage": "https://github.com/Harsh-Codes-77/Collab_OS#readme",
+  "bugs": {
+    "url": "https://github.com/Harsh-Codes-77/Collab_OS/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Harsh-Codes-77/Collab_OS.git",
+    "directory": "backend"
+  },
   "dependencies": {
     "@anthropic-ai/sdk": "^1.23.0",
     "@huggingface/transformers": "4.3.2",

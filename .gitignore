@@ -4,6 +4,10 @@ node_modules/
 # Build output
 dist/
 .cloudflare/
+.wrangler/
+frontend/.wrangler/
+.originkit/
+frontend/.originkit/
 
 # Environment files
 .env
