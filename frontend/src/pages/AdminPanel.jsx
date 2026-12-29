@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useRef, useState, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../components/Toast'
@@ -6,9 +6,11 @@ import {
   ShieldCheck, LogOut, Users, Code2, Award, FileCheck2,
   Trash2, Check, X, Edit3, ArrowRight, Ban, CheckCircle2, HardDrive
 } from 'lucide-react'
+import { usePageAnimations } from '../utils/usePageAnimations'
 
 export default function AdminPanel() {
   const navigate = useNavigate()
+  const containerRef = useRef(null)
   const { user, loading, logout, authFetch } = useAuth()
   const { addToast } = useToast()
 
@@ -46,6 +48,8 @@ export default function AdminPanel() {
     }
     loadData()
   }, [user, loading, navigate, loadData])
+
+  usePageAnimations(containerRef, `${loading}-${fetching}-${Boolean(user)}`, tab)
 
   const handleResolveRequest = async (requestId, approve) => {
     try {
@@ -145,8 +149,8 @@ export default function AdminPanel() {
   const stats = overview?.stats || {}
 
   return (
-    <div className="min-h-screen flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
-      <nav className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)' }}>
+    <div ref={containerRef} className="min-h-screen flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
+      <nav data-gsap="nav" className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)' }}>
         <div className="flex items-center gap-2.5 flex-wrap">
           <div className="w-7 h-7 rounded-md flex items-center justify-center shrink-0" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)' }}>
             <ShieldCheck size={14} style={{ color: 'var(--color-accent)' }} />
@@ -201,7 +205,7 @@ export default function AdminPanel() {
             { label: 'Pending Grade Reqs', val: stats.pendingGradeRequests ?? 0, highlight: (stats.pendingGradeRequests ?? 0) > 0 },
             { label: 'Activity Signals', val: stats.proctorAlerts ?? 0 },
           ].map(s => (
-            <div key={s.label} className="p-3.5 rounded-lg" style={{ background: 'var(--color-surface)', border: `1px solid ${s.highlight ? 'var(--color-accent-border)' : 'var(--color-border)'}` }}>
+            <div key={s.label} data-gsap="card" className="p-3.5 rounded-lg" style={{ background: 'var(--color-surface)', border: `1px solid ${s.highlight ? 'var(--color-accent-border)' : 'var(--color-border)'}` }}>
               <div className="eyebrow" style={{ fontSize: '10px' }}>{s.label}</div>
               <div className="mt-1 font-bold" style={{ fontSize: '22px', color: s.highlight ? 'var(--color-accent)' : 'var(--color-text)' }}>{s.val}</div>
             </div>
@@ -236,7 +240,7 @@ export default function AdminPanel() {
         {fetching ? (
           <div className="text-xs" style={{ color: 'var(--color-text-3)' }}>Loading system overview...</div>
         ) : (
-          <>
+          <div data-gsap="swap">
             {/* GRADE REQUESTS TAB */}
             {tab === 'requests' && (
               <div className="space-y-2.5">
@@ -462,7 +466,7 @@ export default function AdminPanel() {
                 )}
               </div>
             )}
-          </>
+          </div>
         )}
       </main>
 

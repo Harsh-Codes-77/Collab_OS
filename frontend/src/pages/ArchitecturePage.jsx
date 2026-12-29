@@ -1,6 +1,8 @@
+import { useRef } from 'react'
 import { Shield, Terminal, Cpu, Lock, Keyboard, Server } from 'lucide-react'
 import { useNavigate } from 'react-router-dom'
 import PublicShell from '../components/PublicShell'
+import { usePageAnimations } from '../utils/usePageAnimations'
 
 const LANGUAGES = [
   { name: 'JavaScript', runtime: 'Node 22 Alpine', notes: 'Stdin + timing + automated test harness' },
@@ -18,11 +20,14 @@ const SHORTCUTS = [
 
 export default function ArchitecturePage() {
   const navigate = useNavigate()
+  const containerRef = useRef(null)
+
+  usePageAnimations(containerRef, 'architecture')
 
   return (
     <PublicShell>
-      <main className="pt-24 sm:pt-28 pb-16 px-4 sm:px-6 md:px-8 max-w-6xl mx-auto space-y-12">
-        <header className="space-y-4 max-w-3xl">
+      <main ref={containerRef} className="pt-24 sm:pt-28 pb-16 px-4 sm:px-6 md:px-8 max-w-6xl mx-auto space-y-12">
+        <header data-gsap="hero" className="space-y-4 max-w-3xl">
           <h1 style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 'clamp(2rem, 4vw, 3.25rem)', lineHeight: 1.1, letterSpacing: '-0.03em', color: 'var(--color-text-6)' }}>
             Server-verified <span style={{ fontFamily: 'var(--font-serif)', fontStyle: 'italic', fontWeight: 400, color: 'var(--color-accent)' }}>security</span> &amp; sandbox stack.
           </h1>
@@ -51,7 +56,7 @@ export default function ArchitecturePage() {
           ].map((card) => {
             const CIcon = card.icon
             return (
-              <div key={card.title} className="p-5 rounded-xl space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+              <div key={card.title} data-gsap="card" className="p-5 rounded-xl space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
                 <div className="w-8 h-8 rounded-md flex items-center justify-center" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)' }}>
                   <CIcon size={15} style={{ color: 'var(--color-accent)' }} />
                 </div>
@@ -63,7 +68,7 @@ export default function ArchitecturePage() {
         </section>
 
         <section className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-          <div className="p-6 rounded-xl space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+          <div data-gsap="card" className="p-6 rounded-xl space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
             <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--color-text)' }}>
               <Cpu size={15} style={{ color: 'var(--color-accent)' }} /> Supported Execution Runtimes
             </div>
@@ -80,7 +85,7 @@ export default function ArchitecturePage() {
             </div>
           </div>
 
-          <div className="p-6 rounded-xl space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+          <div data-gsap="card" className="p-6 rounded-xl space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
             <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--color-text)' }}>
               <Keyboard size={15} style={{ color: 'var(--color-teal)' }} /> Editor &amp; Keyboard Shortcuts
             </div>
@@ -97,7 +102,7 @@ export default function ArchitecturePage() {
           </div>
         </section>
 
-        <section className="p-6 rounded-xl space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+        <section data-gsap="reveal" className="p-6 rounded-xl space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
           <div className="flex items-center justify-between flex-wrap gap-3">
             <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--color-text)' }}>
               <Server size={15} style={{ color: 'var(--color-accent)' }} /> Local Bundle &amp; Self-Hosting Highlights

@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { CheckCircle2, AlertCircle, ArrowLeft, MailCheck } from 'lucide-react'
 import { BACKEND_URL } from '../utils/helpers'
+import { usePageAnimations } from '../utils/usePageAnimations'
 
 export default function VerifyEmailPage() {
+  const containerRef = useRef(null)
   const [searchParams] = useSearchParams()
   const token = searchParams.get('token') || ''
   const [status, setStatus] = useState(token ? 'ready' : 'missing') // 'ready' | 'verifying' | 'ok' | 'error' | 'missing'
@@ -50,16 +52,18 @@ export default function VerifyEmailPage() {
     }
   }
 
+  usePageAnimations(containerRef, 'verify-email', status)
+
   return (
-    <div className="min-h-screen flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
-      <nav className="flex items-center justify-between px-4 sm:px-6 py-3.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
+    <div ref={containerRef} className="min-h-screen flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
+      <nav data-gsap="nav" className="flex items-center justify-between px-4 sm:px-6 py-3.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
         <Link to="/login" className="flex items-center gap-2 text-xs no-underline" style={{ color: 'var(--color-text-3)' }}>
           <ArrowLeft size={14} /> Back to Sign In
         </Link>
       </nav>
 
       <main className="flex-1 flex items-center justify-center p-4">
-        <div className="w-full max-w-md rounded-xl p-6 space-y-4 text-center" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+        <div data-gsap="card" className="w-full max-w-md rounded-xl p-6 space-y-4 text-center" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
           <MailCheck size={24} className="mx-auto" style={{ color: 'var(--color-accent)' }} />
           <h1 className="text-lg font-bold m-0" style={{ fontFamily: 'var(--font-display)' }}>Email Verification</h1>
 

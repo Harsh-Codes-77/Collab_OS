@@ -4,6 +4,7 @@ import { BrowserRouter, Routes, Route } from 'react-router-dom'
 import { ToastProvider } from '../components/Toast'
 import { AuthProvider } from '../context/AuthContext'
 import ErrorBoundary from '../components/ErrorBoundary'
+import SmoothScrollManager from '../components/SmoothScrollManager'
 import LandingPage from '../pages/LandingPage'
 import NotFoundPage from '../pages/NotFoundPage'
 
@@ -39,6 +40,7 @@ function App() {
       <ToastProvider>
         <AuthProvider>
           <BrowserRouter>
+            <SmoothScrollManager />
             <Suspense fallback={<RouteFallback />}>
               <Routes>
                 <Route path="/" element={<LandingPage />} />

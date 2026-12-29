@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Sparkles, BookOpen, Code2, ShieldAlert, CheckCircle2, XCircle,
   Database, ArrowRight, FileText, MessageSquare
 } from 'lucide-react'
 import PublicShell from '../components/PublicShell'
+import { usePageAnimations } from '../utils/usePageAnimations'
 
 const SAMPLE_MODES = {
   class: {
@@ -27,12 +28,15 @@ const SAMPLE_MODES = {
 
 export default function AiOverviewPage() {
   const navigate = useNavigate()
+  const containerRef = useRef(null)
   const [previewTab, setPreviewTab] = useState('class')
+
+  usePageAnimations(containerRef, 'ai', previewTab)
 
   return (
     <PublicShell>
-      <main className="pt-24 sm:pt-28 pb-16 px-4 sm:px-6 md:px-8 max-w-6xl mx-auto space-y-12">
-        <header className="space-y-4 max-w-3xl">
+      <main ref={containerRef} className="pt-24 sm:pt-28 pb-16 px-4 sm:px-6 md:px-8 max-w-6xl mx-auto space-y-12">
+        <header data-gsap="hero" className="space-y-4 max-w-3xl">
           <h1 style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 'clamp(2rem, 4vw, 3.25rem)', lineHeight: 1.1, letterSpacing: '-0.03em', color: 'var(--color-text-6)' }}>
             Grounded <span style={{ fontFamily: 'var(--font-serif)', fontStyle: 'italic', fontWeight: 400, color: 'var(--color-accent)' }}>Class Memory</span> & Coding Help.
           </h1>
@@ -46,6 +50,7 @@ export default function AiOverviewPage() {
           <div className="lg:col-span-5 space-y-4">
             <button
               type="button"
+              data-gsap="card"
               onClick={() => setPreviewTab('class')}
               className="w-full text-left p-5 rounded-xl space-y-2 cursor-pointer transition-colors"
               style={{
@@ -63,6 +68,7 @@ export default function AiOverviewPage() {
 
             <button
               type="button"
+              data-gsap="card"
               onClick={() => setPreviewTab('coding')}
               className="w-full text-left p-5 rounded-xl space-y-2 cursor-pointer transition-colors"
               style={{
@@ -78,7 +84,7 @@ export default function AiOverviewPage() {
               </p>
             </button>
 
-            <div className="p-4 rounded-xl text-xs space-y-2" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+            <div data-gsap="card" className="p-4 rounded-xl text-xs space-y-2" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
               <div className="flex items-center gap-1.5 font-semibold" style={{ color: '#f0c35a' }}>
                 <ShieldAlert size={14} /> Disabled in Exams &amp; Interviews
               </div>
@@ -88,7 +94,7 @@ export default function AiOverviewPage() {
             </div>
           </div>
 
-          <div className="lg:col-span-7 rounded-xl overflow-hidden" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+          <div data-gsap="card" className="lg:col-span-7 rounded-xl overflow-hidden" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
             <div className="px-4 py-3 flex items-center justify-between" style={{ borderBottom: '1px solid var(--color-border)' }}>
               <div className="flex items-center gap-2 text-xs font-semibold" style={{ color: 'var(--color-text)' }}>
                 <Sparkles size={14} style={{ color: 'var(--color-accent)' }} />
@@ -97,7 +103,7 @@ export default function AiOverviewPage() {
               <span className="pill" style={{ fontSize: '10px' }}>OpenRouter · Anthropic · OpenAI-compat</span>
             </div>
 
-            <div className="p-5 space-y-4 text-xs">
+            <div data-gsap="swap" className="p-5 space-y-4 text-xs">
               <div className="p-3 rounded-lg" style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)' }}>
                 <div className="font-semibold mb-1" style={{ color: 'var(--color-accent)', fontSize: '10px' }}>STUDENT QUESTION</div>
                 <div style={{ color: 'var(--color-text)' }}>{SAMPLE_MODES[previewTab].question}</div>
@@ -141,7 +147,7 @@ export default function AiOverviewPage() {
 
         {/* Allow-list vs Forbidden Ingestion Rules */}
         <section className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="p-6 rounded-xl space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+          <div data-gsap="card" className="p-6 rounded-xl space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
             <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--color-teal)' }}>
               <CheckCircle2 size={16} /> Indexed into Class Memory
             </div>
@@ -153,7 +159,7 @@ export default function AiOverviewPage() {
             </ul>
           </div>
 
-          <div className="p-6 rounded-xl space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+          <div data-gsap="card" className="p-6 rounded-xl space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
             <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--color-error)' }}>
               <XCircle size={16} /> Strictly Blocked by Allow-List
             </div>
@@ -166,7 +172,7 @@ export default function AiOverviewPage() {
           </div>
         </section>
 
-        <div className="flex flex-wrap items-center justify-between gap-4 p-6 rounded-xl" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+        <div data-gsap="reveal" className="flex flex-wrap items-center justify-between gap-4 p-6 rounded-xl" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
           <div className="space-y-1">
             <div className="text-sm font-semibold" style={{ color: 'var(--color-text)' }}>Ready to try AI Help in a live session?</div>
             <div className="text-xs" style={{ color: 'var(--color-text-3)' }}>Sign in as a student or teacher and open the AI Help tab inside any Pairing, Teaching, or Friends Squad room.</div>

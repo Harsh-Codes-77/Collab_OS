@@ -1,12 +1,14 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { Code2, ArrowLeft, Clock, Users, Search, Play, Lock, Trash2, Plus } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
 import { BACKEND_URL } from '../utils/helpers'
+import { usePageAnimations } from '../utils/usePageAnimations'
 
 export default function DashboardPage() {
   const navigate = useNavigate()
+  const containerRef = useRef(null)
   const { user: authUser, loading: authLoading } = useAuth()
   const [sessions, setSessions] = useState([])
   const [loading, setLoading] = useState(true)
@@ -64,13 +66,15 @@ export default function DashboardPage() {
     return matchesSearch && matchesMode
   })
 
+  usePageAnimations(containerRef, `${loading}-${modeFilter}`)
+
   if (!username) return null
 
   return (
-    <div className="min-h-screen relative flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
+    <div ref={containerRef} className="min-h-screen relative flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
       <div className="absolute top-[-20%] left-[-10%] w-[50%] h-[50%] rounded-full pointer-events-none opacity-[0.1]" style={{ background: 'radial-gradient(circle, var(--color-accent) 0%, transparent 70%)', filter: 'blur(100px)' }} />
 
-      <nav className="relative z-10 flex flex-wrap items-center justify-between gap-3 px-4 sm:px-8 py-4" style={{ borderBottom: '1px solid var(--color-border)' }}>
+      <nav data-gsap="nav" className="relative z-10 flex flex-wrap items-center justify-between gap-3 px-4 sm:px-8 py-4" style={{ borderBottom: '1px solid var(--color-border)' }}>
         <div className="flex items-center gap-3 sm:gap-4">
           <button onClick={() => navigate('/')} className="p-1.5 rounded-md cursor-pointer transition-colors hover:bg-white/5 bg-transparent border-none" style={{ color: 'var(--color-text-3)' }}>
             <ArrowLeft size={16} />
@@ -96,7 +100,7 @@ export default function DashboardPage() {
       </nav>
 
       <main className="relative z-10 flex-1 max-w-5xl w-full mx-auto px-5 md:px-8 py-10 md:py-16">
-        <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
+        <div data-gsap="hero" className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-8">
           <div>
             <h1 style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 'clamp(2rem, 4vw, 2.5rem)', color: 'var(--color-text-6)', letterSpacing: '-0.02em' }}>
               My Sessions
@@ -158,6 +162,7 @@ export default function DashboardPage() {
             {filteredSessions.map(session => (
               <div
                 key={session.id}
+                data-gsap="card"
                 className="flex flex-col p-4 rounded-lg transition-colors group cursor-pointer"
                 style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
                 onClick={() => navigate(`/room/${encodeURIComponent(session.id)}?username=${encodeURIComponent(username)}`)}

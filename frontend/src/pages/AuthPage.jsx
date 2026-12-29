@@ -1,8 +1,9 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { BACKEND_URL } from '../utils/helpers'
 import { GraduationCap, BookOpen, Users, ShieldCheck, Code2, ArrowLeft, ArrowRight } from 'lucide-react'
+import { usePageAnimations } from '../utils/usePageAnimations'
 
 const PORTALS = [
   {
@@ -42,6 +43,7 @@ const ADMIN_PORTAL = {
 
 export default function AuthPage({ adminOnly = false }) {
   const navigate = useNavigate()
+  const containerRef = useRef(null)
   const [searchParams] = useSearchParams()
   const { user, login, register, logout } = useAuth()
 
@@ -59,6 +61,8 @@ export default function AuthPage({ adminOnly = false }) {
 
   const currentPortal = adminOnly ? ADMIN_PORTAL : (PORTALS.find(p => p.id === portal) || PORTALS[0])
   const PortalIcon = currentPortal.icon
+
+  usePageAnimations(containerRef, adminOnly ? 'auth-admin' : 'auth', `${portal}-${mode}`)
 
   const handleSubmit = async (e) => {
     e.preventDefault()
@@ -104,8 +108,8 @@ export default function AuthPage({ adminOnly = false }) {
   }
 
   return (
-    <div className="min-h-screen flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
-      <nav className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
+    <div ref={containerRef} className="min-h-screen flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
+      <nav data-gsap="nav" className="flex flex-wrap items-center justify-between gap-2 px-4 sm:px-6 py-3.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
         <button onClick={() => navigate('/')} className="flex items-center gap-2 text-xs cursor-pointer bg-transparent border-none" style={{ color: 'var(--color-text-3)' }}>
           <ArrowLeft size={14} /> Back to Home
         </button>
@@ -118,7 +122,7 @@ export default function AuthPage({ adminOnly = false }) {
       </nav>
 
       <main className="flex-1 flex items-center justify-center p-4 md:p-8">
-        <div className="w-full max-w-xl rounded-xl overflow-hidden" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+        <div data-gsap="card" className="w-full max-w-xl rounded-xl overflow-hidden" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
           {/* Public Role Portal Selector (hidden on dedicated Admin login) */}
           {!adminOnly && (
             <div className="grid grid-cols-3 gap-1 p-2" style={{ background: 'var(--color-bg)', borderBottom: '1px solid var(--color-border)' }}>
@@ -149,7 +153,7 @@ export default function AuthPage({ adminOnly = false }) {
             </div>
           )}
 
-          <div className="p-6 space-y-5">
+          <div data-gsap="swap" className="p-6 space-y-5">
             {user && (
               <div className="p-3 rounded-lg flex flex-wrap items-center justify-between gap-2 text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-accent-border)' }}>
                 <span style={{ color: 'var(--color-text-4)' }}>

@@ -72,6 +72,21 @@ html {
   text-rendering: optimizeLegibility;
 }
 
+html.lenis,
+html.lenis body {
+  height: auto;
+}
+
+.lenis.lenis-smooth {
+  scroll-behavior: auto !important;
+}
+
+.lenis.lenis-smooth [data-lenis-prevent],
+.overflow-y-auto {
+  scroll-behavior: smooth;
+  overscroll-behavior: contain;
+}
+
 body {
   min-height: 100vh;
   background-color: var(--color-bg);

@@ -1,13 +1,20 @@
+import { useRef } from 'react'
 import { Link } from 'react-router-dom'
 import { Code2, ArrowLeft } from 'lucide-react'
+import { usePageAnimations } from '../utils/usePageAnimations'
 
 export default function NotFoundPage() {
+  const containerRef = useRef(null)
+  usePageAnimations(containerRef, 'not-found')
+
   return (
     <div
+      ref={containerRef}
       className="min-h-screen flex items-center justify-center p-6"
       style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}
     >
       <div
+        data-gsap="card"
         className="max-w-md w-full rounded-lg p-8 text-center space-y-4"
         style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
       >

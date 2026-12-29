@@ -2,7 +2,6 @@ import { useEffect, useRef, useState } from 'react'
 import { useNavigate, Link } from 'react-router-dom'
 import gsap from 'gsap'
 import { ScrollTrigger } from 'gsap/ScrollTrigger'
-import Lenis from 'lenis'
 import {
   ArrowRight, Users, MessageSquare, Play, History,
   FolderTree, Shield, Terminal, File, Folder, GraduationCap,
@@ -59,19 +58,6 @@ export default function LandingPage() {
   const [showAdvanced, setShowAdvanced] = useState(false)
   const [creating, setCreating] = useState(false)
   const [formError, setFormError] = useState('')
-
-  // Lenis smooth scroll (single RAF via GSAP ticker, cleanly removed on unmount)
-  useEffect(() => {
-    const lenis = new Lenis({ duration: 1.0, easing: (t) => Math.min(1, 1.001 - Math.pow(2, -10 * t)), smoothWheel: true })
-    lenis.on('scroll', ScrollTrigger.update)
-    const tick = (time) => lenis.raf(time * 1000)
-    gsap.ticker.add(tick)
-    gsap.ticker.lagSmoothing(0)
-    return () => {
-      gsap.ticker.remove(tick)
-      lenis.destroy()
-    }
-  }, [])
 
   useEffect(() => {
     const ctx = gsap.context(() => {

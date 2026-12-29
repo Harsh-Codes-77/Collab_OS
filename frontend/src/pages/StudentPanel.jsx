@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../components/Toast'
@@ -8,9 +8,11 @@ import {
   Code2, Calendar, Clock, Sparkles, Download, Trash2, ShieldCheck
 } from 'lucide-react'
 import { formatDistanceToNow } from 'date-fns'
+import { usePageAnimations } from '../utils/usePageAnimations'
 
 export default function StudentPanel() {
   const navigate = useNavigate()
+  const containerRef = useRef(null)
   const { user, loading, logout, authFetch } = useAuth()
   const { addToast } = useToast()
   const [data, setData] = useState({ rooms: [], examMarks: [], assignmentMarks: [], availableAssignments: [], groups: [] })
@@ -21,6 +23,8 @@ export default function StudentPanel() {
   const [showDeleteAccountModal, setShowDeleteAccountModal] = useState(false)
   const [deletePassword, setDeletePassword] = useState('')
   const [deletingAccount, setDeletingAccount] = useState(false)
+
+  usePageAnimations(containerRef, `${loading}-${fetching}-${Boolean(user)}`)
 
   useEffect(() => {
     if (loading) return
@@ -170,8 +174,8 @@ export default function StudentPanel() {
   }
 
   return (
-    <div className="min-h-screen flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
-      <nav className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)' }}>
+    <div ref={containerRef} className="min-h-screen flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
+      <nav data-gsap="nav" className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)' }}>
         <div className="flex items-center gap-2.5 flex-wrap">
           <div className="w-7 h-7 rounded-md flex items-center justify-center shrink-0" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)' }}>
             <BookOpen size={14} style={{ color: 'var(--color-accent)' }} />
@@ -195,7 +199,7 @@ export default function StudentPanel() {
 
       <main className="max-w-6xl w-full mx-auto px-4 sm:px-5 py-6 sm:py-8 space-y-6">
         {/* Quick Join Classroom / Exam */}
-        <form onSubmit={joinRoom} className="p-4 rounded-lg flex flex-col sm:flex-row items-stretch sm:items-center gap-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+        <form data-gsap="hero" onSubmit={joinRoom} className="p-4 rounded-lg flex flex-col sm:flex-row items-stretch sm:items-center gap-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
           <div className="flex-1 min-w-0">
             <div style={{ fontSize: '13px', fontWeight: 600 }}>Join a Classroom, Exam, or Interview Room</div>
             <div style={{ fontSize: '11px', color: 'var(--color-text-3)' }}>Enter the Room ID shared by your teacher or interviewer.</div>
@@ -228,7 +232,7 @@ export default function StudentPanel() {
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Assignments */}
-            <section className="p-4 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+            <section data-gsap="card" className="p-4 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-2 text-sm font-semibold"><ClipboardList size={15} style={{ color: 'var(--color-accent)' }} /> Available Assignments</span>
                 <span className="pill">{data.availableAssignments.length}</span>
@@ -255,7 +259,7 @@ export default function StudentPanel() {
             </section>
 
             {/* Marks & Grades Transcript */}
-            <section className="p-4 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+            <section data-gsap="card" className="p-4 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
               <div className="flex items-center justify-between">
                 <span className="flex items-center gap-2 text-sm font-semibold"><Award size={15} style={{ color: 'var(--color-teal)' }} /> My Marks & Grades</span>
                 <span className="pill pill--success">{data.examMarks.length + data.assignmentMarks.length} records</span>
@@ -296,7 +300,7 @@ export default function StudentPanel() {
             </section>
 
             {/* My Rooms */}
-            <section className="lg:col-span-2 p-4 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+            <section data-gsap="card" className="lg:col-span-2 p-4 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
               <span className="flex items-center gap-2 text-sm font-semibold"><Code2 size={15} style={{ color: 'var(--color-accent)' }} /> Recent Classrooms & Sessions</span>
               {data.rooms.length === 0 ? (
                 <p className="text-xs" style={{ color: 'var(--color-text-3)' }}>No rooms joined yet.</p>
@@ -319,7 +323,7 @@ export default function StudentPanel() {
             </section>
 
             {/* Privacy & Self-Service Data Rights */}
-            <section className="lg:col-span-2 p-4 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+            <section data-gsap="card" className="lg:col-span-2 p-4 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="flex items-center gap-2 text-sm font-semibold">
                   <ShieldCheck size={15} style={{ color: 'var(--color-teal)' }} /> Privacy &amp; My Data

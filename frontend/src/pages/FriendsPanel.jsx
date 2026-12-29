@@ -1,13 +1,15 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useRef, useState, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../components/Toast'
 import {
   Users, Plus, LogOut, ArrowRight, Copy, CheckCircle2, Code2, Sparkles, MonitorPlay
 } from 'lucide-react'
+import { usePageAnimations } from '../utils/usePageAnimations'
 
 export default function FriendsPanel() {
   const navigate = useNavigate()
+  const containerRef = useRef(null)
   const { user, loading, logout, authFetch } = useAuth()
   const { addToast } = useToast()
 
@@ -41,6 +43,8 @@ export default function FriendsPanel() {
     }
     loadGroups()
   }, [user, loading, navigate, loadGroups])
+
+  usePageAnimations(containerRef, `${loading}-${fetching}-${Boolean(user)}`, String(selectedGroupId || ''))
 
   const handleCreateGroup = async (e) => {
     e.preventDefault()
@@ -121,8 +125,8 @@ export default function FriendsPanel() {
   const activeGroup = groups.find(g => g.id === selectedGroupId) || groups[0] || null
 
   return (
-    <div className="min-h-screen flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
-      <nav className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)' }}>
+    <div ref={containerRef} className="min-h-screen flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
+      <nav data-gsap="nav" className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)' }}>
         <div className="flex items-center gap-2.5 flex-wrap">
           <div className="w-7 h-7 rounded-md flex items-center justify-center shrink-0" style={{ background: 'var(--color-teal-muted)', border: '1px solid var(--color-teal-border)' }}>
             <Users size={14} style={{ color: 'var(--color-teal)' }} />
@@ -143,7 +147,7 @@ export default function FriendsPanel() {
       <main className="max-w-6xl w-full mx-auto px-4 sm:px-5 py-6 sm:py-8 space-y-6">
         {/* Create or Join Squad */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          <form onSubmit={handleCreateGroup} className="p-4 rounded-lg space-y-2.5" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+          <form data-gsap="card" onSubmit={handleCreateGroup} className="p-4 rounded-lg space-y-2.5" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
             <div className="text-sm font-semibold flex items-center gap-2"><Sparkles size={14} style={{ color: 'var(--color-teal)' }} /> Create a Friends Study Squad</div>
             <div className="flex flex-col sm:flex-row gap-2">
               <input type="text" required value={groupName} onChange={e => setGroupName(e.target.value)} placeholder="Squad name (e.g. DSA Grinders)" className="flex-1 min-w-0 px-3 py-2 rounded-md outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
@@ -154,7 +158,7 @@ export default function FriendsPanel() {
             <input type="text" value={groupDesc} onChange={e => setGroupDesc(e.target.value)} placeholder="Goal / description (optional)" className="w-full px-3 py-1.5 rounded-md outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
           </form>
 
-          <form onSubmit={handleJoinGroup} className="p-4 rounded-lg space-y-2.5 flex flex-col justify-between" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+          <form data-gsap="card" onSubmit={handleJoinGroup} className="p-4 rounded-lg space-y-2.5 flex flex-col justify-between" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
             <div>
               <div className="text-sm font-semibold">Join Friends Squad via Invite Code</div>
               <p className="text-xs mt-0.5" style={{ color: 'var(--color-text-3)' }}>Code together on one shared screen, solve problems & share notes.</p>
@@ -203,7 +207,7 @@ export default function FriendsPanel() {
 
             {/* Active Squad Details + Shared Screen Launch */}
             {activeGroup && (
-              <div className="lg:col-span-2 p-5 rounded-lg space-y-5" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+              <div data-gsap="swap" className="lg:col-span-2 p-5 rounded-lg space-y-5" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
                 <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4" style={{ borderBottom: '1px solid var(--color-border)' }}>
                   <div>
                     <h2 style={{ fontSize: '18px', fontWeight: 700 }}>{activeGroup.name}</h2>

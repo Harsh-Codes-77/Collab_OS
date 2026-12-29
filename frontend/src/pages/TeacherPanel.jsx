@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useEffect, useRef, useState, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useAuth } from '../context/AuthContext'
 import { useToast } from '../components/Toast'
@@ -8,9 +8,11 @@ import {
   Users, Send, CheckCircle2, Clock, Video, BookOpen, Copy,
   Sparkles, Trash2, AlertTriangle, Eye, X
 } from 'lucide-react'
+import { usePageAnimations } from '../utils/usePageAnimations'
 
 export default function TeacherPanel() {
   const navigate = useNavigate()
+  const containerRef = useRef(null)
   const { user, loading, logout, authFetch } = useAuth()
   const { addToast } = useToast()
 
@@ -40,6 +42,8 @@ export default function TeacherPanel() {
   const [deletingAccount, setDeletingAccount] = useState(false)
   const [transferringRooms, setTransferringRooms] = useState(false)
   const [purgingRooms, setPurgingRooms] = useState(false)
+
+  usePageAnimations(containerRef, `${loading}-${fetching}-${Boolean(user)}`)
 
   const loadOverview = useCallback(() => {
     authFetch('/api/teacher/overview')
@@ -146,8 +150,8 @@ export default function TeacherPanel() {
   if (!user) return null
 
   return (
-    <div className="min-h-screen flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
-      <nav className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)' }}>
+    <div ref={containerRef} className="min-h-screen flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
+      <nav data-gsap="nav" className="flex flex-wrap items-center justify-between gap-3 px-4 sm:px-6 py-3.5" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)' }}>
         <div className="flex items-center gap-2.5 flex-wrap">
           <div className="w-7 h-7 rounded-md flex items-center justify-center shrink-0" style={{ background: 'var(--color-accent-muted)', border: '1px solid var(--color-accent-border)' }}>
             <GraduationCap size={14} style={{ color: 'var(--color-accent)' }} />
@@ -184,7 +188,7 @@ export default function TeacherPanel() {
 
       <main className="max-w-6xl w-full mx-auto px-4 sm:px-5 py-6 sm:py-8 space-y-6">
         {/* Create Classroom / Exam / Interview */}
-        <form onSubmit={handleCreateRoom} className="p-4 rounded-lg grid grid-cols-1 md:grid-cols-5 gap-3 items-end" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+        <form data-gsap="hero" onSubmit={handleCreateRoom} className="p-4 rounded-lg grid grid-cols-1 md:grid-cols-5 gap-3 items-end" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
           <div className="md:col-span-2 space-y-1">
             <label htmlFor="teacher-session-title" className="eyebrow" style={{ fontSize: '10px' }}>Session Title</label>
             <input id="teacher-session-title" type="text" value={roomName} onChange={e => setRoomName(e.target.value)} placeholder="e.g. CS101 Midterm Exam" className="w-full px-3 py-2 rounded-md outline-none text-xs" style={{ background: 'var(--color-bg)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }} />
@@ -212,7 +216,7 @@ export default function TeacherPanel() {
         ) : (
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
             {/* Hosted Rooms */}
-            <section className="p-4 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+            <section data-gsap="card" className="p-4 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
               <div className="flex items-center justify-between">
                 <span className="text-sm font-semibold flex items-center gap-2"><BookOpen size={15} style={{ color: 'var(--color-accent)' }} /> My Hosted Sessions</span>
                 <span className="pill">{data.rooms.length}</span>
@@ -256,7 +260,7 @@ export default function TeacherPanel() {
             </section>
 
             {/* Marks Governance (Locked — Request Admin Change) */}
-            <section className="p-4 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+            <section data-gsap="card" className="p-4 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
               <div className="flex items-center justify-between">
                 <span className="text-sm font-semibold flex items-center gap-2"><Lock size={14} style={{ color: '#f0c35a' }} /> Student Marks (Read-Only)</span>
                 <span className="text-[11px]" style={{ color: 'var(--color-text-3)' }}>Admin approval required to alter</span>
@@ -306,7 +310,7 @@ export default function TeacherPanel() {
             </section>
 
             {/* AI Insights: Top Questions, Topic Gaps & Per-Student Usage */}
-            <section className="lg:col-span-2 p-4 rounded-lg space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+            <section data-gsap="card" className="lg:col-span-2 p-4 rounded-lg space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="text-sm font-semibold flex items-center gap-2">
@@ -418,7 +422,7 @@ export default function TeacherPanel() {
             </section>
 
             {/* Grade Change Requests Sent to Admin */}
-            <section className="lg:col-span-2 p-4 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+            <section data-gsap="card" className="lg:col-span-2 p-4 rounded-lg space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
               <span className="text-sm font-semibold">My Grade Change Requests to Admin ({data.gradeRequests.length})</span>
               {data.gradeRequests.length === 0 ? (
                 <p className="text-xs" style={{ color: 'var(--color-text-3)' }}>No grade modification requests submitted.</p>

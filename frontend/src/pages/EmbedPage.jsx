@@ -6,11 +6,13 @@ import * as monaco from 'monaco-editor'
 import { File, Code2 } from 'lucide-react'
 import { configureLocalMonaco } from '../utils/monacoSetup'
 import { BACKEND_URL } from '../utils/helpers'
+import { usePageAnimations } from '../utils/usePageAnimations'
 
 configureLocalMonaco()
 
 export default function EmbedPage() {
   const { roomId } = useParams()
+  const containerRef = useRef(null)
   const [provider, setProvider] = useState(null)
   const [files, setFiles] = useState([])
   const [activeFileId, setActiveFileId] = useState(null)
@@ -23,6 +25,8 @@ export default function EmbedPage() {
 
   const editorContainerRef = useRef(null)
   const editorRef = useRef(null)
+
+  usePageAnimations(containerRef, String(publicEmbedEnabled))
   const bindingRef = useRef(null)
   const [users, setUsers] = useState([])
 
@@ -201,7 +205,7 @@ export default function EmbedPage() {
   }
 
   return (
-    <div className="w-full h-screen flex flex-col overflow-hidden" style={{ background: 'var(--color-bg)', color: 'var(--color-text)' }}>
+    <div ref={containerRef} data-gsap="reveal" className="w-full h-screen flex flex-col overflow-hidden" style={{ background: 'var(--color-bg)', color: 'var(--color-text)' }}>
       <div className="flex items-center flex-nowrap overflow-x-auto shrink-0 no-scrollbar" style={{ background: 'var(--color-surface)', borderBottom: '1px solid var(--color-border)', height: '40px' }}>
         {files.map(f => (
           <button

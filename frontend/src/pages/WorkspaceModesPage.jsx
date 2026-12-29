@@ -1,10 +1,11 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Users, Radio, Video, GraduationCap, Sparkles, Lock, ShieldCheck,
   CheckCircle2, XCircle, ArrowRight, FileText, Code2
 } from 'lucide-react'
 import PublicShell from '../components/PublicShell'
+import { usePageAnimations } from '../utils/usePageAnimations'
 
 const MODES = [
   {
@@ -81,14 +82,17 @@ const MODES = [
 
 export default function WorkspaceModesPage() {
   const navigate = useNavigate()
+  const containerRef = useRef(null)
   const [selectedId, setSelectedId] = useState('teaching')
   const active = MODES.find((m) => m.id === selectedId) || MODES[0]
   const Icon = active.icon
 
+  usePageAnimations(containerRef, 'modes', selectedId)
+
   return (
     <PublicShell>
-      <main className="pt-24 sm:pt-28 pb-16 px-4 sm:px-6 md:px-8 max-w-6xl mx-auto space-y-12">
-        <header className="space-y-4 max-w-3xl">
+      <main ref={containerRef} className="pt-24 sm:pt-28 pb-16 px-4 sm:px-6 md:px-8 max-w-6xl mx-auto space-y-12">
+        <header data-gsap="hero" className="space-y-4 max-w-3xl">
           <h1 style={{ fontFamily: 'var(--font-display)', fontWeight: 700, fontSize: 'clamp(2rem, 4vw, 3.25rem)', lineHeight: 1.1, letterSpacing: '-0.03em', color: 'var(--color-text-6)' }}>
             Five purpose-built <span style={{ fontFamily: 'var(--font-serif)', fontStyle: 'italic', fontWeight: 400, color: 'var(--color-accent)' }}>workspace modes</span>.
           </h1>
@@ -109,6 +113,7 @@ export default function WorkspaceModesPage() {
                   type="button"
                   role="tab"
                   aria-selected={isSelected}
+                  data-gsap="card"
                   onClick={() => setSelectedId(m.id)}
                   className="w-full text-left p-3.5 rounded-lg flex items-center gap-3 cursor-pointer transition-colors"
                   style={{
@@ -128,7 +133,7 @@ export default function WorkspaceModesPage() {
             })}
           </div>
 
-          <div className="lg:col-span-8 rounded-xl p-6 sm:p-8 space-y-6" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+          <div data-gsap="swap" className="lg:col-span-8 rounded-xl p-6 sm:p-8 space-y-6" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
             <div className="flex flex-wrap items-start justify-between gap-4 pb-5" style={{ borderBottom: '1px solid var(--color-border)' }}>
               <div className="space-y-2">
                 <div className="flex items-center gap-2.5">
@@ -212,7 +217,7 @@ export default function WorkspaceModesPage() {
         </section>
 
         {/* Server RBAC Summary Matrix */}
-        <section className="rounded-xl overflow-hidden" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+        <section data-gsap="reveal" className="rounded-xl overflow-hidden" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
           <div className="px-6 py-4 flex items-center justify-between" style={{ borderBottom: '1px solid var(--color-border)' }}>
             <h2 className="text-sm font-semibold flex items-center gap-2" style={{ color: 'var(--color-text)' }}>
               <Sparkles size={14} style={{ color: 'var(--color-accent)' }} /> Mode Capability Comparison

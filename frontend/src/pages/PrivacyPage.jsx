@@ -1,9 +1,12 @@
-import { useState, useEffect } from 'react'
+import { useRef, useState, useEffect } from 'react'
 import { ShieldCheck, Database, Clock, Trash2, Lock } from 'lucide-react'
 import PublicShell from '../components/PublicShell'
 import { BACKEND_URL } from '../utils/helpers'
+import { usePageAnimations } from '../utils/usePageAnimations'
 
 export default function PrivacyPage() {
+  const containerRef = useRef(null)
+  usePageAnimations(containerRef, 'privacy')
   const [info, setInfo] = useState({
     enabled: false,
     provider: null,
@@ -39,8 +42,8 @@ export default function PrivacyPage() {
 
   return (
     <PublicShell>
-      <div className="max-w-4xl mx-auto px-5 md:px-8 pt-10 pb-20 space-y-10">
-        <header className="space-y-4">
+      <div ref={containerRef} className="max-w-4xl mx-auto px-5 md:px-8 pt-24 pb-20 space-y-10">
+        <header data-gsap="hero" className="space-y-4">
           <div className="inline-flex items-center gap-2 px-3 py-1 rounded-full text-xs font-medium" style={{ background: 'var(--color-accent-muted)', color: 'var(--color-accent)', border: '1px solid var(--color-accent-border)' }}>
             <ShieldCheck size={13} /> Privacy &amp; AI Data Notice · Version {info.noticeVersion || '2026-12'}
           </div>
@@ -53,7 +56,7 @@ export default function PrivacyPage() {
         </header>
 
         <section className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="p-6 rounded-xl space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+          <div data-gsap="card" className="p-6 rounded-xl space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
             <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--color-teal)' }}>
               <Database size={16} /> External AI Provider
             </div>
@@ -76,7 +79,7 @@ export default function PrivacyPage() {
             </ul>
           </div>
 
-          <div className="p-6 rounded-xl space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+          <div data-gsap="card" className="p-6 rounded-xl space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
             <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--color-accent)' }}>
               <Lock size={16} /> Data Never Sent to AI Providers
             </div>
@@ -90,7 +93,7 @@ export default function PrivacyPage() {
         </section>
 
         <section className="grid grid-cols-1 md:grid-cols-2 gap-6">
-          <div className="p-6 rounded-xl space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+          <div data-gsap="card" className="p-6 rounded-xl space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
             <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--color-text-6)' }}>
               <Clock size={16} /> Retention Schedule
             </div>
@@ -101,7 +104,7 @@ export default function PrivacyPage() {
             </p>
           </div>
 
-          <div className="p-6 rounded-xl space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+          <div data-gsap="card" className="p-6 rounded-xl space-y-3" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
             <div className="flex items-center gap-2 text-sm font-semibold" style={{ color: 'var(--color-text-6)' }}>
               <Trash2 size={16} /> Download or Delete Your Data
             </div>

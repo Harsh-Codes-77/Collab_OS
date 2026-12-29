@@ -1,10 +1,12 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import { useNavigate, useSearchParams, Link } from 'react-router-dom'
 import { ArrowLeft, KeyRound, CheckCircle2 } from 'lucide-react'
 import { BACKEND_URL } from '../utils/helpers'
+import { usePageAnimations } from '../utils/usePageAnimations'
 
 export default function ResetPasswordPage() {
   const navigate = useNavigate()
+  const containerRef = useRef(null)
   const [searchParams] = useSearchParams()
   const token = searchParams.get('token') || ''
 
@@ -49,16 +51,18 @@ export default function ResetPasswordPage() {
     }
   }
 
+  usePageAnimations(containerRef, 'reset-pw', String(done))
+
   return (
-    <div className="min-h-screen flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
-      <nav className="flex items-center justify-between px-4 sm:px-6 py-3.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
+    <div ref={containerRef} className="min-h-screen flex flex-col" style={{ background: 'var(--color-bg)', color: 'var(--color-text)', fontFamily: 'var(--font-ui)' }}>
+      <nav data-gsap="nav" className="flex items-center justify-between px-4 sm:px-6 py-3.5" style={{ borderBottom: '1px solid var(--color-border)' }}>
         <Link to="/login" className="flex items-center gap-2 text-xs no-underline" style={{ color: 'var(--color-text-3)' }}>
           <ArrowLeft size={14} /> Back to Sign In
         </Link>
       </nav>
 
       <main className="flex-1 flex items-center justify-center p-4">
-        <div className="w-full max-w-md rounded-xl p-6 space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
+        <div data-gsap="card" className="w-full max-w-md rounded-xl p-6 space-y-4" style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}>
           <div className="flex items-center gap-2">
             <KeyRound size={18} style={{ color: 'var(--color-accent)' }} />
             <h1 className="text-lg font-bold m-0" style={{ fontFamily: 'var(--font-display)' }}>Reset Password</h1>
