@@ -17,13 +17,15 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: backend/package-lock.json
+          cache-dependency-path: |
+            backend/package-lock.json
+            frontend/package-lock.json
 
       - name: Install poppler-utils
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends poppler-utils
 
-      - name: Install backend dependencies
-        run: npm --prefix backend ci
+      - name: Install backend and frontend dependencies
+        run: npm --prefix backend ci && npm --prefix frontend ci
 
       - name: Run backend test suite
         run: npm --prefix backend test
