@@ -7,21 +7,22 @@ import ErrorBoundary from '../components/ErrorBoundary'
 import SmoothScrollManager from '../components/SmoothScrollManager'
 import LandingPage from '../pages/LandingPage'
 import NotFoundPage from '../pages/NotFoundPage'
+import { retryChunk } from '../utils/chunkRecovery'
 
-const EditorPage = lazy(() => import('../pages/EditorPage'))
-const DashboardPage = lazy(() => import('../pages/DashboardPage'))
-const EmbedPage = lazy(() => import('../pages/EmbedPage'))
-const AuthPage = lazy(() => import('../pages/AuthPage'))
-const StudentPanel = lazy(() => import('../pages/StudentPanel'))
-const TeacherPanel = lazy(() => import('../pages/TeacherPanel'))
-const FriendsPanel = lazy(() => import('../pages/FriendsPanel'))
-const AdminPanel = lazy(() => import('../pages/AdminPanel'))
-const WorkspaceModesPage = lazy(() => import('../pages/WorkspaceModesPage'))
-const AiOverviewPage = lazy(() => import('../pages/AiOverviewPage'))
-const ArchitecturePage = lazy(() => import('../pages/ArchitecturePage'))
-const PrivacyPage = lazy(() => import('../pages/PrivacyPage'))
-const ResetPasswordPage = lazy(() => import('../pages/ResetPasswordPage'))
-const VerifyEmailPage = lazy(() => import('../pages/VerifyEmailPage'))
+const EditorPage = lazy(() => retryChunk(() => import('../pages/EditorPage')))
+const DashboardPage = lazy(() => retryChunk(() => import('../pages/DashboardPage')))
+const EmbedPage = lazy(() => retryChunk(() => import('../pages/EmbedPage')))
+const AuthPage = lazy(() => retryChunk(() => import('../pages/AuthPage')))
+const StudentPanel = lazy(() => retryChunk(() => import('../pages/StudentPanel')))
+const TeacherPanel = lazy(() => retryChunk(() => import('../pages/TeacherPanel')))
+const FriendsPanel = lazy(() => retryChunk(() => import('../pages/FriendsPanel')))
+const AdminPanel = lazy(() => retryChunk(() => import('../pages/AdminPanel')))
+const WorkspaceModesPage = lazy(() => retryChunk(() => import('../pages/WorkspaceModesPage')))
+const AiOverviewPage = lazy(() => retryChunk(() => import('../pages/AiOverviewPage')))
+const ArchitecturePage = lazy(() => retryChunk(() => import('../pages/ArchitecturePage')))
+const PrivacyPage = lazy(() => retryChunk(() => import('../pages/PrivacyPage')))
+const ResetPasswordPage = lazy(() => retryChunk(() => import('../pages/ResetPasswordPage')))
+const VerifyEmailPage = lazy(() => retryChunk(() => import('../pages/VerifyEmailPage')))
 
 function RouteFallback() {
   return (

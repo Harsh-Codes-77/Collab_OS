@@ -1,5 +1,6 @@
 import { Component } from 'react'
 import { reportFrontendError } from '../utils/errorReporter.js'
+import { isChunkLoadError, tryReloadOnceForStaleChunks } from '../utils/chunkRecovery.js'
 
 export default class ErrorBoundary extends Component {
   constructor(props) {
@@ -12,6 +13,9 @@ export default class ErrorBoundary extends Component {
   }
 
   componentDidCatch(error, info) {
+    if (isChunkLoadError(error) && tryReloadOnceForStaleChunks()) {
+      return
+    }
     void reportFrontendError(error, {
       context: {
         source: 'error-boundary',
@@ -21,11 +25,16 @@ export default class ErrorBoundary extends Component {
   }
 
   handleReset = () => {
+    if (isChunkLoadError(this.state.error)) {
+      window.location.reload()
+      return
+    }
     this.setState({ hasError: false, error: null })
   }
 
   render() {
     if (this.state.hasError) {
+      const staleChunk = isChunkLoadError(this.state.error)
       return (
         <div
           className="min-h-screen flex items-center justify-center p-6"
@@ -36,10 +45,12 @@ export default class ErrorBoundary extends Component {
             style={{ background: 'var(--color-surface)', border: '1px solid var(--color-border)' }}
           >
             <div className="text-lg font-semibold" style={{ color: 'var(--color-error)' }}>
-              Something went wrong
+              {staleChunk ? 'App updated — reload required' : 'Something went wrong'}
             </div>
             <p className="text-xs leading-relaxed" style={{ color: 'var(--color-text-3)' }}>
-              {this.state.error?.message || 'An unexpected UI error occurred while rendering this view.'}
+              {staleChunk
+                ? 'A newer version of CollabOS was deployed. Reload this tab to fetch the latest workspace assets.'
+                : (this.state.error?.message || 'An unexpected UI error occurred while rendering this view.')}
             </p>
             <div className="flex items-center justify-center gap-2 pt-2">
               <button
@@ -48,7 +59,7 @@ export default class ErrorBoundary extends Component {
                 className="px-3.5 py-2 rounded-md text-xs font-medium cursor-pointer"
                 style={{ background: 'var(--color-surface-raised)', border: '1px solid var(--color-border)', color: 'var(--color-text)' }}
               >
-                Try Again
+                {staleChunk ? 'Reload Page' : 'Try Again'}
               </button>
               <a
                 href="/"

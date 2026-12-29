@@ -13,24 +13,25 @@ import FileTree from '../components/FileTree'
 import TabBar from '../components/TabBar'
 import OutputConsole from '../components/OutputConsole'
 import { getUserColor, parseRoomInput, BACKEND_URL } from '../utils/helpers'
+import { retryChunk } from '../utils/chunkRecovery'
 
-const EditorPane = lazy(() => import('../components/EditorPane'))
-const ChatPanel = lazy(() => import('../components/ChatPanel'))
-const HistoryPanel = lazy(() => import('../components/HistoryPanel'))
-const CommandPalette = lazy(() => import('../components/CommandPalette'))
-const ExportMenu = lazy(() => import('../components/ExportMenu'))
-const AwaySummaryPanel = lazy(() => import('../components/AwaySummaryPanel'))
-const RoomSettingsModal = lazy(() => import('../components/RoomSettingsModal'))
-const ScratchPadPanel = lazy(() => import('../components/ScratchPadPanel'))
-const NotesHubPanel = lazy(() => import('../components/NotesHubPanel'))
-const ExamPanel = lazy(() => import('../components/ExamPanel'))
-const InterviewPanel = lazy(() => import('../components/InterviewPanel'))
-const WhiteboardPanel = lazy(() => import('../components/WhiteboardPanel'))
-const CommentsPanel = lazy(() => import('../components/CommentsPanel'))
-const AssignmentsPanel = lazy(() => import('../components/AssignmentsPanel'))
-const DocumentImportModal = lazy(() => import('../components/DocumentImportModal'))
-const SquadPanel = lazy(() => import('../components/SquadPanel'))
-const AIHelpPanel = lazy(() => import('../components/AIHelpPanel'))
+const EditorPane = lazy(() => retryChunk(() => import('../components/EditorPane')))
+const ChatPanel = lazy(() => retryChunk(() => import('../components/ChatPanel')))
+const HistoryPanel = lazy(() => retryChunk(() => import('../components/HistoryPanel')))
+const CommandPalette = lazy(() => retryChunk(() => import('../components/CommandPalette')))
+const ExportMenu = lazy(() => retryChunk(() => import('../components/ExportMenu')))
+const AwaySummaryPanel = lazy(() => retryChunk(() => import('../components/AwaySummaryPanel')))
+const RoomSettingsModal = lazy(() => retryChunk(() => import('../components/RoomSettingsModal')))
+const ScratchPadPanel = lazy(() => retryChunk(() => import('../components/ScratchPadPanel')))
+const NotesHubPanel = lazy(() => retryChunk(() => import('../components/NotesHubPanel')))
+const ExamPanel = lazy(() => retryChunk(() => import('../components/ExamPanel')))
+const InterviewPanel = lazy(() => retryChunk(() => import('../components/InterviewPanel')))
+const WhiteboardPanel = lazy(() => retryChunk(() => import('../components/WhiteboardPanel')))
+const CommentsPanel = lazy(() => retryChunk(() => import('../components/CommentsPanel')))
+const AssignmentsPanel = lazy(() => retryChunk(() => import('../components/AssignmentsPanel')))
+const DocumentImportModal = lazy(() => retryChunk(() => import('../components/DocumentImportModal')))
+const SquadPanel = lazy(() => retryChunk(() => import('../components/SquadPanel')))
+const AIHelpPanel = lazy(() => retryChunk(() => import('../components/AIHelpPanel')))
 
 export default function EditorPage() {
   const { roomId } = useParams()
